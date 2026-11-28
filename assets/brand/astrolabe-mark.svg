@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Astrolabe mark">
+  <title>Astrolabe mark</title>
+  <circle cx="64" cy="14" r="6" fill="none" stroke="#c9a64a" stroke-width="4"/>
+  <circle cx="64" cy="70" r="46" fill="#10213f" stroke="#c9a64a" stroke-width="5"/>
+  <circle cx="64" cy="70" r="34" fill="none" stroke="#c9a64a" stroke-width="2.5" stroke-opacity="0.7"/>
+  <circle cx="64" cy="59" r="20" fill="none" stroke="#c9a64a" stroke-width="3.5"/>
+  <g transform="rotate(-38 64 70)">
+    <path fill="#c9a64a" d="M26 70 L36 65 L92 65 L102 70 L92 75 L36 75 Z"/>
+  </g>
+  <circle cx="64" cy="70" r="7" fill="#10213f" stroke="#c9a64a" stroke-width="3"/>
+</svg>

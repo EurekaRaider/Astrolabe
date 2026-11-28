@@ -1,0 +1,22 @@
+# Build directories
+build/
+build-*/
+out/
+cmake-build-*/
+
+# Runtime artifacts & databases
+*.db
+*.db-wal
+*.db-shm
+*.log
+logs/
+*.sigmf-data
+*.sigmf-meta
+
+# IDE & OS metadata
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+compile_commands.json

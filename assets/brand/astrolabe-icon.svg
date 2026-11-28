@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="astrolabe-title astrolabe-desc">
+  <title id="astrolabe-title">Astrolabe emblem</title>
+  <desc id="astrolabe-desc">A deep navy and precision gold geometric astrolabe ring with an ecliptic rete, RF IQ crosshairs, and sighting alidade.</desc>
+  <!-- Top suspension ring (throne / kursi) -->
+  <circle cx="256" cy="56" r="24" fill="none" stroke="#c9a64a" stroke-width="14"/>
+  <path fill="#10213f" stroke="#c9a64a" stroke-width="8" stroke-linejoin="round" d="M224 102 L242 74 L270 74 L288 102 Z"/>
+
+  <!-- Outer graduated azimuth mater ring -->
+  <circle cx="256" cy="276" r="190" fill="#10213f" stroke="#c9a64a" stroke-width="12"/>
+  <circle cx="256" cy="276" r="150" fill="#f8f9fb" stroke="#c9a64a" stroke-width="8"/>
+
+  <!-- 12 Compass / azimuth degree ticks on the navy ring -->
+  <g stroke="#c9a64a" stroke-linecap="round">
+    <!-- Cardinal ticks -->
+    <line x1="256" y1="96" x2="256" y2="120" stroke-width="9"/>
+    <line x1="256" y1="432" x2="256" y2="456" stroke-width="9"/>
+    <line x1="76" y1="276" x2="100" y2="276" stroke-width="9"/>
+    <line x1="412" y1="276" x2="436" y2="276" stroke-width="9"/>
+    <!-- 30-degree ticks -->
+    <line x1="346" y1="120" x2="336" y2="137" stroke-width="6"/>
+    <line x1="412" y1="186" x2="395" y2="196" stroke-width="6"/>
+    <line x1="412" y1="366" x2="395" y2="356" stroke-width="6"/>
+    <line x1="346" y1="432" x2="336" y2="415" stroke-width="6"/>
+    <line x1="166" y1="432" x2="176" y2="415" stroke-width="6"/>
+    <line x1="100" y1="366" x2="117" y2="356" stroke-width="6"/>
+    <line x1="100" y1="186" x2="117" y2="196" stroke-width="6"/>
+    <line x1="166" y1="120" x2="176" y2="137" stroke-width="6"/>
+  </g>
+
+  <!-- Subtle IQ / polar coordinate dial inside the mater -->
+  <g stroke="#10213f" stroke-opacity="0.22" fill="none">
+    <circle cx="256" cy="276" r="100" stroke-width="4"/>
+    <circle cx="256" cy="276" r="52" stroke-width="3.5" stroke-dasharray="8 8"/>
+    <line x1="112" y1="276" x2="400" y2="276" stroke-width="4"/>
+    <line x1="256" y1="132" x2="256" y2="420" stroke-width="4"/>
+  </g>
+
+  <!-- Off-center ecliptic rete ring -->
+  <circle cx="256" cy="236" r="88" fill="none" stroke="#c9a64a" stroke-width="11"/>
+
+  <!-- 4 RF constellation / star points -->
+  <g fill="#c9a64a">
+    <circle cx="194" cy="214" r="9"/>
+    <circle cx="318" cy="214" r="9"/>
+    <circle cx="194" cy="338" r="9"/>
+    <circle cx="318" cy="338" r="9"/>
+  </g>
+
+  <!-- Diagonal precision sighting alidade rule -->
+  <g transform="rotate(-38 256 276)">
+    <path fill="#10213f" stroke="#c9a64a" stroke-width="6" stroke-linejoin="round" d="M108 276 L142 260 L370 260 L404 276 L370 292 L142 292 Z"/>
+    <line x1="146" y1="276" x2="366" y2="276" stroke="#c9a64a" stroke-width="3.5" stroke-opacity="0.7"/>
+  </g>
+
+  <!-- Central pivot pin -->
+  <circle cx="256" cy="276" r="24" fill="#10213f" stroke="#c9a64a" stroke-width="8"/>
+  <circle cx="256" cy="276" r="8" fill="#c9a64a"/>
+</svg>
