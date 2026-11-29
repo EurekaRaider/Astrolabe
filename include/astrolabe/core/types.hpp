@@ -1,12 +1,16 @@
 #pragma once
 
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace astrolabe {
@@ -28,6 +32,7 @@ enum class ErrorCode : std::uint32_t {
     PluginLoadError,
     OutOfMemory,
     NotSupported,
+    TriggerTimeout,
     InternalError,
 };
 
@@ -68,6 +73,10 @@ struct CalibratedBurstMeta {
     bool is_saturated{false};
     double adc_full_scale_dbm{0.0};
     double noise_floor_dbm_hz{-174.0};
+    double applied_fixture_loss_db{0.0};
+    double hw_gain_db{0.0};
+    std::vector<double> channel_hw_gains_db;
+    std::vector<double> channel_fixture_loss_db;
 };
 
 // Pure signal-side characteristics declared by each Standard module (zero hardware coupling).
@@ -89,10 +98,10 @@ struct CalibratedIqBurst {
         if (ch >= meta.num_channels || meta.samples_per_channel == 0) {
             return {};
         }
-        const std::size_t offset = ch * meta.samples_per_channel;
-        if (offset + meta.samples_per_channel > samples.size()) {
+        if (samples.size() / meta.samples_per_channel <= ch) {
             return {};
         }
+        const std::size_t offset = ch * meta.samples_per_channel;
         return std::span<const ComplexF>(samples.data() + offset, meta.samples_per_channel);
     }
 
@@ -100,10 +109,10 @@ struct CalibratedIqBurst {
         if (ch >= meta.num_channels || meta.samples_per_channel == 0) {
             return {};
         }
-        const std::size_t offset = ch * meta.samples_per_channel;
-        if (offset + meta.samples_per_channel > samples.size()) {
+        if (samples.size() / meta.samples_per_channel <= ch) {
             return {};
         }
+        const std::size_t offset = ch * meta.samples_per_channel;
         return std::span<ComplexF>(samples.data() + offset, meta.samples_per_channel);
     }
 };
@@ -141,15 +150,34 @@ struct SpectrumTrace {
     std::size_t stitched_segments{1};
 };
 
+// Lightweight peak-preserving Min/Avg/Max time-domain IQ envelope summary (in dBm at DUT plane).
+// Computed in a single O(N) pass during capture so even multi-million-sample bursts occupy only ~12 KB.
+struct TimeDomainEnvelope {
+    double sample_rate_hz{0.0};
+    double duration_s{0.0};
+    std::size_t total_samples{0};
+    double trigger_level_dbm{-30.0};
+    double adc_full_scale_dbm{0.0};
+    bool is_saturated{false};
+    std::vector<float> min_dbm;
+    std::vector<float> avg_dbm;
+    std::vector<float> max_dbm;
+};
+
 struct MeasurementResult {
     std::string standard;
     bool pass{true};
     std::uint64_t calibration_version{0};
+    double center_freq_hz{0.0};
+    double applied_fixture_loss_db{0.0};
+    double hw_gain_db{0.0};
+    std::uint64_t timestamp_ms{0};
     std::vector<MetricEntry> metrics;
     SpectrumTrace spectrum;
+    TimeDomainEnvelope time_domain;
     std::vector<ComplexF> constellation;
 
-    [[nodiscard]] const MetricEntry* find_metric(const std::string& key) const noexcept {
+    [[nodiscard]] const MetricEntry* find_metric(std::string_view key) const noexcept {
         for (const auto& m : metrics) {
             if (m.name == key) {
                 return &m;
@@ -170,6 +198,11 @@ enum class StitchMode {
     Off,
 };
 
+enum class RfDirection {
+    Rx,
+    Tx,
+};
+
 struct VsaConfig {
     double center_freq_hz{2.412e9};
     double sample_rate_hz{10e6};
@@ -182,6 +215,15 @@ struct VsaConfig {
     StitchMode stitch_mode{StitchMode::Auto};
     bool mask_auto_gain{true};
     std::vector<std::size_t> channels{0};
+    // Optional fixture ID override (empty = use global active fixture).
+    std::string fixture_id;
+    // Optional per-test RX external path loss override (dB).
+    // When unset (std::nullopt), the active fixture's Loss Table is interpolated automatically.
+    std::optional<double> path_loss_override_db;
+    // Optional per-channel RX loss overrides aligned with `channels` (takes precedence over scalar).
+    std::vector<std::optional<double>> channel_loss_override_db;
+    // Optional explicit hardware RX gain lock (dB); std::nullopt = AUTO from ref_level_dbm.
+    std::optional<double> hw_gain_override_db;
 };
 
 struct VsgConfig {
@@ -189,8 +231,111 @@ struct VsgConfig {
     double power_dbm{-20.0};
     std::uint64_t repeat_count{0}; // 0 = continuous loop
     bool playing{false};
+    // Calibration-only raw transmit mode: bypasses active VSG calibration & fixture loss.
+    bool raw_uncalibrated{false};
     std::vector<std::size_t> channels{0};
+    // Optional fixture ID override (empty = use global active fixture).
+    std::string fixture_id;
+    // Optional per-test VSG external path loss override (dB).
+    // When unset (std::nullopt), the active fixture's Loss Table is interpolated automatically.
+    std::optional<double> path_loss_override_db;
+    // Optional per-channel VSG loss overrides aligned with `channels` (takes precedence over scalar).
+    std::vector<std::optional<double>> channel_loss_override_db;
+    // Optional explicit hardware TX gain lock (dB); std::nullopt = AUTO from power_dbm.
+    std::optional<double> hw_gain_override_db;
 };
+
+// Pure value-type partial updates for atomic config patching without invoking external
+// callbacks under internal state mutexes.
+struct VsaConfigPatch {
+    std::optional<double> center_freq_hz;
+    std::optional<double> sample_rate_hz;
+    std::optional<double> bandwidth_hz;
+    std::optional<double> ref_level_dbm;
+    std::optional<double> capture_time_s;
+    std::optional<std::size_t> capture_count;
+    std::optional<TriggerSource> trigger_source;
+    std::optional<double> trigger_level_dbm;
+    std::optional<StitchMode> stitch_mode;
+    std::optional<bool> mask_auto_gain;
+    std::optional<std::vector<std::size_t>> channels;
+    std::optional<std::string> fixture_id;
+    std::optional<double> path_loss_override_db;
+    std::optional<std::vector<std::optional<double>>> channel_loss_override_db;
+    bool clear_path_loss_override{false};
+    std::optional<double> hw_gain_override_db;
+    bool clear_hw_gain_override{false};
+};
+
+struct VsgConfigPatch {
+    std::optional<double> center_freq_hz;
+    std::optional<double> power_dbm;
+    std::optional<std::uint64_t> repeat_count;
+    std::optional<bool> playing;
+    std::optional<bool> raw_uncalibrated;
+    std::optional<std::vector<std::size_t>> channels;
+    std::optional<std::string> fixture_id;
+    std::optional<double> path_loss_override_db;
+    std::optional<std::vector<std::optional<double>>> channel_loss_override_db;
+    bool clear_path_loss_override{false};
+    std::optional<double> hw_gain_override_db;
+    bool clear_hw_gain_override{false};
+};
+
+inline void apply_vsa_config_patch(VsaConfig& cfg, const VsaConfigPatch& p) {
+    if (p.center_freq_hz) cfg.center_freq_hz = *p.center_freq_hz;
+    if (p.sample_rate_hz) cfg.sample_rate_hz = *p.sample_rate_hz;
+    if (p.bandwidth_hz) cfg.bandwidth_hz = *p.bandwidth_hz;
+    if (p.ref_level_dbm) cfg.ref_level_dbm = *p.ref_level_dbm;
+    if (p.capture_time_s) cfg.capture_time_s = *p.capture_time_s;
+    if (p.capture_count) cfg.capture_count = *p.capture_count;
+    if (p.trigger_source) cfg.trigger_source = *p.trigger_source;
+    if (p.trigger_level_dbm) cfg.trigger_level_dbm = *p.trigger_level_dbm;
+    if (p.stitch_mode) cfg.stitch_mode = *p.stitch_mode;
+    if (p.mask_auto_gain) cfg.mask_auto_gain = *p.mask_auto_gain;
+    if (p.channels) cfg.channels = *p.channels;
+    if (p.fixture_id) cfg.fixture_id = *p.fixture_id;
+    if (p.clear_path_loss_override) {
+        cfg.path_loss_override_db.reset();
+        cfg.channel_loss_override_db.clear();
+    } else if (p.channel_loss_override_db) {
+        cfg.path_loss_override_db.reset();
+        cfg.channel_loss_override_db = *p.channel_loss_override_db;
+    } else if (p.path_loss_override_db) {
+        cfg.path_loss_override_db = *p.path_loss_override_db;
+        cfg.channel_loss_override_db.clear();
+    }
+    if (p.clear_hw_gain_override) {
+        cfg.hw_gain_override_db.reset();
+    } else if (p.hw_gain_override_db) {
+        cfg.hw_gain_override_db = *p.hw_gain_override_db;
+    }
+}
+
+inline void apply_vsg_config_patch(VsgConfig& cfg, const VsgConfigPatch& p) {
+    if (p.center_freq_hz) cfg.center_freq_hz = *p.center_freq_hz;
+    if (p.power_dbm) cfg.power_dbm = *p.power_dbm;
+    if (p.repeat_count) cfg.repeat_count = *p.repeat_count;
+    if (p.playing) cfg.playing = *p.playing;
+    if (p.raw_uncalibrated) cfg.raw_uncalibrated = *p.raw_uncalibrated;
+    if (p.channels) cfg.channels = *p.channels;
+    if (p.fixture_id) cfg.fixture_id = *p.fixture_id;
+    if (p.clear_path_loss_override) {
+        cfg.path_loss_override_db.reset();
+        cfg.channel_loss_override_db.clear();
+    } else if (p.channel_loss_override_db) {
+        cfg.path_loss_override_db.reset();
+        cfg.channel_loss_override_db = *p.channel_loss_override_db;
+    } else if (p.path_loss_override_db) {
+        cfg.path_loss_override_db = *p.path_loss_override_db;
+        cfg.channel_loss_override_db.clear();
+    }
+    if (p.clear_hw_gain_override) {
+        cfg.hw_gain_override_db.reset();
+    } else if (p.hw_gain_override_db) {
+        cfg.hw_gain_override_db = *p.hw_gain_override_db;
+    }
+}
 
 enum class CalEntryType {
     RxPower,
@@ -219,6 +364,129 @@ struct FixturePathLossPoint {
     double freq_hz{0.0};
     double loss_db{0.0};
 };
+
+// Shared piecewise-linear fixture path loss interpolation across sorted frequency points.
+[[nodiscard]] inline double interpolate_fixture_loss_db(
+    std::span<const FixturePathLossPoint> losses,
+    double freq_hz) noexcept {
+    if (losses.empty() || !std::isfinite(freq_hz)) {
+        return 0.0;
+    }
+    const FixturePathLossPoint* first_valid = nullptr;
+    const FixturePathLossPoint* prev = nullptr;
+    for (const auto& pt : losses) {
+        if (!std::isfinite(pt.freq_hz) || !std::isfinite(pt.loss_db)) {
+            continue;
+        }
+        if (!first_valid) {
+            first_valid = &pt;
+            if (freq_hz <= pt.freq_hz) {
+                return pt.loss_db;
+            }
+        } else if (prev && freq_hz >= prev->freq_hz && freq_hz <= pt.freq_hz) {
+            const double span = pt.freq_hz - prev->freq_hz;
+            if (span <= 0.0) {
+                return prev->loss_db;
+            }
+            const double t = (freq_hz - prev->freq_hz) / span;
+            return prev->loss_db + t * (pt.loss_db - prev->loss_db);
+        }
+        prev = &pt;
+    }
+    return prev ? prev->loss_db : 0.0;
+}
+
+// Per-port fixture loss lookup without cross-contaminating VSA-only and VSG-only tables.
+// When `fixture_id` is non-empty, only points belonging to that fixture are considered.
+// Lookup rules for explicit port_id (e.g. "PORT1", "PORT2", "VSA1", "VSG2"):
+//   1. Exact port_id match
+//   2. If port_id is "VSA<n>" or "VSG<n>", check shared "PORT<n>"
+//   3. Fallback to primary port of same instrument role ("VSA1"/"VSG1") or shared "PORT1"
+[[nodiscard]] inline double interpolate_port_fixture_loss_db(
+    std::span<const FixturePathLossPoint> losses,
+    double freq_hz,
+    std::string_view port_id,
+    std::string_view fixture_id = "") {
+    if (losses.empty()) {
+        return 0.0;
+    }
+    auto match_exact = [&](std::string_view target) -> std::optional<double> {
+        std::vector<FixturePathLossPoint> matched;
+        matched.reserve(losses.size());
+        for (const auto& pt : losses) {
+            if (!fixture_id.empty() && pt.fixture_id != fixture_id) {
+                continue;
+            }
+            if (pt.port_id == target) {
+                matched.push_back(pt);
+            }
+        }
+        if (matched.empty()) {
+            return std::nullopt;
+        }
+        return interpolate_fixture_loss_db(matched, freq_hz);
+    };
+
+    if (!port_id.empty()) {
+        if (auto v = match_exact(port_id)) {
+            return *v;
+        }
+        if (port_id.size() > 3 &&
+            (port_id.rfind("VSA", 0) == 0 || port_id.rfind("VSG", 0) == 0)) {
+            const std::string shared_port = "PORT" + std::string(port_id.substr(3));
+            if (auto v = match_exact(shared_port)) {
+                return *v;
+            }
+            const std::string primary_role = std::string(port_id.substr(0, 3)) + "1";
+            if (primary_role != port_id) {
+                if (auto v = match_exact(primary_role)) {
+                    return *v;
+                }
+            }
+        }
+    }
+
+    if (auto v = match_exact("PORT1")) {
+        return *v;
+    }
+    if (auto v = match_exact("")) {
+        return *v;
+    }
+    return 0.0;
+}
+
+// Channel- and instrument-role-aware fixture loss lookup:
+//   VSA channel c (n = c + 1): VSA<n> -> PORT<n> -> VSA1 -> PORT1 -> 0.0 dB
+//   VSG channel c (n = c + 1): VSG<n> -> PORT<n> -> VSG1 -> PORT1 -> 0.0 dB
+[[nodiscard]] inline double interpolate_channel_fixture_loss_db(
+    std::span<const FixturePathLossPoint> losses,
+    double freq_hz,
+    std::size_t channel_idx,
+    RfDirection dir,
+    std::string_view fixture_id = "") {
+    const std::string role_port =
+        (dir == RfDirection::Rx ? "VSA" : "VSG") + std::to_string(channel_idx + 1);
+    return interpolate_port_fixture_loss_db(losses, freq_hz, role_port, fixture_id);
+}
+
+// Resolve effective loss for channel position `ch_pos` (mapped to physical channel `phys_ch`):
+//   1. Per-channel override in cfg.channel_loss_override_db[ch_pos]
+//   2. Uniform per-test override in cfg.path_loss_override_db
+//   3. Active fixture loss table via `table_lookup(phys_ch)`
+template <typename ConfigT, typename TableLookupFn>
+[[nodiscard]] inline double resolve_channel_loss_db(const ConfigT& cfg,
+                                                    std::size_t ch_pos,
+                                                    std::size_t phys_ch,
+                                                    TableLookupFn&& table_lookup) {
+    if (ch_pos < cfg.channel_loss_override_db.size() &&
+        cfg.channel_loss_override_db[ch_pos].has_value()) {
+        return *cfg.channel_loss_override_db[ch_pos];
+    }
+    if (cfg.path_loss_override_db.has_value()) {
+        return *cfg.path_loss_override_db;
+    }
+    return table_lookup(phys_ch);
+}
 
 using ParameterMap = std::map<std::string, std::string>;
 

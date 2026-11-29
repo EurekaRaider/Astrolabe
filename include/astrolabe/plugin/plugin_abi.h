@@ -1,4 +1,5 @@
-#pragma once
+#ifndef ASTROLABE_PLUGIN_ABI_H
+#define ASTROLABE_PLUGIN_ABI_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -16,7 +17,9 @@ typedef struct AstrolabeMetricC {
 } AstrolabeMetricC;
 
 typedef struct AstrolabeBurstViewC {
-    const float* iq_interleaved; /* [I0, Q0, I1, Q1, ...] in sqrt(mW) at DUT plane */
+    /* Channel-major layout: channel c starts at iq_interleaved + 2 * c * samples_per_channel,
+     * stored as [I0, Q0, I1, Q1, ...] in sqrt(mW) at the DUT reference plane. */
+    const float* iq_interleaved;
     size_t num_channels;
     size_t samples_per_channel;
     double center_freq_hz;
@@ -31,6 +34,7 @@ typedef struct AstrolabePluginDescriptorC {
     const char* scpi_prefix;     /* e.g. "ZIGB", "LTE", "NR5G" */
     const char* version_str;
     /* Analyze calibrated baseband IQ and write up to max_metrics entries.
+     * MUST be thread-safe / re-entrant (HostEngine invokes demodulators concurrently).
      * Returns number of metrics written, or negative error code on failure. */
     int32_t (*analyze_fn)(
         const AstrolabeBurstViewC* burst,
@@ -38,6 +42,12 @@ typedef struct AstrolabePluginDescriptorC {
         AstrolabeMetricC* out_metrics,
         size_t max_metrics,
         int32_t* out_pass);
+    /* Optional pure signal-side envelope for HostEngine Dynamic Range Guardrails
+     * (leave 0.0 to use safe defaults): */
+    double papr_db;
+    double occupied_bw_hz;
+    double min_required_snr_db;
+    double required_evm_floor_db;
 } AstrolabePluginDescriptorC;
 
 typedef int32_t (*AstrolabeRegisterPluginFn)(const AstrolabePluginDescriptorC* desc, void* host_ctx);
@@ -51,3 +61,5 @@ typedef int32_t (*AstrolabePluginInitFn)(
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* ASTROLABE_PLUGIN_ABI_H */

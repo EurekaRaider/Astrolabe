@@ -1,8 +1,10 @@
 #pragma once
 
+#include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/core/types.hpp>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -64,21 +66,30 @@ public:
 
 class StandardRegistry {
 public:
-    Result<void> register_module(std::shared_ptr<IStandardModule> module) {
+    StandardRegistry() = default;
+    ~StandardRegistry();
+
+    StandardRegistry(const StandardRegistry&) = delete;
+    StandardRegistry& operator=(const StandardRegistry&) = delete;
+
+    [[nodiscard]] Result<void> register_module(std::shared_ptr<IStandardModule> module) {
         if (!module) {
             return make_error(ErrorCode::InvalidArgument, "Null standard module");
         }
-        std::string key = normalize_key(module->scpi_prefix());
+        std::string key = to_upper(module->scpi_prefix());
         if (key.empty()) {
             return make_error(ErrorCode::InvalidArgument, "Empty SCPI prefix for standard");
         }
+        std::lock_guard<std::mutex> lock(mu_);
         modules_[key] = std::move(module);
         return {};
     }
 
     [[nodiscard]] std::shared_ptr<IStandardModule> find_by_prefix(
         const std::string& prefix) const {
-        auto it = modules_.find(normalize_key(prefix));
+        const std::string key = to_upper(prefix);
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = modules_.find(key);
         if (it == modules_.end()) {
             return nullptr;
         }
@@ -86,6 +97,7 @@ public:
     }
 
     [[nodiscard]] std::vector<std::string> list_prefixes() const {
+        std::lock_guard<std::mutex> lock(mu_);
         std::vector<std::string> out;
         out.reserve(modules_.size());
         for (const auto& [k, _] : modules_) {
@@ -95,20 +107,12 @@ public:
     }
 
     // Load all external .so / .dylib / .dll plugins implementing plugin_abi.h in a directory.
-    Result<std::size_t> load_external_plugins_from_dir(const std::string& dir_path);
+    [[nodiscard]] Result<std::size_t> load_external_plugins_from_dir(const std::string& dir_path);
 
 private:
-    static std::string normalize_key(std::string s) {
-        for (char& c : s) {
-            if (c >= 'a' && c <= 'z') {
-                c = static_cast<char>(c - 'a' + 'A');
-            }
-        }
-        return s;
-    }
-
+    mutable std::mutex mu_; // Guards modules_ and loaded_handles_.
     std::unordered_map<std::string, std::shared_ptr<IStandardModule>> modules_;
-    std::vector<void*> loaded_handles_;
+    std::vector<std::shared_ptr<void>> loaded_handles_;
 };
 
 } // namespace astrolabe

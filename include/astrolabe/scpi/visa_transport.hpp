@@ -3,15 +3,17 @@
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
-#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
-#include <thread>
-#include <vector>
 
 namespace astrolabe::scpi {
 
-// Transport abstraction (implemented by TCP Raw Socket 5025 today; ready for HiSLIP 4880).
+namespace detail {
+class ManagedTcpListener;
+}
+
+// VISA Transport abstraction implemented by Raw TCP Socket (:5025) and IVI-6.1 HiSLIP 1.1 (:4880).
 class IVisaTransport {
 public:
     virtual ~IVisaTransport() = default;
@@ -26,29 +28,22 @@ class TcpScpiServer final : public IVisaTransport {
 public:
     TcpScpiServer(ScpiRouter& router,
                   std::string bind_address = "127.0.0.1",
-                  std::uint16_t port = 5025);
+                  std::uint16_t port = 5025,
+                  std::string bound_inst_id = "");
     ~TcpScpiServer() override;
 
     TcpScpiServer(const TcpScpiServer&) = delete;
     TcpScpiServer& operator=(const TcpScpiServer&) = delete;
 
-    Result<void> start() override;
+    [[nodiscard]] Result<void> start() override;
     void stop() override;
-    [[nodiscard]] std::uint16_t bound_port() const noexcept override {
-        return actual_port_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] std::uint16_t bound_port() const noexcept override;
+    [[nodiscard]] const std::string& bound_inst_id() const noexcept { return bound_inst_id_; }
 
 private:
-    void accept_loop();
-    void handle_client(std::intptr_t client_fd);
-
     ScpiRouter& router_;
-    std::string bind_address_;
-    std::uint16_t requested_port_{5025};
-    std::atomic<std::uint16_t> actual_port_{0};
-    std::atomic<bool> running_{false};
-    std::intptr_t listen_fd_{-1};
-    std::thread accept_thread_;
+    std::string bound_inst_id_;
+    std::unique_ptr<detail::ManagedTcpListener> listener_;
 };
 
 } // namespace astrolabe::scpi

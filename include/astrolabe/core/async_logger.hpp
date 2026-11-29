@@ -5,9 +5,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iosfwd>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -56,8 +58,8 @@ public:
         return enabled_.load(std::memory_order_relaxed);
     }
 
-    Result<void> set_enabled(bool enable);
-    Result<void> set_directory(const std::string& dir);
+    [[nodiscard]] Result<void> set_enabled(bool enable);
+    [[nodiscard]] Result<void> set_directory(const std::string& dir);
     void set_level(LogLevel lvl) noexcept {
         level_.store(static_cast<std::uint8_t>(lvl), std::memory_order_relaxed);
     }
@@ -88,34 +90,51 @@ private:
     };
 
     void writer_loop();
-    void open_or_rotate_locked(std::chrono::system_clock::time_point now, bool force);
-    void prune_old_files_locked();
+    void handle_forced_rotation(std::ofstream& ofs, std::string& opened_path);
+    void write_log_batch(const std::deque<Entry>& batch,
+                         bool& force_rot,
+                         std::ofstream& ofs,
+                         std::string& opened_path);
+    [[nodiscard]] bool prepare_rotation_locked(std::chrono::system_clock::time_point now,
+                                               bool force,
+                                               std::string& out_dir,
+                                               std::size_t& out_max_retained);
+    static void ensure_dir_and_prune_unlocked(const std::string& log_dir,
+                                              std::size_t max_retained_files);
     std::chrono::system_clock::time_point now() const;
 
+    // Release/acquire atomic on enabled_ (fast-path log() checks relaxed then re-checks under mu_).
     std::atomic<bool> enabled_{false};
+    // Relaxed atomic log level threshold (single-word configuration knob).
     std::atomic<std::uint8_t> level_{static_cast<std::uint8_t>(LogLevel::Info)};
+    // Relaxed atomic diagnostic counters updated on writer/producer paths.
     std::atomic<std::uint64_t> written_count_{0};
     std::atomic<std::uint64_t> dropped_count_{0};
     std::atomic<std::uint64_t> rotation_count_{0};
 
-    std::chrono::seconds rotation_interval_;
-    std::size_t max_queue_entries_;
-    std::size_t max_retained_files_;
-    ClockFn clock_fn_;
+    // Immutable after construction (safe to read concurrently without locks).
+    const std::chrono::seconds rotation_interval_;
+    const std::size_t max_queue_entries_;
+    const std::size_t max_retained_files_;
+    const ClockFn clock_fn_;
 
+    // Lock hierarchy: lifecycle_mu_ (outer: serializes set_enabled() and ~AsyncLogger() thread
+    // lifecycle) -> mu_ (inner: guards queue_, directory/rotation state, and writer coordination).
+    mutable std::mutex lifecycle_mu_;
     mutable std::mutex mu_;
-    std::condition_variable cv_;
-    std::condition_variable flush_cv_;
-    std::deque<Entry> queue_;
-    std::string log_dir_;
-    std::string active_file_path_;
-    std::string active_date_tag_;
-    std::chrono::system_clock::time_point active_file_opened_at_{};
-    bool file_is_open_{false};
-    bool force_rotate_pending_{false};
-    bool stop_thread_{false};
-    bool worker_idle_{true};
-    std::thread writer_thread_;
+    std::condition_variable cv_;       // Wakes writer_thread_ on enqueue/rotate/close/stop.
+    std::condition_variable flush_cv_; // Wakes flush()/set_enabled(false) when writer is idle.
+    std::deque<Entry> queue_;          // Guarded by mu_.
+    std::string log_dir_;              // Guarded by mu_.
+    std::string active_file_path_;     // Guarded by mu_.
+    std::string active_date_tag_;      // Guarded by mu_.
+    std::chrono::system_clock::time_point active_file_opened_at_{}; // Guarded by mu_.
+    bool file_is_open_{false};         // Guarded by mu_.
+    bool force_rotate_pending_{false}; // Guarded by mu_.
+    bool close_file_requested_{false}; // Guarded by mu_.
+    bool stop_thread_{false};          // Guarded by mu_.
+    bool worker_idle_{true};           // Guarded by mu_.
+    std::thread writer_thread_;        // Lifecycle guarded by lifecycle_mu_ (started under mu_).
 };
 
 } // namespace astrolabe

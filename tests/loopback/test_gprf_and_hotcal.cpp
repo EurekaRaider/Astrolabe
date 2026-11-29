@@ -1,13 +1,17 @@
+#include "../test_utils.hpp"
+
 #include <astrolabe/cal/calibration_store.hpp>
 #include <astrolabe/core/async_logger.hpp>
-#include <astrolabe/core/host_engine.hpp>
+#include <astrolabe/engine/host_engine.hpp>
 #include <astrolabe/hal/virtual/virtual_rf_device.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
 namespace {
 
@@ -21,10 +25,11 @@ void check(bool cond, const char* expr, const char* file, int line) {
 }
 
 #define CHECK(expr) check((expr), #expr, __FILE__, __LINE__)
+#define METRIC(res, name) ASTROLABE_METRIC((res), (name), g_failures)
 
 // 1. Verify GPRF CW Power + Sub-Hz Frequency Error + Zero-Restart Atomic Calibration Hot-Reload
 void test_gprf_and_zero_restart_hot_calibration() {
-    const auto db_path = std::filesystem::temp_directory_path() / "astrolabe_loopback_cal.db";
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_loopback_cal.db");
     std::error_code ec;
     std::filesystem::remove(db_path, ec);
 
@@ -56,13 +61,13 @@ void test_gprf_and_zero_restart_hot_calibration() {
 
     // Before calibration: errors must reflect uncalibrated hardware
     (void)scpi.execute_line("GPRF:INIT");
-    const auto pre_pow = engine.last_result("GPRF")->find_metric("POWER_RMS")->value;
-    const auto pre_ferr = engine.last_result("GPRF")->find_metric("FREQ_ERROR")->value;
+    const auto pre_pow = METRIC(engine.last_result("GPRF"), "POWER_RMS");
+    const auto pre_ferr = METRIC(engine.last_result("GPRF"), "FREQ_ERROR");
     CHECK(std::abs(pre_pow - (-10.0)) > 2.5);   // ~-13.25 dBm before cal
     CHECK(std::abs(pre_ferr - 1250.0) > 9000.0); // ~-9110 Hz due to +2 ppm LO error
 
     // Perform live calibration via SCPI + CAL:COMMIT (NO HOST RESTART!)
-    (void)scpi.execute_line("CAL:RX:OFFS 5.18e9,30.0,3.25");
+    (void)scpi.execute_line("CAL:VSA:OFFS 5.18e9,30.0,3.25");
     (void)scpi.execute_line("CAL:FREQ:PPM 2.0");
     (void)scpi.execute_line("CAL:IQDC 0.02,-0.015,0.02,0.03");
     const auto commit_ver = scpi.execute_line("CAL:COMM?");
@@ -71,8 +76,8 @@ void test_gprf_and_zero_restart_hot_calibration() {
 
     // Immediately re-measure WITHOUT restarting HostEngine!
     (void)scpi.execute_line("GPRF:INIT");
-    const auto post_pow = engine.last_result("GPRF")->find_metric("POWER_RMS")->value;
-    const auto post_ferr = engine.last_result("GPRF")->find_metric("FREQ_ERROR")->value;
+    const auto post_pow = METRIC(engine.last_result("GPRF"), "POWER_RMS");
+    const auto post_ferr = METRIC(engine.last_result("GPRF"), "FREQ_ERROR");
     std::cout << "[Loopback] Post-Hot-Cal GPRF Power=" << post_pow
               << " dBm (true -10.0), FreqErr=" << post_ferr << " Hz (true 1250.0)\n";
     CHECK(std::abs(post_pow - (-10.0)) < 0.05);
@@ -81,7 +86,7 @@ void test_gprf_and_zero_restart_hot_calibration() {
     // Add 2.5 dB external fixture cable loss live -> immediate +2.5 dB effect without restart!
     (void)scpi.execute_line("ROUT:PORT1:LOSS:ADD 5.18e9,2.5");
     (void)scpi.execute_line("GPRF:INIT");
-    const auto loss_pow = engine.last_result("GPRF")->find_metric("POWER_RMS")->value;
+    const auto loss_pow = METRIC(engine.last_result("GPRF"), "POWER_RMS");
     CHECK(std::abs(loss_pow - (-7.5)) < 0.05);
 
     // Verify dynamic range guardrails report IEEE 488.2 -222 errors via SYST:ERR?
@@ -112,7 +117,7 @@ void test_gprf_and_zero_restart_hot_calibration() {
 // 2. Verify Virtual B200 (56 MHz) automatically splits an 80 MHz spectrum into
 //    Left 40 MHz + Right 40 MHz and stitches them seamlessly!
 void test_b200_left_right_segmented_spectrum_stitching() {
-    const auto db_path = std::filesystem::temp_directory_path() / "astrolabe_b200_stitch.db";
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_b200_stitch.db");
     std::error_code ec;
     std::filesystem::remove(db_path, ec);
 
@@ -184,8 +189,8 @@ void test_b200_left_right_segmented_spectrum_stitching() {
 // 3. Verify SCPI Log toggle (OFF by default, ON/OFF dynamically via SCPI)
 void test_scpi_log_control() {
     namespace fs = std::filesystem;
-    const auto db_path = fs::temp_directory_path() / "astrolabe_log_test.db";
-    const auto log_dir = fs::temp_directory_path() / "astrolabe_scpi_logs";
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_log_test.db");
+    const auto log_dir = astrolabe::test::unique_temp_path("astrolabe_scpi_logs");
     std::error_code ec;
     fs::remove(db_path, ec);
     fs::remove_all(log_dir, ec);
@@ -215,12 +220,668 @@ void test_scpi_log_control() {
     fs::remove_all(log_dir, ec);
 }
 
+// 4. Verify batch one-command loss tables, multi-fixture switching, per-test RX/TX overrides,
+//    and directional VSG/TX loss compensation.
+void test_batch_loss_vsg_tx_per_test_and_multi_fixture() {
+    namespace fs = std::filesystem;
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_loss_features.db");
+    std::error_code ec;
+    fs::remove(db_path, ec);
+
+    astrolabe::hal::VirtualHwImpairments clean_imp;
+    clean_imp.rx_gain_error_db = 0.0;
+    clean_imp.lo_freq_error_ppm = 0.0;
+    clean_imp.noise_floor_dbm_hz = -165.0;
+
+    {
+        auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+            astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-LOSS", clean_imp);
+        dev->set_virtual_dut_tones({astrolabe::hal::VirtualRfTone{5.180001e9, -10.0, 0.2}});
+        auto* dev_raw = dev.get();
+
+        auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+        CHECK(store->initialize().has_value());
+        astrolabe::HostEngine engine(std::move(dev), store);
+        CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+        CHECK(engine.initialize().has_value());
+
+        astrolabe::scpi::ScpiRouter scpi(engine);
+        (void)scpi.execute_line("VSA:FREQ 5.18e9; :VSA:SRAT 10e6; :VSA:BW 10e6; :VSA:REFL 0; :VSA:TIME 0.001");
+
+        // A) One-command batch Loss Table write, query, interpolation, and batch ADD
+        CHECK(scpi.execute_line("ROUT:FIXT?") == std::optional<std::string>{"DEFAULT"});
+        (void)scpi.execute_line("ROUT:PORT1:LOSS:TABL 2.4e9,1.0,5.0e9,2.0,6.0e9,4.0");
+        const auto tbl = scpi.execute_line("ROUT:PORT1:LOSS:TABL?");
+        CHECK(tbl.has_value() && tbl->find("2400000000.00,1.0000") != std::string::npos &&
+              tbl->find("6000000000.00,4.0000") != std::string::npos);
+        const auto interp = scpi.execute_line("ROUT:PORT1:LOSS? 5.5e9");
+        CHECK(interp.has_value() && std::abs(std::stod(*interp) - 3.0) < 1e-3);
+
+        // Batch ADD updates/inserts multiple points in a single command
+        (void)scpi.execute_line("ROUT:PORT1:LOSS:ADD 5.18e9,2.5,7.0e9,5.5");
+        CHECK(std::abs(std::stod(*scpi.execute_line("ROUT:PORT1:LOSS? 5.18e9")) - 2.5) < 1e-3);
+        CHECK(std::abs(std::stod(*scpi.execute_line("ROUT:PORT1:LOSS? 7.0e9")) - 5.5) < 1e-3);
+
+        // B) Multi-fixture switching (JIG_A vs JIG_B) with zero restart & isolation
+        (void)scpi.execute_line("ROUT:FIXT JIG_A; :ROUT:PORT1:LOSS:TABL 5.18e9,2.0");
+        (void)scpi.execute_line("ROUT:FIXT JIG_B; :ROUT:PORT1:LOSS:TABL 5.18e9,6.0");
+        const auto flist = scpi.execute_line("ROUT:FIXT:LIST?");
+        CHECK(flist.has_value() && flist->find("DEFAULT") != std::string::npos &&
+              flist->find("JIG_A") != std::string::npos &&
+              flist->find("JIG_B") != std::string::npos);
+
+        // Active fixture is JIG_B (+6.0 dB -> -10 + 6 = -4 dBm)
+        (void)scpi.execute_line("GPRF:INIT");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-4.0)) < 0.05);
+
+        // Switch live to JIG_A (+2.0 dB -> -10 + 2 = -8 dBm)
+        (void)scpi.execute_line("ROUT:FIXT JIG_A");
+        CHECK(scpi.execute_line("CAL:STAT?")->find("fixture=JIG_A") != std::string::npos);
+        (void)scpi.execute_line("GPRF:INIT");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-8.0)) < 0.05);
+
+        // C) Per-test RX loss override: inline one-shot AND VSA:LOSS mode
+        (void)scpi.execute_line("GPRF:INIT loss_db=5.5");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-4.5)) < 0.05);
+        // Next test without loss_db automatically returns to JIG_A table (+2.0 dB -> -8.0 dBm)
+        (void)scpi.execute_line("GPRF:INIT");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-8.0)) < 0.05);
+
+        // Persistent VSA:LOSS override + one-shot AUTO fallback + VSA:LOSS AUTO reset
+        (void)scpi.execute_line("VSA:LOSS 4.25");
+        CHECK(scpi.execute_line("VSA:LOSS?") == std::optional<std::string>{"4.2500"});
+        CHECK(scpi.execute_line("VSA:LOSS:EFF?") == std::optional<std::string>{"4.2500"});
+        (void)scpi.execute_line("GPRF:INIT");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-5.75)) < 0.05);
+        (void)scpi.execute_line("GPRF:INIT loss_db=AUTO");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-8.0)) < 0.05);
+        (void)scpi.execute_line("VSA:LOSS AUTO");
+        CHECK(scpi.execute_line("VSA:LOSS?") == std::optional<std::string>{"AUTO"});
+        CHECK(scpi.execute_line("VSA:LOSS:EFF?") == std::optional<std::string>{"2.0000"});
+
+        // Large external attenuator (25 dB) should NOT falsely trip overload when connector is -10 dBm!
+        (void)scpi.execute_line("GPRF:INIT loss_db=25.0");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - 15.0) < 0.05);
+        CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+
+        // Invalid per-test loss_db reports SCPI error
+        (void)scpi.execute_line("GPRF:INIT loss_db=not_a_number");
+        CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) != 0);
+
+        // D) VSG Loss Table, separate VSG1 vs VSA1 isolation, and per-test VSG override
+        dev_raw->set_tx_loopback(true);
+        (void)scpi.execute_line("ROUT:FIXT VSG_FIX; :ROUT:VSG1:LOSS:TABL 2.4e9,1.0,5.18e9,3.5");
+        (void)scpi.execute_line("VSG:FREQ 5.18e9; :VSG:POW -20.0");
+        CHECK(scpi.execute_line("VSG:LOSS?") == std::optional<std::string>{"AUTO"});
+        CHECK(scpi.execute_line("VSG:LOSS:EFF?") == std::optional<std::string>{"3.5000"});
+        // VSA1 has no table and must NOT inherit VSG1's 3.5 dB!
+        CHECK(scpi.execute_line("VSA:LOSS:EFF?") == std::optional<std::string>{"0.0000"});
+
+        // Misleading legacy RX1/TX1 port names and CAL:RX/CAL:TX must be rejected cleanly
+        (void)scpi.execute_line("ROUT:TX1:LOSS:TABL 5.18e9,1.0");
+        CHECK(scpi.execute_line("SYST:ERR?")->find("-113") != std::string::npos);
+        (void)scpi.execute_line("ROUT:RX1:LOSS:TABL 5.18e9,1.0");
+        CHECK(scpi.execute_line("SYST:ERR?")->find("-113") != std::string::npos);
+        (void)scpi.execute_line("CAL:RX:OFFS 5.18e9,30.0,1.0");
+        CHECK(scpi.execute_line("SYST:ERR?")->find("-113") != std::string::npos);
+        (void)scpi.execute_line("CAL:TX:POIN 5.18e9,50.0,-10.0,-11.0");
+        CHECK(scpi.execute_line("SYST:ERR?")->find("-113") != std::string::npos);
+
+        (void)scpi.execute_line("VSG:PLAY:STAT ON,GPRF; :GPRF:INIT");
+        CHECK(std::abs(dev_raw->effective_tx_power_dbm(0) - (-16.5)) < 1e-4);
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-16.5)) < 0.05);
+
+        // Persistent VSG:LOSS override -> -20 + 6 = -14 dBm
+        (void)scpi.execute_line("VSG:LOSS 6.0; :VSG:PLAY:STAT ON,GPRF; :GPRF:INIT");
+        CHECK(scpi.execute_line("VSG:LOSS?") == std::optional<std::string>{"6.0000"});
+        CHECK(scpi.execute_line("VSG:LOSS:EFF?") == std::optional<std::string>{"6.0000"});
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-14.0)) < 0.05);
+
+        // One-shot VSG loss override in VSG:PLAY:STAT ON,GPRF,vsg_loss_db=1.5 -> -18.5 dBm without changing VSG:LOSS!
+        (void)scpi.execute_line("VSG:PLAY:STAT ON,GPRF,vsg_loss_db=1.5; :GPRF:INIT");
+        CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-18.5)) < 0.05);
+        CHECK(scpi.execute_line("VSG:LOSS?") == std::optional<std::string>{"6.0000"});
+
+        // Return VSG to Loss Table + shared PORT1 table applies to VSG when VSG1 is cleared
+        (void)scpi.execute_line("VSG:LOSS AUTO; :ROUT:VSG1:LOSS:CLE; :ROUT:PORT1:LOSS:TABL 5.18e9,2.2");
+        CHECK(scpi.execute_line("VSG:LOSS:EFF?") == std::optional<std::string>{"2.2000"});
+        (void)scpi.execute_line("VSG:PLAY:STAT OFF");
+
+        // Clearing PORT1 under VSG_FIX must NOT wipe JIG_A
+        (void)scpi.execute_line("ROUT:PORT1:LOSS:CLE; :ROUT:FIXT JIG_A");
+        CHECK(std::abs(std::stod(*scpi.execute_line("ROUT:PORT1:LOSS? 5.18e9")) - 2.0) < 1e-3);
+
+        // Leave active fixture on JIG_B to verify persistence across host restart
+        (void)scpi.execute_line("ROUT:FIXT JIG_B");
+    }
+
+    // E) Restart HostEngine on same SQLite DB -> active fixture JIG_B persists automatically!
+    {
+        auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+            astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-LOSS", clean_imp);
+        auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+        CHECK(store->initialize().has_value());
+        astrolabe::HostEngine engine(std::move(dev), store);
+        CHECK(engine.initialize().has_value());
+        CHECK(engine.active_fixture() == "JIG_B");
+        CHECK(std::abs(engine.device().lookup_port_fixture_loss_db(5.18e9, "PORT1") - 6.0) < 1e-3);
+    }
+
+    std::cout << "[Loopback] Batch Loss Table, Multi-Fixture, VSG/VSA & Per-Test Loss OK!\n";
+    fs::remove(db_path, ec);
+}
+
+// 5. Verify Host-driven auto-calibration with external calibration cables:
+//    - VSA: external signal generator power + external cable loss -> Host captures raw IQ & computes offset
+//    - FREQ: Host captures raw CW -> computes & stages LO PPM error
+//    - VSG: Host transmits raw uncalibrated CW -> external spectrum analyzer reading + cable loss -> Host computes offset
+//    - Re-calibrating when old cal is already active produces identical offsets (zero double-stacking!)
+void test_host_driven_vsa_vsg_auto_calibration_with_external_loss() {
+    namespace fs = std::filesystem;
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_host_autocal.db");
+    std::error_code ec;
+    fs::remove(db_path, ec);
+
+    // Uncalibrated SDR impairments:
+    //   VSA gain error = -3.25 dB, VSG gain error = -1.75 dB, LO drift = +2.5 ppm
+    astrolabe::hal::VirtualHwImpairments imp;
+    imp.rx_gain_error_db = -3.25;
+    imp.tx_gain_error_db = -1.75;
+    imp.lo_freq_error_ppm = 2.5;
+    imp.noise_floor_dbm_hz = -165.0;
+
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-AUTOCAL", imp);
+    // Simulate external Signal Generator emitting 0.0 dBm at exact 5.18 GHz + 1000 Hz through a 10.0 dB cable:
+    // true power arriving at SDR VSA1 connector = 0.0 - 10.0 = -10.0 dBm.
+    constexpr double kSgPowerDbm = 0.0;
+    constexpr double kVsaCableLossDb = 10.0;
+    constexpr double kVsgCableLossDb = 12.5;
+    dev->set_virtual_dut_tones(
+        {astrolabe::hal::VirtualRfTone{5.180001e9, kSgPowerDbm - kVsaCableLossDb, 0.2}});
+    auto* dev_raw = dev.get();
+
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+    CHECK(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store);
+    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    CHECK(engine.initialize().has_value());
+
+    astrolabe::scpi::ScpiRouter scpi(engine);
+    (void)scpi.execute_line("VSA:FREQ 5.18e9; :VSA:SRAT 10e6; :VSA:BW 10e6; :VSA:REFL 0; :VSA:TIME 0.002");
+    (void)scpi.execute_line("VSG:FREQ 5.18e9; :VSG:POW -10.0");
+
+    // Step 1: Configure separate external calibration cable losses for VSA1 and VSG1
+    (void)scpi.execute_line(
+        "ROUT:FIXT CAL_BENCH; :ROUT:VSA1:LOSS:TABL 5.18e9,10.0; :ROUT:VSG1:LOSS:TABL 5.18e9,12.5");
+    CHECK(scpi.execute_line("CAL:VSA:LOSS?") == std::optional<std::string>{"AUTO"});
+    CHECK(scpi.execute_line("CAL:VSA:LOSS:EFF?") == std::optional<std::string>{"10.0000"});
+    CHECK(scpi.execute_line("CAL:VSG:LOSS?") == std::optional<std::string>{"AUTO"});
+    CHECK(scpi.execute_line("CAL:VSG:LOSS:EFF?") == std::optional<std::string>{"12.5000"});
+
+    // Step 2: Host auto-measures VSA & Frequency PPM from external Signal Generator
+    (void)scpi.execute_line("CAL:CLE");
+    const auto vsa_meas = scpi.execute_line("CAL:VSA:MEAS? 0.0");
+    CHECK(vsa_meas.has_value());
+    // Format: offset_db,raw_meas_dbm,port_ref_dbm,ext_loss_db,gain_db
+    const double vsa_off = std::stod(vsa_meas->substr(0, vsa_meas->find(',')));
+    CHECK(std::abs(vsa_off - 3.25) < 0.05);
+
+    const auto freq_meas = scpi.execute_line("CAL:FREQ:MEAS? 1000.0");
+    CHECK(freq_meas.has_value());
+    const double freq_ppm = std::stod(freq_meas->substr(0, freq_meas->find(',')));
+    CHECK(std::abs(freq_ppm - 2.5) < 0.01);
+
+    // Step 3: Host transmits raw uncalibrated CW -> simulated external Spectrum Analyzer reads power
+    (void)scpi.execute_line("CAL:VSG:CW ON");
+    CHECK(scpi.execute_line("CAL:VSG:CW?") == std::optional<std::string>{"1"});
+    // Raw uncalibrated connector output must be -10.0 + (-1.75) = -11.75 dBm (NO 12.5 dB cable pre-boost!)
+    const double raw_tx_port_dbm = dev_raw->effective_tx_power_dbm(0);
+    CHECK(std::abs(raw_tx_port_dbm - (-11.75)) < 1e-4);
+    const double sa_reading_dbm = raw_tx_port_dbm - kVsgCableLossDb; // -24.25 dBm on external SA
+    const auto vsg_meas = scpi.execute_line("CAL:VSG:MEAS? " + std::to_string(sa_reading_dbm));
+    CHECK(vsg_meas.has_value());
+    const double vsg_off = std::stod(vsg_meas->substr(0, vsg_meas->find(',')));
+    CHECK(std::abs(vsg_off - 1.75) < 1e-3);
+    (void)scpi.execute_line("CAL:VSG:CW OFF");
+    CHECK(scpi.execute_line("CAL:VSG:CW?") == std::optional<std::string>{"0"});
+
+    // Step 4: Commit & verify both VSA and VSG accuracy at DUT/external instrument plane!
+    CHECK(scpi.execute_line("CAL:COMM?") == std::optional<std::string>{"1"});
+    CHECK(scpi.execute_line("CAL:STAT?")->find("vsa_pts=1,vsg_pts=1") != std::string::npos);
+
+    // VSA verification: SG is still at 0.0 dBm through 10 dB VSA1 cable -> Host must report 0.0 dBm & +1000 Hz!
+    (void)scpi.execute_line("GPRF:INIT");
+    const double post_vsa_pwr = METRIC(engine.last_result("GPRF"), "POWER_RMS");
+    const double post_vsa_ferr = METRIC(engine.last_result("GPRF"), "FREQ_ERROR");
+    CHECK(std::abs(post_vsa_pwr - kSgPowerDbm) < 0.05);
+    CHECK(std::abs(post_vsa_ferr - 1000.0) < 0.5);
+
+    // VSG verification: normal VSG playback at -10.0 dBm with 12.5 dB VSG1 cable ->
+    // SDR port outputs +2.5 dBm (canceling -1.75 dB hw err), so after 12.5 dB cable SA sees exact -10.0 dBm!
+    (void)scpi.execute_line("VSG:PLAY:STAT ON,GPRF");
+    const double post_sa_reading_dbm = dev_raw->effective_tx_power_dbm(0) - kVsgCableLossDb;
+    CHECK(std::abs(post_sa_reading_dbm - (-10.0)) < 1e-3);
+    (void)scpi.execute_line("VSG:PLAY:STAT OFF");
+
+    // Step 5: Re-calibrating while ver=1 is active MUST NOT stack old calibration!
+    // Also verify explicit CAL:VSA:LOSS override & inline CAL:VSG:MEAS ext_loss_db argument!
+    (void)scpi.execute_line("CAL:VSA:LOSS 10.0");
+    CHECK(scpi.execute_line("CAL:VSA:LOSS?") == std::optional<std::string>{"10.0000"});
+    const auto vsa_meas2 = scpi.execute_line("CAL:VSA:MEAS? 0.0");
+    CHECK(vsa_meas2.has_value());
+    const double vsa_off2 = std::stod(vsa_meas2->substr(0, vsa_meas2->find(',')));
+    CHECK(std::abs(vsa_off2 - 3.25) < 0.05);
+
+    (void)scpi.execute_line("CAL:VSG:CW ON");
+    const double raw_tx_port_dbm2 = dev_raw->effective_tx_power_dbm(0);
+    CHECK(std::abs(raw_tx_port_dbm2 - (-11.75)) < 1e-4);
+    const auto vsg_meas2 =
+        scpi.execute_line("CAL:VSG:MEAS? " + std::to_string(raw_tx_port_dbm2 - 12.5) + ",12.5");
+    CHECK(vsg_meas2.has_value());
+    const double vsg_off2 = std::stod(vsg_meas2->substr(0, vsg_meas2->find(',')));
+    CHECK(std::abs(vsg_off2 - 1.75) < 1e-3);
+    (void)scpi.execute_line("CAL:VSG:CW OFF; :CAL:VSA:LOSS AUTO");
+    CHECK(scpi.execute_line("CAL:COMM?") == std::optional<std::string>{"2"});
+
+    std::cout << "[Loopback] Host-driven VSA/VSG/FREQ Auto-Cal (with External Cable Loss) OK! "
+              << "(vsa_off=" << vsa_off << " dB, vsg_off=" << vsg_off
+              << " dB, ppm=" << freq_ppm << ")\n";
+    fs::remove(db_path, ec);
+}
+
+// 6. Verify incremental calibration across HostEngine restart (TX cal commit MUST NOT wipe prior RX cal!),
+//    CAL:ACTivate rollback, CAL:TXIQdc, GPRF dual/multi-tone + gated/channel power, RF_BURST trigger,
+//    finite VSG repeat_count auto-stop, and linear-domain multi-burst averaging.
+void test_incremental_cal_persistence_and_gprf_trigger_features() {
+    namespace fs = std::filesystem;
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_inc_cal_trig.db");
+    std::error_code ec;
+    fs::remove(db_path, ec);
+
+    astrolabe::hal::VirtualHwImpairments imp;
+    imp.rx_gain_error_db = -2.5;
+    imp.tx_gain_error_db = -1.5;
+    imp.noise_floor_dbm_hz = -165.0;
+
+    // Session 1: Calibrate ONLY VSA RX (ver 1)
+    {
+        auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+            astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-INC", imp);
+        auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+        CHECK(store->initialize().has_value());
+        astrolabe::HostEngine engine(std::move(dev), store);
+        CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+        CHECK(engine.initialize().has_value());
+        astrolabe::scpi::ScpiRouter scpi(engine);
+        (void)scpi.execute_line("CAL:VSA:OFFS 5.18e9,20.0,2.5");
+        CHECK(scpi.execute_line("CAL:COMM?") == std::optional<std::string>{"1"});
+    }
+
+    // Session 2 (fresh restart!): Calibrate ONLY VSG TX + TXIQDC -> commit ver 2 MUST preserve VSA RX!
+    {
+        auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+            astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-INC", imp);
+        dev->set_tx_loopback(true);
+        auto* dev_raw = dev.get();
+        auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+        CHECK(store->initialize().has_value());
+        astrolabe::HostEngine engine(std::move(dev), store);
+        CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+        CHECK(engine.initialize().has_value());
+        astrolabe::scpi::ScpiRouter scpi(engine);
+
+        CHECK(dev_raw->active_calibration_version() == 1);
+        (void)scpi.execute_line("CAL:VSG:OFFS 5.18e9,50.0,1.5; :CAL:TXIQ 0.001,-0.002,0.01,0.02");
+        CHECK(scpi.execute_line("CAL:COMM?") == std::optional<std::string>{"2"});
+        const auto stat2 = scpi.execute_line("CAL:STAT?");
+        CHECK(stat2.has_value() && stat2->find("vsa_pts=1,vsg_pts=1") != std::string::npos);
+
+        // Closed-loop loopback at -10 dBm: BOTH VSA (+2.5 dB) and VSG (+1.5 dB) cals must be active!
+        (void)scpi.execute_line(
+            "VSA:FREQ 5.18e9; SRAT 10e6; BW 10e6; REFL -10; TIME 0.001; CAPT:COUN 4");
+        (void)scpi.execute_line("VSG:FREQ 5.18e9; POW -10.0; PLAY:STAT ON,GPRF,\"tones=4;spacing_hz=250e3\"");
+        (void)scpi.execute_line("GPRF:INIT chan_bw_hz=2e6,mode=GATED");
+        const auto r = engine.last_result("GPRF");
+        CHECK(r.has_value());
+        CHECK(std::abs(METRIC(r, "POWER_RMS") - (-10.0)) < 0.15);
+        CHECK(r->find_metric("GATED_POWER_RMS") != nullptr);
+        CHECK(r->find_metric("CHANNEL_POWER") != nullptr);
+        CHECK(std::abs(METRIC(r, "CHANNEL_POWER") - (-10.0)) < 0.25);
+
+        // Verify RF_BURST trigger pass (-25 dBm threshold on -10 dBm signal) & timeout (+5 dBm threshold)
+        (void)scpi.execute_line("VSA:CAPT:COUN 1; :VSA:TRIG:SOUR RF_BURST; :VSA:TRIG:LEV -25.0");
+        CHECK(scpi.execute_line("VSA:TRIG:SOUR?") == std::optional<std::string>{"RF_BURST"});
+        (void)scpi.execute_line("GPRF:INIT");
+        CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+
+        (void)scpi.execute_line("VSA:TRIG:LEV 5.0; :GPRF:INIT");
+        CHECK(scpi.execute_line("SYST:ERR?")->find("trigger timeout") != std::string::npos);
+
+        // Verify EXTERNAL trigger is explicitly rejected with an error (not silently ignored!)
+        (void)scpi.execute_line("VSA:TRIG:SOUR EXT; :GPRF:INIT");
+        CHECK(scpi.execute_line("VSA:TRIG:SOUR?") == std::optional<std::string>{"EXTERNAL"});
+        const auto ext_err = scpi.execute_line("SYST:ERR?");
+        CHECK(ext_err.has_value() && ext_err->find("EXTERNAL") != std::string::npos);
+        (void)scpi.execute_line("VSA:TRIG:SOUR IMM");
+
+        // Verify finite VSG:PLAY:COUN 1 auto-stops after burst completes (loopback mode)
+        (void)scpi.execute_line("VSG:PLAY:COUN 1; :VSG:PLAY:STAT ON,GPRF,\"duration_s=0.0002\"");
+        (void)scpi.execute_line("VSA:TIME 0.001; :GPRF:INIT");
+        CHECK(!dev_raw->is_tx_active());
+
+        // Verify finite VSG:PLAY:COUN 2 auto-stops via wall-clock deadline when tx_loopback == false!
+        dev_raw->set_tx_loopback(false);
+        (void)scpi.execute_line("VSG:PLAY:COUN 2; :VSG:PLAY:STAT ON,GPRF,\"duration_s=0.002\"");
+        CHECK(dev_raw->is_tx_active());
+        CHECK(astrolabe::test::wait_until([&]() { return !dev_raw->is_tx_active(); }, 500, 2));
+        CHECK(scpi.execute_line("VSG:PLAY:STAT?") == std::optional<std::string>{"0"});
+        dev_raw->set_tx_loopback(true);
+
+        // Verify per-channel CAL:TXIQDC pre-distortion cancels modulator LO leakage & IQ mirror image!
+        {
+            astrolabe::hal::VirtualHwImpairments tx_imp{};
+            tx_imp.rx_gain_error_db = 0.0;
+            tx_imp.lo_freq_error_ppm = 0.0;
+            tx_imp.noise_floor_dbm_hz = -170.0;
+            tx_imp.tx_dc_offset = astrolabe::ComplexF(0.25f, -0.18f);
+            tx_imp.tx_iq_gain_imbal = 0.12;
+            tx_imp.tx_iq_phase_imbal_rad = 0.10;
+            dev_raw->set_impairments(tx_imp);
+
+            (void)scpi.execute_line("CAL:CLE; :CAL:COMM");
+            // Transmit +1.5 MHz single-sideband CW tone on channel 1
+            (void)scpi.execute_line(
+                "VSA:CHAN 1; :VSA:FREQ 5.18e9; :VSA:SRAT 10e6; :VSA:BW 10e6; :VSA:REFL 0; :VSA:TIME 0.002");
+            (void)scpi.execute_line(
+                "VSG:CHAN 1; :VSG:FREQ 5.18e9; :VSG:POW -10.0; :VSG:PLAY:COUN 0; "
+                ":VSG:PLAY:STAT ON,GPRF,\"offset_hz=1.5e6\"");
+
+            auto bin_peak = [&](const astrolabe::SpectrumTrace& tr, double target_hz) {
+                float best = -200.0f;
+                for (std::size_t i = 0; i < tr.power_dbm.size(); ++i) {
+                    const double f = tr.start_freq_hz +
+                                     (static_cast<double>(i) + 0.5) * tr.bin_spacing_hz;
+                    if (std::abs(f - target_hz) <= 150e3) best = std::max(best, tr.power_dbm[i]);
+                }
+                return best;
+            };
+
+            const auto pre_sp = engine.capture_stitched_spectrum(5.18e9, 8e6, 50e3);
+            CHECK(pre_sp.has_value());
+            const float pre_dc = bin_peak(*pre_sp, 5.1800e9);
+            const float pre_img = bin_peak(*pre_sp, 5.1785e9);
+            // Uncalibrated TX must exhibit strong LO leakage (> -25 dBm) & image spur (> -35 dBm)
+            CHECK(pre_dc > -25.0f);
+            CHECK(pre_img > -35.0f);
+
+            // Apply per-channel CAL:TXIQDC on channel 1 and commit -> spurs suppressed by > 35 dB!
+            (void)scpi.execute_line("CAL:TXIQDC 0.25,-0.18,0.10,0.12,1; :CAL:COMM; :GPRF:INIT");
+            const auto post_gprf = engine.last_result("GPRF");
+            CHECK(post_gprf.has_value());
+            CHECK(std::abs(METRIC(post_gprf, "POWER_RMS") - (-10.0)) < 0.1);
+            CHECK(std::abs(METRIC(post_gprf, "FREQ_ERROR") - 1.5e6) < 1.0);
+            const auto post_sp = engine.capture_stitched_spectrum(5.18e9, 8e6, 50e3);
+            CHECK(post_sp.has_value());
+            const float post_sig = bin_peak(*post_sp, 5.1815e9);
+            const float post_dc = bin_peak(*post_sp, 5.1800e9);
+            const float post_img = bin_peak(*post_sp, 5.1785e9);
+            CHECK(std::abs(post_sig - (-10.0f)) < 2.0f);
+            CHECK(post_dc < pre_dc - 35.0f);
+            CHECK(post_img < pre_img - 35.0f);
+            (void)scpi.execute_line("VSG:PLAY:STAT OFF; :VSA:CHAN 0; :VSG:CHAN 0");
+            dev_raw->set_impairments(imp);
+        }
+
+        // Rollback via CAL:ACTivate 1 -> restores ver 1 (vsa_pts=1,vsg_pts=0)
+        (void)scpi.execute_line("CAL:ACT 1");
+        CHECK(dev_raw->active_calibration_version() == 1);
+        CHECK(scpi.execute_line("CAL:STAT?")->find("vsa_pts=1,vsg_pts=0") != std::string::npos);
+    }
+
+    fs::remove(db_path, ec);
+}
+
+// 7. Verify per-board dynamic gain ranges, direct gain-step sweeps, saturation-knee completion
+//    (continuing smoothly to subsequent cal items without halting), cross-step iterative TX
+//    gain lookup, and runtime "Signal overdriven" / "Signal underdriven" actionable guidance!
+void test_gain_step_sweep_saturation_completion_and_over_under_drive_guidance() {
+    namespace fs = std::filesystem;
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_gain_sat_cal.db");
+    std::error_code ec;
+    fs::remove(db_path, ec);
+
+    astrolabe::hal::VirtualHwImpairments imp;
+    imp.rx_gain_error_db = -2.5;
+    imp.rx_gain_nonlinear_db_per_10db = -0.8; // Nonlinear RX gain step slope
+    imp.rx_saturation_gain_db = 50.0;         // RX front-end saturates above 50 dB
+    imp.tx_gain_error_db = -3.0;
+    imp.tx_gain_nonlinear_db_per_10db = -1.2; // Nonlinear TX DSA step slope
+    imp.tx_saturation_gain_db = 60.0;         // TX PA saturates above 60 dB
+    imp.lo_freq_error_ppm = 1.5;
+    imp.noise_floor_dbm_hz = -165.0;
+
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::B200, "SIM-B200-GAINSAT", imp);
+    // Use -30 dBm calibration tone so VSA ADC (full-scale = 36 - gain_db) stays unclipped up to 60 dB,
+    // isolating pure analog LNA compression above rx_saturation_gain_db = 50 dB!
+    dev->set_virtual_dut_tones({astrolabe::hal::VirtualRfTone{5.180001e9, -30.0, 0.2}});
+    auto* dev_raw = dev.get();
+
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
+    CHECK(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store);
+    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    CHECK(engine.initialize().has_value());
+
+    astrolabe::scpi::ScpiRouter scpi(engine);
+    // Verify B200 board-specific hardware gain ranges (RX 0..76 dB, TX 0..89.75 dB)
+    const auto hw_cap = scpi.execute_line("HW:CAP?");
+    CHECK(hw_cap.has_value());
+    CHECK(hw_cap->find("rx_gain_db=0.00..76.00") != std::string::npos);
+    CHECK(hw_cap->find("tx_gain_db=0.00..89.75") != std::string::npos);
+
+    (void)scpi.execute_line(
+        "VSA:FREQ 5.18e9; :VSA:SRAT 10e6; :VSA:BW 10e6; :VSA:REFL -20; :VSA:TIME 0.001");
+    (void)scpi.execute_line("VSG:FREQ 5.18e9; :VSG:POW -10.0; :CAL:CLE");
+
+    // A) Direct VSA gain sweep: 10..50 dB are LINEAR; 60 dB hits saturation knee -> returns
+    //    SATURATED,50.00 with ZERO SCPI error, so the script exits VSA loop & continues!
+    int vsa_linear_count = 0;
+    bool vsa_saw_saturated = false;
+    for (double g : {10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0}) {
+        const auto resp = scpi.execute_line("CAL:VSA:MEAS? -30.0,AUTO," + std::to_string(g));
+        CHECK(resp.has_value() && *resp != "ERROR");
+        if (resp && resp->find(",SATURATED,") != std::string::npos) {
+            vsa_saw_saturated = true;
+            CHECK(resp->find(",SATURATED,50.00") != std::string::npos);
+            break; // Usable VSA gain range finished -> move on to VSG calibration!
+        }
+        ++vsa_linear_count;
+    }
+    CHECK(vsa_linear_count == 5);
+    CHECK(vsa_saw_saturated);
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+
+    // B) Continue directly to VSG gain sweep: 30..60 dB are LINEAR; 70 dB hits PA saturation ->
+    //    returns SATURATED,60.00 with ZERO SCPI error, then continues to FREQ cal & COMMIT!
+    int vsg_linear_count = 0;
+    bool vsg_saw_saturated = false;
+    for (double g : {30.0, 40.0, 50.0, 60.0, 70.0, 80.0}) {
+        (void)scpi.execute_line("CAL:VSG:CW ON,0," + std::to_string(g));
+        const double sa_dbm = dev_raw->effective_tx_power_dbm(0);
+        const auto resp = scpi.execute_line("CAL:VSG:MEAS? " + std::to_string(sa_dbm));
+        CHECK(resp.has_value() && *resp != "ERROR");
+        if (resp && resp->find(",SATURATED,") != std::string::npos) {
+            vsg_saw_saturated = true;
+            CHECK(resp->find(",SATURATED,60.00") != std::string::npos);
+            break; // Usable VSG gain range finished -> move on to FREQ cal!
+        }
+        ++vsg_linear_count;
+    }
+    (void)scpi.execute_line("CAL:VSG:CW OFF");
+    CHECK(vsg_linear_count == 4);
+    CHECK(vsg_saw_saturated);
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+
+    // C) Continue calibrating FREQ PPM and commit all items atomically!
+    const auto fcal = scpi.execute_line("CAL:FREQ:MEAS? 1000.0");
+    CHECK(fcal.has_value() && *fcal != "ERROR");
+    CHECK(scpi.execute_line("CAL:COMM?") == std::optional<std::string>{"1"});
+    // Only the 5 linear VSA points + 4 linear VSG points must be in the active table (saturated skipped!)
+    const auto stat = scpi.execute_line("CAL:STAT?");
+    CHECK(stat.has_value() && stat->find("vsa_pts=5,vsg_pts=4") != std::string::npos);
+
+    // D) Verify cross-step iterative TX lookup & 2D RX gain interpolation accuracy (< 0.05 dB)!
+    //    At VSG:POW -10.0 (base_gain = 50 dB), offset(50)=+3.0 pushes hardware gain to ~53.41 dB,
+    //    where TX step slope (-1.2 dB/10 dB) adds another -0.41 dB hardware loss. Fixed-point
+    //    iteration solves G* = 50 + offset(G*) = 53.41 dB -> exact -10.00 dBm port output!
+    dev_raw->set_tx_loopback(true);
+    (void)scpi.execute_line("VSA:REFL -15.0; :VSG:POW -10.0; :VSG:PLAY:STAT ON,GPRF; :GPRF:INIT");
+    CHECK(std::abs(dev_raw->effective_tx_power_dbm(0) - (-10.0)) < 0.02);
+    CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-10.0)) < 0.05);
+
+    // Also verify explicit VSA:GAIN (including low manual gain 0..15 dB on B200 -> B1!) and VSG:GAIN
+    (void)scpi.execute_line("VSA:GAIN 35.0");
+    CHECK(scpi.execute_line("VSA:GAIN?") == std::optional<std::string>{"35.00"});
+    CHECK(scpi.execute_line("VSA:GAIN:EFF?") == std::optional<std::string>{"35.00"});
+    (void)scpi.execute_line("GPRF:INIT");
+    CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-10.0)) < 0.05);
+
+    // B1 regression: low manual VSA:GAIN 0 dB & 15 dB on B200 MUST NOT trigger false pre-capture overdrive!
+    (void)scpi.execute_line("VSG:POW -5.0; :VSG:PLAY:STAT ON,GPRF");
+    (void)scpi.execute_line("VSA:GAIN 15.0; :GPRF:INIT");
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+    CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-5.0)) < 0.08);
+    (void)scpi.execute_line("VSA:GAIN 0.0; :GPRF:INIT");
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+    CHECK(std::abs(METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-5.0)) < 1.0);
+
+    // B2/S3 regression: manual VSG:GAIN 45 dB (< 60 dB ceiling) succeeds; VSG:GAIN 65 dB (> 60 dB ceiling)
+    // is rejected by tx_gain_ceilings and its "How to fix:" explicitly cites VSG:GAIN!
+    (void)scpi.execute_line("VSG:GAIN 45.0; :VSG:PLAY:STAT ON,GPRF");
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+    CHECK(scpi.execute_line("VSG:GAIN:EFF?") == std::optional<std::string>{"45.00"});
+    (void)scpi.execute_line("VSG:GAIN 65.0; :VSG:PLAY:STAT ON,GPRF");
+    const auto err_vsg_gain = scpi.execute_line("SYST:ERR?");
+    CHECK(err_vsg_gain.has_value() && err_vsg_gain->find("Signal overdriven") != std::string::npos &&
+          err_vsg_gain->find("VSG:GAIN") != std::string::npos);
+
+    // S4 regression: VSA:MASK:AGAI ON clamps outer-shoulder +20 dB boost to rx_gain_ceilings (50 dB)!
+    (void)scpi.execute_line("VSG:GAIN AUTO; :VSG:POW -15.0; :VSG:PLAY:STAT ON,GPRF");
+    (void)scpi.execute_line("VSA:GAIN AUTO; :VSA:REFL -20.0; :VSA:MASK:AGAI ON");
+    const auto stit_agai = scpi.execute_line("VSA:SPEC:STIT? 80e6,100e3");
+    CHECK(stit_agai.has_value() && stit_agai->rfind("2,", 0) == 0);
+    CHECK(scpi.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
+
+    (void)scpi.execute_line("VSA:MASK:AGAI OFF; :VSA:GAIN AUTO; :VSG:PLAY:STAT OFF");
+    CHECK(scpi.execute_line("VSA:GAIN?") == std::optional<std::string>{"AUTO"});
+
+    // FS-1 regression: VSG:GAIN:EFF? in AUTO mode includes VSG fixture/override path loss!
+    (void)scpi.execute_line("VSG:GAIN AUTO; :VSG:POW -20.0; :VSG:LOSS 0.0");
+    const double g_loss0 = std::stod(*scpi.execute_line("VSG:GAIN:EFF?"));
+    (void)scpi.execute_line("VSG:LOSS 5.0");
+    const double g_loss5 = std::stod(*scpi.execute_line("VSG:GAIN:EFF?"));
+    CHECK(std::abs((g_loss5 - g_loss0) - 5.0) < 1e-2);
+    (void)scpi.execute_line("VSG:LOSS AUTO");
+
+    // E) Verify runtime "Signal overdriven" & "Signal underdriven" diagnostics + "How to fix:"!
+    dev_raw->set_tx_loopback(false);
+    // 1) VSA Overdriven (exceeding empirically calibrated 50 dB linear ceiling: REFL=-25 -> gain=55 dB)
+    (void)scpi.execute_line("VSA:REFL -25.0; :GPRF:INIT");
+    const auto err_vsa_over = scpi.execute_line("SYST:ERR?");
+    CHECK(err_vsa_over.has_value() && err_vsa_over->rfind("-222,", 0) == 0 &&
+          err_vsa_over->find("Signal overdriven") != std::string::npos &&
+          err_vsa_over->find("How to fix:") != std::string::npos);
+
+    // 2) VSA Underdriven (weak -98 dBm signal at VSA:REFL -10 dBm)
+    dev_raw->set_virtual_dut_tones({astrolabe::hal::VirtualRfTone{5.180001e9, -98.0, 0.0}});
+    (void)scpi.execute_line("VSA:REFL -10.0; :GPRF:INIT");
+    const auto err_vsa_under = scpi.execute_line("SYST:ERR?");
+    CHECK(err_vsa_under.has_value() && err_vsa_under->rfind("-222,", 0) == 0 &&
+          err_vsa_under->find("Signal underdriven") != std::string::npos &&
+          err_vsa_under->find("How to fix:") != std::string::npos);
+
+    // 3) VSG Overdriven (exceeding empirically calibrated 60 dB PA linear ceiling)
+    (void)scpi.execute_line("VSG:POW 0.0; :VSG:PLAY:STAT ON,GPRF");
+    const auto err_vsg_over = scpi.execute_line("SYST:ERR?");
+    CHECK(err_vsg_over.has_value() && err_vsg_over->rfind("-222,", 0) == 0 &&
+          err_vsg_over->find("Signal overdriven") != std::string::npos &&
+          err_vsg_over->find("How to fix:") != std::string::npos);
+
+    // 4) VSG Underdriven (excessive digital DAC backoff below minimum TX gain)
+    (void)scpi.execute_line("VSG:POW -95.0; :VSG:PLAY:STAT ON,GPRF");
+    const auto err_vsg_under = scpi.execute_line("SYST:ERR?");
+    CHECK(err_vsg_under.has_value() && err_vsg_under->rfind("-222,", 0) == 0 &&
+          err_vsg_under->find("Signal underdriven") != std::string::npos &&
+          err_vsg_under->find("How to fix:") != std::string::npos);
+
+    std::cout << "[Loopback] Gain-Step Sweep, Saturation Completion & Over/Underdriven Guidance OK!\n";
+    fs::remove(db_path, ec);
+}
+
+void test_gprf_dual_tone_unit_rms_contract() {
+    auto mod = astrolabe::standards::create_gprf_module();
+    auto gen = mod->create_waveform_generator();
+    CHECK(gen != nullptr);
+    if (!gen) return;
+
+    // Distinct dual-tone: unit-RMS and ~3.01 dB PAPR
+    auto wf = gen->generate({
+        {"mode", "dual"},
+        {"offset_hz", "500000"},
+        {"offset2_hz", "1500000"},
+        {"srate", "20e6"},
+        {"duration_s", "0.0005"},
+    });
+    CHECK(wf.has_value());
+    if (wf) {
+        double sum_sq = 0.0;
+        double max_sq = 0.0;
+        for (const auto& s : wf->samples) {
+            const double p = static_cast<double>(s.real()) * s.real() +
+                             static_cast<double>(s.imag()) * s.imag();
+            sum_sq += p;
+            if (p > max_sq) max_sq = p;
+        }
+        const double mean_sq = sum_sq / static_cast<double>(wf->samples.size());
+        CHECK(std::abs(std::sqrt(mean_sq) - 1.0) < 1e-3);
+        CHECK(std::abs(wf->papr_db - 3.0103) < 0.05);
+        CHECK(std::abs(10.0 * std::log10(max_sq / mean_sq) - 3.0103) < 0.05);
+    }
+
+    // Coincident dual-tone: MUST still be unit-RMS (0 dB PAPR), NOT +3 dB hot!
+    auto wf_same = gen->generate({
+        {"mode", "dual"},
+        {"offset_hz", "500000"},
+        {"offset2_hz", "500000"},
+        {"srate", "20e6"},
+        {"duration_s", "0.0005"},
+    });
+    CHECK(wf_same.has_value());
+    if (wf_same) {
+        double sum_sq = 0.0;
+        for (const auto& s : wf_same->samples) {
+            sum_sq += static_cast<double>(s.real()) * s.real() +
+                      static_cast<double>(s.imag()) * s.imag();
+        }
+        const double rms = std::sqrt(sum_sq / static_cast<double>(wf_same->samples.size()));
+        CHECK(std::abs(rms - 1.0) < 1e-4);
+        CHECK(std::abs(wf_same->papr_db) < 0.05);
+    }
+}
+
 } // namespace
 
 int main() {
     test_gprf_and_zero_restart_hot_calibration();
     test_b200_left_right_segmented_spectrum_stitching();
     test_scpi_log_control();
+    test_batch_loss_vsg_tx_per_test_and_multi_fixture();
+    test_host_driven_vsa_vsg_auto_calibration_with_external_loss();
+    test_incremental_cal_persistence_and_gprf_trigger_features();
+    test_gain_step_sweep_saturation_completion_and_over_under_drive_guidance();
+    test_gprf_dual_tone_unit_rms_contract();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All loopback_gprf_and_hotcal tests passed!\n";

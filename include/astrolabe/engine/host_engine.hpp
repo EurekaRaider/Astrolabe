@@ -1,0 +1,327 @@
+#pragma once
+
+#include <astrolabe/cal/calibration_store.hpp>
+#include <astrolabe/core/aligned_pool.hpp>
+#include <astrolabe/core/thread_pool.hpp>
+#include <astrolabe/core/types.hpp>
+#include <astrolabe/hal/rf_device.hpp>
+#include <astrolabe/plugin/standard_module.hpp>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace astrolabe {
+
+struct StationBinding {
+    std::string name;
+    std::vector<std::size_t> channels;
+    std::string standard_prefix{"GPRF"};
+    double center_freq_hz{5.18e9};
+    ParameterMap params;
+    std::string fixture_id;
+    std::optional<VsaConfig> vsa_override;
+    ParameterMap inst_default_params;
+};
+
+struct MultiDutRunReport {
+    bool executed_in_parallel{false};
+    std::string arbitration_note;
+    std::vector<std::pair<std::string, MeasurementResult>> station_results;
+};
+
+struct VsaCalMeasureReport {
+    std::size_t channel{0};
+    double freq_hz{0.0};
+    double gain_db{0.0};
+    double sg_power_dbm{0.0};
+    double ext_loss_db{0.0};
+    double port_ref_dbm{0.0};     // sg_power_dbm - ext_loss_db
+    double raw_measured_dbm{0.0}; // uncalibrated SDR reading
+    double offset_db{0.0};        // port_ref_dbm - raw_measured_dbm
+    bool gain_saturated{false};   // True = usable linear gain sweep on this band is complete
+    std::optional<double> max_linear_gain_db;
+};
+
+struct VsgCalMeasureReport {
+    std::size_t channel{0};
+    double freq_hz{0.0};
+    double gain_db{0.0};
+    double target_power_dbm{0.0}; // VSG:POW or nominal power at locked gain_db
+    double ext_loss_db{0.0};
+    double sa_measured_dbm{0.0};  // external spectrum analyzer / power meter reading
+    double port_actual_dbm{0.0};  // sa_measured_dbm + ext_loss_db
+    double offset_db{0.0};        // target_power_dbm - port_actual_dbm
+    bool gain_saturated{false};   // True = usable linear gain sweep on this band is complete
+    std::optional<double> max_linear_gain_db;
+};
+
+struct FreqCalMeasureReport {
+    std::size_t channel{0};
+    double freq_hz{0.0};
+    double expected_offset_hz{0.0};
+    double measured_bb_hz{0.0};
+    double freq_ppm{0.0};         // (expected_offset_hz - measured_bb_hz) / freq_hz * 1e6
+};
+
+// Core Host Orchestrator:
+// Wires IRfDevice, ICalibrationStore, StandardRegistry, and VSA/VSG pipelines.
+// Strictly decoupled: NEVER imports concrete hardware or concrete standard modules!
+class HostEngine {
+public:
+    HostEngine(std::unique_ptr<IRfDevice> device,
+               std::shared_ptr<ICalibrationStore> cal_store,
+               std::size_t worker_threads = 0);
+    ~HostEngine();
+
+    HostEngine(const HostEngine&) = delete;
+    HostEngine& operator=(const HostEngine&) = delete;
+
+    // Load active calibration + fixture losses from store and publish initial RCU snapshot.
+    [[nodiscard]] Result<void> initialize();
+
+    // Accessors
+    [[nodiscard]] IRfDevice& device() noexcept { return *device_; }
+    [[nodiscard]] const IRfDevice& device() const noexcept { return *device_; }
+    [[nodiscard]] StandardRegistry& standards() noexcept { return standards_; }
+    [[nodiscard]] const StandardRegistry& standards() const noexcept { return standards_; }
+    [[nodiscard]] ICalibrationStore& calibration_store() noexcept { return *cal_store_; }
+
+    // VSA & VSG configuration (pure value-type atomic patchers; never invoke external callbacks under lock)
+    [[nodiscard]] VsaConfig vsa_config() const;
+    void set_vsa_config(const VsaConfig& cfg);
+    void patch_vsa_config(const VsaConfigPatch& patch);
+
+    [[nodiscard]] VsgConfig vsg_config() const;
+    void set_vsg_config(const VsgConfig& cfg);
+    void patch_vsg_config(const VsgConfigPatch& patch);
+
+    void reset();
+
+    // Calibration orchestration & zero-restart atomic hot-reload
+    [[nodiscard]] Result<void> record_calibration_point(const CalibrationPoint& pt);
+    [[nodiscard]] Result<CalRecordStatus> record_calibration_point_with_status(
+        const CalibrationPoint& pt);
+    [[nodiscard]] Result<void> clear_staged_calibration();
+    [[nodiscard]] Result<std::uint64_t> commit_calibration();
+    [[nodiscard]] Result<std::uint64_t> activate_calibration_version(std::uint64_t version);
+    [[nodiscard]] std::size_t staged_calibration_point_count() const noexcept {
+        return staged_cal_points_.load(std::memory_order_acquire);
+    }
+
+    // Host-driven automatic hardware calibration (with external cable/fixture loss compensation):
+    // - VSA: external signal generator power -> Host captures raw IQ, subtracts external loss,
+    //        computes & stages VSA hardware offset automatically.
+    // - VSG: Host transmits raw uncalibrated CW -> external spectrum analyzer reading fed back ->
+    //        Host adds external loss, compares against VSG:POW, computes & stages VSG offset.
+    // - FREQ: Host captures raw uncalibrated CW -> measures sub-Hz frequency offset -> stages PPM.
+    [[nodiscard]] std::optional<double> cal_vsa_loss_override() const;
+    void set_cal_vsa_loss_override(std::optional<double> loss_db);
+    [[nodiscard]] std::optional<double> cal_vsg_loss_override() const;
+    void set_cal_vsg_loss_override(std::optional<double> loss_db);
+    [[nodiscard]] double effective_cal_vsa_loss_db_for(
+        const VsaConfig& cfg,
+        std::optional<double> cal_override_db = std::nullopt) const;
+    [[nodiscard]] double effective_cal_vsg_loss_db_for(
+        const VsgConfig& cfg,
+        std::optional<double> cal_override_db = std::nullopt) const;
+
+    [[nodiscard]] Result<VsaCalMeasureReport> calibrate_vsa_measure_with_config(
+        VsaConfig cfg,
+        double sg_power_dbm,
+        std::optional<double> ext_loss_override_db = std::nullopt,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+    [[nodiscard]] Result<VsaCalMeasureReport> calibrate_vsa_measure(
+        double sg_power_dbm,
+        std::optional<double> ext_loss_override_db = std::nullopt,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+
+    [[nodiscard]] Result<FreqCalMeasureReport> calibrate_freq_ppm_measure_with_config(
+        VsaConfig cfg,
+        double expected_tone_offset_hz = 0.0);
+    [[nodiscard]] Result<FreqCalMeasureReport> calibrate_freq_ppm_measure(
+        double expected_tone_offset_hz = 0.0);
+
+    [[nodiscard]] Result<void> start_vsg_cal_cw_with_config(
+        VsgConfig cfg,
+        double tone_offset_hz = 0.0,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+    [[nodiscard]] Result<void> start_vsg_cal_cw(
+        double tone_offset_hz = 0.0,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+    [[nodiscard]] Result<VsgCalMeasureReport> calibrate_vsg_measure_with_config(
+        VsgConfig cfg,
+        double sa_measured_dbm,
+        std::optional<double> ext_loss_override_db = std::nullopt,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+    [[nodiscard]] Result<VsgCalMeasureReport> calibrate_vsg_measure(
+        double sa_measured_dbm,
+        std::optional<double> ext_loss_override_db = std::nullopt,
+        std::optional<double> hw_gain_override_db = std::nullopt);
+
+    // Fixture path loss & multi-fixture switching (immediately recompiles & hot-swaps active snapshot!)
+    [[nodiscard]] std::string active_fixture() const;
+    [[nodiscard]] Result<void> set_active_fixture(const std::string& fixture_id);
+    [[nodiscard]] Result<std::vector<std::string>> list_fixtures() const;
+
+    [[nodiscard]] Result<void> upsert_fixture_loss(const FixturePathLossPoint& pt);
+    [[nodiscard]] Result<void> upsert_fixture_losses(const std::vector<FixturePathLossPoint>& pts);
+    [[nodiscard]] Result<void> replace_fixture_losses(
+        const std::string& port_id,
+        const std::string& fixture_id,
+        const std::vector<FixturePathLossPoint>& pts);
+    [[nodiscard]] Result<void> clear_fixture_losses(const std::string& port_id = "",
+                                                    const std::string& fixture_id = "");
+    [[nodiscard]] Result<std::vector<FixturePathLossPoint>> load_fixture_losses(
+        const std::string& port_id = "",
+        const std::string& fixture_id = "") const;
+
+    // Query effective RX/TX path loss (dB) considering per-test override -> active fixture loss table.
+    [[nodiscard]] double effective_vsa_loss_db(std::size_t channel_pos = 0) const;
+    [[nodiscard]] double effective_vsg_loss_db(std::size_t channel_pos = 0) const;
+    [[nodiscard]] double effective_vsa_loss_db_for(const VsaConfig& cfg,
+                                                   std::size_t channel_pos = 0) const;
+    [[nodiscard]] double effective_vsg_loss_db_for(const VsgConfig& cfg,
+                                                   std::size_t channel_pos = 0) const;
+
+    // Execute a standard measurement (e.g. "GPRF", "BT", "WIFI", or external C-ABI plugin)
+    [[nodiscard]] Result<MeasurementResult> initiate_measurement(const std::string& standard_prefix,
+                                                                 const ParameterMap& params = {});
+    // Isolated per-INST execution using an explicit VsaConfig (does not mutate global state).
+    [[nodiscard]] Result<MeasurementResult> initiate_measurement_with_config(
+        VsaConfig cfg,
+        const std::string& standard_prefix,
+        const ParameterMap& params = {});
+
+    [[nodiscard]] std::optional<MeasurementResult> last_result(
+        const std::string& standard_prefix) const;
+    [[nodiscard]] std::shared_ptr<const MeasurementResult> last_result_ptr(
+        const std::string& standard_prefix) const;
+    [[nodiscard]] std::vector<std::pair<std::string, std::shared_ptr<const MeasurementResult>>>
+    all_last_results_ptrs() const;
+
+    // Adaptive segmented spectrum capture
+    [[nodiscard]] Result<SpectrumTrace> capture_stitched_spectrum(
+        double center_freq_hz,
+        double total_span_hz,
+        double rbw_hz = 100e3,
+        const std::optional<double>& loss_override_db = std::nullopt);
+    [[nodiscard]] Result<SpectrumTrace> capture_stitched_spectrum_with_config(
+        const VsaConfig& base_cfg,
+        double center_freq_hz,
+        double total_span_hz,
+        double rbw_hz = 100e3,
+        const std::optional<double>& loss_override_db = std::nullopt);
+
+    // Capture a stitched spectrum and evaluate standard-specific Spectral Mask (e.g. WIFI)
+    [[nodiscard]] Result<MeasurementResult> run_stitched_mask(const std::string& standard_prefix,
+                                                              double total_span_hz,
+                                                              double rbw_hz,
+                                                              const ParameterMap& params);
+    [[nodiscard]] Result<MeasurementResult> run_stitched_mask_with_config(
+        const VsaConfig& base_cfg,
+        const std::string& standard_prefix,
+        double total_span_hz,
+        double rbw_hz,
+        const ParameterMap& params);
+
+    // Waveform generation, SigMF file management & zero-copy TX playback
+    [[nodiscard]] Result<std::string> generate_waveform_file(const std::string& path_or_stem,
+                                                             const std::string& standard_prefix,
+                                                             const ParameterMap& gen_params);
+    [[nodiscard]] Result<std::pair<std::string, std::shared_ptr<const IdealBasebandWaveform>>>
+    generate_waveform_file_isolated(const std::string& path_or_stem,
+                                    const std::string& standard_prefix,
+                                    const ParameterMap& gen_params);
+    [[nodiscard]] Result<void> load_waveform_file(const std::string& path_or_stem);
+    [[nodiscard]] Result<std::shared_ptr<const IdealBasebandWaveform>> load_waveform_file_isolated(
+        const std::string& path_or_stem);
+    [[nodiscard]] Result<void> play_loaded_waveform(const ParameterMap& play_params = {});
+    [[nodiscard]] Result<void> start_tx_with_config(
+        std::shared_ptr<const IdealBasebandWaveform> waveform,
+        VsgConfig cfg,
+        const ParameterMap& play_params = {});
+    [[nodiscard]] Result<void> generate_and_play(const std::string& standard_prefix,
+                                                 const ParameterMap& gen_params);
+    [[nodiscard]] Result<std::shared_ptr<const IdealBasebandWaveform>> generate_and_play_with_config(
+        VsgConfig cfg,
+        const std::string& standard_prefix,
+        const ParameterMap& gen_params);
+    [[nodiscard]] Result<void> stop_tx();
+    [[nodiscard]] Result<void> stop_tx_channels(std::span<const std::size_t> channels);
+    [[nodiscard]] bool has_loaded_waveform() const;
+    [[nodiscard]] std::optional<IdealBasebandWaveform> loaded_waveform() const;
+    [[nodiscard]] std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_ptr() const;
+
+    // Multi-DUT virtual station bindings & LO-conflict-aware parallel execution
+    [[nodiscard]] Result<void> bind_station(const std::string& station_name,
+                                            const std::vector<std::size_t>& channels);
+    [[nodiscard]] Result<void> configure_station(const std::string& station_name,
+                                                 const std::string& standard_prefix,
+                                                 double center_freq_hz,
+                                                 const ParameterMap& params = {});
+    void sync_station_inst_context(const std::string& station_name,
+                                   std::optional<VsaConfig> vsa_override,
+                                   std::string fixture_id,
+                                   ParameterMap inst_default_params);
+    [[nodiscard]] std::vector<StationBinding> list_stations() const;
+    [[nodiscard]] Result<MultiDutRunReport> run_parallel_stations();
+
+private:
+    struct ActiveRxLease {
+        std::uint64_t id{0};
+        std::vector<std::size_t> channels;
+        double center_freq_hz{0.0};
+        double sample_rate_hz{0.0};
+        double bandwidth_hz{0.0};
+    };
+
+    [[nodiscard]] Result<void> reload_active_snapshot_from_store_locked(
+        bool hydrate_calibrator = false);
+    [[nodiscard]] Result<CalibratedIqBurst> capture_burst_arbitrated(const VsaConfig& cfg,
+                                                                     bool raw_uncalibrated);
+    [[nodiscard]] Result<CalibratedIqBurst> capture_calibrated_burst_arbitrated(
+        const VsaConfig& cfg);
+
+    // Owned/shared runtime subsystems (thread-safe internally; lifetime outlives pool_).
+    std::unique_ptr<IRfDevice> device_;
+    std::shared_ptr<ICalibrationStore> cal_store_;
+    StandardRegistry standards_;
+    AlignedSlabPool<ComplexF> ddc_slab_pool_;
+
+    // RX RF hardware arbiter: permits concurrent captures on non-conflicting channels/LO banks
+    // while transparently serializing overlapping physical channels or conflicting LO/rate retunes.
+    mutable std::mutex rx_arb_mu_;
+    std::condition_variable rx_arb_cv_;
+    std::vector<ActiveRxLease> active_rx_leases_; // Guarded by rx_arb_mu_.
+    std::uint64_t next_rx_lease_id_{1};           // Guarded by rx_arb_mu_.
+
+    // Outer operation mutexes (strict lock hierarchy: {tx_op_mu_, cal_op_mu_} -> state_mu_)
+    mutable std::mutex tx_op_mu_;
+    mutable std::mutex cal_op_mu_;
+    mutable std::mutex state_mu_;
+    VsaConfig vsa_cfg_;                                              // Guarded by state_mu_.
+    VsgConfig vsg_cfg_;                                              // Guarded by state_mu_.
+    std::optional<double> cal_vsa_loss_override_db_;                 // Guarded by state_mu_.
+    std::optional<double> cal_vsg_loss_override_db_;                 // Guarded by state_mu_.
+    std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_;   // Guarded by state_mu_.
+    std::map<std::string, std::shared_ptr<const MeasurementResult>> last_results_; // Guarded by state_mu_.
+    std::map<std::string, StationBinding> stations_;                 // Guarded by state_mu_.
+    std::string active_fixture_id_{"DEFAULT"};                       // Guarded by state_mu_.
+    std::atomic<std::size_t> staged_cal_points_{0};                  // Acq/rel atomic counter.
+
+    // Declared LAST so C++ destroys ThreadPool FIRST, joining all workers before
+    // ddc_slab_pool_, standards_, cal_store_, or device_ are torn down!
+    ThreadPool pool_;
+};
+
+} // namespace astrolabe

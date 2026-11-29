@@ -1,3 +1,4 @@
+#include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
@@ -17,123 +18,103 @@ public:
     GprfDemodulator() : fft_(dsp::create_default_fft_backend()) {}
 
     Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
-                                      const ParameterMap& /*params*/) override {
+                                      const ParameterMap& params) override {
         const auto iq = burst.channel_view(0);
-        if (iq.size() < 64 || burst.meta.sample_rate_hz <= 0.0) {
+        if (iq.size() < 64 || !std::isfinite(burst.meta.sample_rate_hz) ||
+            burst.meta.sample_rate_hz <= 0.0) {
             return make_error(ErrorCode::InvalidArgument,
-                              "GPRF requires at least 64 samples and positive sample rate");
+                              "GPRF requires at least 64 samples and finite positive sample rate");
         }
 
-        // 1. Vectorized RMS / Peak Power directly from sqrt(mW) calibrated baseband IQ
         const auto pstats = dsp::compute_power_stats_mw(iq);
-        const double rms_dbm = 10.0 * std::log10(std::max(1e-20, pstats.mean_mw));
+        double rms_dbm = 10.0 * std::log10(std::max(1e-20, pstats.mean_mw));
         const double peak_dbm = 10.0 * std::log10(std::max(1e-20, pstats.peak_mw));
-        const double papr_db = peak_dbm - rms_dbm;
+        double papr_db = peak_dbm - rms_dbm;
 
-        // 2. Two-stage Sub-Hz CW Frequency Error Estimator
-        //    Stage A: Hann-windowed FFT peak + log-parabolic interpolation (coarse)
-        const std::size_t n_fft =
-            std::clamp<std::size_t>(std::bit_floor(iq.size()), 64, 16384);
-        std::vector<float> win(n_fft);
-        for (std::size_t i = 0; i < n_fft; ++i) {
-            win[i] = 0.5f *
-                     (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
-                                      static_cast<float>(n_fft)));
-        }
-
-        std::vector<ComplexF> fft_in(n_fft);
-        std::vector<ComplexF> fft_out(n_fft);
-        dsp::apply_real_window(iq.subspan(0, n_fft), win, fft_in);
-        if (auto r = fft_->forward(fft_in, fft_out); !r) {
-            return std::unexpected(r.error());
-        }
-
-        std::size_t peak_bin = 0;
-        double peak_mag2 = -1.0;
-        for (std::size_t k = 0; k < n_fft; ++k) {
-            const double re = fft_out[k].real();
-            const double im = fft_out[k].imag();
-            const double m2 = re * re + im * im;
-            if (m2 > peak_mag2) {
-                peak_mag2 = m2;
-                peak_bin = k;
+        bool gated_mode = false;
+        std::optional<double> gate_thresh_dbm;
+        if (auto it = params.find("mode"); it != params.end()) {
+            const std::string up = to_upper(trim(it->second));
+            if (up == "GATED" || up == "BURST") {
+                gated_mode = true;
             }
         }
-
-        const std::size_t prev_bin = (peak_bin + n_fft - 1) % n_fft;
-        const std::size_t next_bin = (peak_bin + 1) % n_fft;
-        const auto log_mag = [&](std::size_t k) {
-            const double re = fft_out[k].real();
-            const double im = fft_out[k].imag();
-            return 0.5 * std::log(std::max(1e-30, re * re + im * im));
-        };
-        const double lm1 = log_mag(prev_bin);
-        const double l0 = log_mag(peak_bin);
-        const double lp1 = log_mag(next_bin);
-        const double denom = (lm1 - 2.0 * l0 + lp1);
-        double delta = 0.0;
-        if (std::abs(denom) > 1e-12) {
-            delta = std::clamp(0.5 * (lm1 - lp1) / denom, -0.5, 0.5);
+        if (auto it = params.find("gate_dbm"); it != params.end()) {
+            auto r = parse_double(it->second);
+            if (!r) return std::unexpected(r.error());
+            gate_thresh_dbm = *r;
+        }
+        if (gated_mode && !gate_thresh_dbm) {
+            gate_thresh_dbm = peak_dbm - 20.0;
         }
 
-        const double signed_bin =
-            (peak_bin < n_fft / 2) ? static_cast<double>(peak_bin)
-                                   : static_cast<double>(peak_bin) - static_cast<double>(n_fft);
-        const double fs = burst.meta.sample_rate_hz;
-        const double coarse_freq_hz = (signed_bin + delta) * (fs / static_cast<double>(n_fft));
-
-        //    Stage B: Complex mix-down by -coarse_freq_hz + coherent block integration
-        //             + unwrapped phase linear least-squares slope (CRLB-optimal sub-Hz refinement)
-        const std::size_t num_blocks = std::clamp<std::size_t>(iq.size() / 32, 8, 64);
-        const std::size_t block_len = iq.size() / num_blocks;
-
-        double fine_freq_hz = 0.0;
-        if (block_len >= 4 && num_blocks >= 4) {
-            const double dphi_coarse = -2.0 * std::numbers::pi * coarse_freq_hz / fs;
-            std::vector<double> phases;
-            phases.reserve(num_blocks);
-
-            for (std::size_t b = 0; b < num_blocks; ++b) {
-                double sum_re = 0.0;
-                double sum_im = 0.0;
-                const std::size_t base = b * block_len;
-                for (std::size_t j = 0; j < block_len; ++j) {
-                    const std::size_t idx = base + j;
-                    const double ph = dphi_coarse * static_cast<double>(idx);
-                    const double c = std::cos(ph);
-                    const double s = std::sin(ph);
-                    const double x_re = iq[idx].real();
-                    const double x_im = iq[idx].imag();
-                    sum_re += x_re * c - x_im * s;
-                    sum_im += x_re * s + x_im * c;
+        std::optional<double> gated_rms_dbm;
+        if (gate_thresh_dbm) {
+            const double gate_mw = std::pow(10.0, *gate_thresh_dbm / 10.0);
+            double g_sum_mw = 0.0;
+            std::size_t g_cnt = 0;
+            for (const auto& s : iq) {
+                const double p = static_cast<double>(s.real()) * s.real() +
+                                 static_cast<double>(s.imag()) * s.imag();
+                if (p >= gate_mw) {
+                    g_sum_mw += p;
+                    ++g_cnt;
                 }
-                double angle = std::atan2(sum_im, sum_re);
-                if (!phases.empty()) {
-                    double diff = angle - phases.back();
-                    while (diff > std::numbers::pi) diff -= 2.0 * std::numbers::pi;
-                    while (diff < -std::numbers::pi) diff += 2.0 * std::numbers::pi;
-                    angle = phases.back() + diff;
-                }
-                phases.push_back(angle);
             }
-
-            // Linear least squares slope across blocks
-            const double m_mean = 0.5 * static_cast<double>(num_blocks - 1);
-            double num = 0.0;
-            double den = 0.0;
-            for (std::size_t m = 0; m < num_blocks; ++m) {
-                const double dm = static_cast<double>(m) - m_mean;
-                num += dm * phases[m];
-                den += dm * dm;
-            }
-            if (den > 1e-12) {
-                const double slope_rad_per_block = num / den;
-                const double block_duration_s = static_cast<double>(block_len) / fs;
-                fine_freq_hz = slope_rad_per_block / (2.0 * std::numbers::pi * block_duration_s);
+            const double g_mean_mw = (g_cnt > 0) ? (g_sum_mw / static_cast<double>(g_cnt)) : 0.0;
+            gated_rms_dbm = 10.0 * std::log10(std::max(1e-20, g_mean_mw));
+            if (gated_mode && g_cnt > 0) {
+                rms_dbm = *gated_rms_dbm;
+                papr_db = peak_dbm - rms_dbm;
             }
         }
 
-        const double total_freq_err_hz = coarse_freq_hz + fine_freq_hz;
+        std::optional<double> channel_power_dbm;
+        if (auto it = params.find("chan_bw_hz"); it != params.end()) {
+            auto r = parse_double(it->second);
+            if (!r || *r <= 0.0) {
+                return make_error(ErrorCode::InvalidArgument, "GPRF chan_bw_hz must be positive");
+            }
+            const double chan_bw = *r;
+            const double fs = burst.meta.sample_rate_hz;
+            const std::size_t n_fft = std::clamp<std::size_t>(std::bit_floor(iq.size()), 64, 16384);
+            std::vector<float> win(n_fft);
+            double win_pow = 0.0;
+            for (std::size_t i = 0; i < n_fft; ++i) {
+                const float w = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
+                                                        static_cast<float>(i) /
+                                                        static_cast<float>(n_fft)));
+                win[i] = w;
+                win_pow += static_cast<double>(w) * w;
+            }
+            std::vector<ComplexF> fft_in(n_fft);
+            std::vector<ComplexF> fft_out(n_fft);
+            dsp::apply_real_window(iq.subspan(0, n_fft), win, fft_in);
+            if (auto fr = fft_->forward(fft_in, fft_out); !fr) {
+                return std::unexpected(fr.error());
+            }
+            const double half_bw = 0.5 * chan_bw;
+            const double df = fs / static_cast<double>(n_fft);
+            const double norm = 1.0 / (static_cast<double>(n_fft) * std::max(1e-12, win_pow));
+            double ch_mw = 0.0;
+            for (std::size_t k = 0; k < n_fft; ++k) {
+                const double signed_k =
+                    (k < n_fft / 2) ? static_cast<double>(k)
+                                    : static_cast<double>(k) - static_cast<double>(n_fft);
+                if (std::abs(signed_k * df) <= half_bw) {
+                    const double re = fft_out[k].real();
+                    const double im = fft_out[k].imag();
+                    ch_mw += (re * re + im * im) * norm;
+                }
+            }
+            channel_power_dbm = 10.0 * std::log10(std::max(1e-20, ch_mw));
+        }
+
+        auto ferr_res = dsp::estimate_cw_frequency_hz(iq, burst.meta.sample_rate_hz, *fft_);
+        if (!ferr_res) {
+            return std::unexpected(ferr_res.error());
+        }
+        const double total_freq_err_hz = *ferr_res;
 
         MeasurementResult res;
         res.standard = "GPRF";
@@ -145,6 +126,12 @@ public:
             MetricEntry{"PAPR", papr_db, "dB"},
             MetricEntry{"FREQ_ERROR", total_freq_err_hz, "Hz"},
         };
+        if (gated_rms_dbm) {
+            res.metrics.push_back(MetricEntry{"GATED_POWER_RMS", *gated_rms_dbm, "dBm"});
+        }
+        if (channel_power_dbm) {
+            res.metrics.push_back(MetricEntry{"CHANNEL_POWER", *channel_power_dbm, "dBm"});
+        }
         return res;
     }
 
@@ -158,37 +145,119 @@ public:
         double fs = 10e6;
         double tone_offset_hz = 0.0;
         double duration_s = 0.001;
+        bool dual_tone = false;
+        double tone2_offset_hz = 1.0e6;
+        std::size_t num_tones = 1;
+        double spacing_hz = 1.0e6;
         if (auto it = params.find("srate"); it != params.end()) {
-            fs = std::stod(it->second);
+            auto r = parse_double(it->second);
+            if (!r) return std::unexpected(r.error());
+            fs = *r;
         }
         if (auto it = params.find("offset_hz"); it != params.end()) {
-            tone_offset_hz = std::stod(it->second);
+            auto r = parse_double(it->second);
+            if (!r) return std::unexpected(r.error());
+            tone_offset_hz = *r;
+        }
+        if (auto it = params.find("offset2_hz"); it != params.end()) {
+            auto r = parse_double(it->second);
+            if (!r) return std::unexpected(r.error());
+            tone2_offset_hz = *r;
+            dual_tone = true;
+            num_tones = 2;
+        }
+        if (auto it = params.find("spacing_hz"); it != params.end()) {
+            auto r = parse_double(it->second);
+            if (!r || *r <= 0.0) {
+                return make_error(ErrorCode::InvalidArgument, "GPRF spacing_hz must be positive");
+            }
+            spacing_hz = *r;
+        }
+        if (auto it = params.find("tones"); it != params.end()) {
+            auto r = parse_size(it->second);
+            if (!r || *r == 0 || *r > 64) {
+                return make_error(ErrorCode::InvalidArgument, "GPRF tones must be in 1..64");
+            }
+            num_tones = *r;
+            if (num_tones == 2 && !params.contains("offset2_hz")) {
+                dual_tone = true;
+                tone2_offset_hz = tone_offset_hz + spacing_hz;
+            }
+        }
+        if (auto it = params.find("mode"); it != params.end()) {
+            const auto up = to_upper(it->second);
+            if (up == "DUAL" || up == "TWO_TONE" || up == "TWOTONE") {
+                dual_tone = true;
+                num_tones = std::max<std::size_t>(2, num_tones);
+            }
         }
         if (auto it = params.find("duration_s"); it != params.end()) {
-            duration_s = std::stod(it->second);
+            auto r = parse_double(it->second);
+            if (!r) return std::unexpected(r.error());
+            duration_s = *r;
         }
-        if (fs <= 0.0 || duration_s <= 0.0) {
+        if (!std::isfinite(fs) || !std::isfinite(duration_s) || fs <= 0.0 || fs > 1.28e9 ||
+            duration_s <= 0.0 || duration_s > 1.0 || (fs * duration_s) > 33554432.0) {
             return make_error(ErrorCode::InvalidArgument, "Invalid GPRF waveform parameters");
         }
 
         const auto n = static_cast<std::size_t>(std::max<double>(64.0, std::round(fs * duration_s)));
         IdealBasebandWaveform wf;
         wf.standard_name = "GPRF";
-        wf.description = "CW single-tone waveform";
         wf.sample_rate_hz = fs;
-        wf.occupied_bw_hz = 0.0;
-        wf.papr_db = 0.0;
         wf.num_channels = 1;
         wf.packet_samples = n;
         wf.idle_samples = 0;
-        wf.samples.resize(n);
 
-        // Unit-RMS complex exponential (|x[n]| == 1.0 -> mean(|x|^2) == 1.0)
-        const double omega = 2.0 * std::numbers::pi * tone_offset_hz / fs;
-        for (std::size_t i = 0; i < n; ++i) {
-            const double ph = omega * static_cast<double>(i);
-            wf.samples[i] = ComplexF(static_cast<float>(std::cos(ph)),
-                                     static_cast<float>(std::sin(ph)));
+        if (num_tones <= 1 && !dual_tone) {
+            wf.description = "CW single-tone waveform";
+            wf.occupied_bw_hz = 0.0;
+            wf.papr_db = 0.0;
+            wf.samples.assign(n, ComplexF{1.0f, 0.0f});
+            const double omega = 2.0 * std::numbers::pi * tone_offset_hz / fs;
+            dsp::frequency_shift_inplace(wf.samples, omega);
+        } else if (num_tones <= 2) {
+            wf.description = "CW dual-tone waveform";
+            wf.occupied_bw_hz = std::abs(tone2_offset_hz - tone_offset_hz);
+            wf.samples.resize(n);
+            const double w1 = 2.0 * std::numbers::pi * tone_offset_hz / fs;
+            const double w2 = 2.0 * std::numbers::pi * tone2_offset_hz / fs;
+            for (std::size_t i = 0; i < n; ++i) {
+                const double p1 = w1 * static_cast<double>(i);
+                const double p2 = w2 * static_cast<double>(i);
+                wf.samples[i] = ComplexF(static_cast<float>(std::cos(p1) + std::cos(p2)),
+                                         static_cast<float>(std::sin(p1) + std::sin(p2)));
+            }
+            // Enforce Sacred Baseband TX Contract (exact unit-RMS even if tones coincide).
+            const auto st = dsp::compute_power_stats_mw(wf.samples);
+            if (st.mean_mw > 1e-12) {
+                const auto inv_rms = static_cast<float>(1.0 / std::sqrt(st.mean_mw));
+                for (auto& s : wf.samples) s *= inv_rms;
+                wf.papr_db = 10.0 * std::log10(std::max(1.0, st.peak_mw / st.mean_mw));
+            }
+        } else {
+            wf.description = "CW multi-tone (" + std::to_string(num_tones) + ") waveform";
+            wf.occupied_bw_hz = static_cast<double>(num_tones - 1) * spacing_hz;
+            wf.samples.assign(n, ComplexF{0.0f, 0.0f});
+            const double center_idx = 0.5 * static_cast<double>(num_tones - 1);
+            for (std::size_t t = 0; t < num_tones; ++t) {
+                const double f_t =
+                    tone_offset_hz + (static_cast<double>(t) - center_idx) * spacing_hz;
+                const double w_t = 2.0 * std::numbers::pi * f_t / fs;
+                const double phi0 = (std::numbers::pi * static_cast<double>(t * t)) /
+                                    static_cast<double>(num_tones); // Newman crest-reducing phases
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double ph = phi0 + w_t * static_cast<double>(i);
+                    wf.samples[i] += ComplexF(static_cast<float>(std::cos(ph)),
+                                              static_cast<float>(std::sin(ph)));
+                }
+            }
+            const auto st = dsp::compute_power_stats_mw(wf.samples);
+            if (st.mean_mw > 1e-12) {
+                const auto inv_rms = static_cast<float>(1.0 / std::sqrt(st.mean_mw));
+                for (auto& s : wf.samples) s *= inv_rms;
+                wf.papr_db = 10.0 * std::log10(std::max(1.0, st.peak_mw / st.mean_mw));
+            }
         }
         return wf;
     }
@@ -207,18 +276,18 @@ std::unique_ptr<IWaveformGenerator> GprfModule::create_waveform_generator() cons
 SignalCharacteristics GprfModule::signal_characteristics(const VsaConfig& vsa,
                                                          const ParameterMap& params) const {
     SignalCharacteristics sc;
-    sc.papr_db = 0.0; // Pure CW tone has 0 dB PAPR
+    sc.papr_db = 0.0;
     sc.occupied_bw_hz = std::min(vsa.bandwidth_hz > 0.0 ? vsa.bandwidth_hz : 1e6, 1e6);
     sc.min_required_snr_db = 10.0;
     sc.required_evm_floor_db = -15.0;
     if (auto it = params.find("papr_db"); it != params.end()) {
-        sc.papr_db = std::stod(it->second);
+        if (auto v = parse_double(it->second)) sc.papr_db = *v;
     }
     if (auto it = params.find("min_snr_db"); it != params.end()) {
-        sc.min_required_snr_db = std::stod(it->second);
+        if (auto v = parse_double(it->second)) sc.min_required_snr_db = *v;
     }
     if (auto it = params.find("req_evm_db"); it != params.end()) {
-        sc.required_evm_floor_db = std::stod(it->second);
+        if (auto v = parse_double(it->second)) sc.required_evm_floor_db = *v;
     }
     return sc;
 }

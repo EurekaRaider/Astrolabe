@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -12,15 +14,11 @@ namespace astrolabe {
 
 // Cross-platform lock-free Epoch-RCU immutable snapshot container.
 //
-// Why Epoch-RCU instead of std::atomic<std::shared_ptr<T>>?
-// Apple Clang's libc++ does not yet provide full std::atomic<std::shared_ptr<T>>,
-// and mutex-backed shared_ptr swaps contend on hot DSP threads.
-//
 // Guarantees:
-//   - Wait-free readers on the RF/DSP hot path (~2 ns overhead, zero mutexes)
+//   - Lock-free, zero-allocation fast-path readers up to kMaxReaderSlots concurrent guards
+//   - Deadlock-free overflow reader slots for arbitrarily deep nesting or >128 concurrent guards
 //   - Atomic zero-restart writer publish (used by CAL:COMMIT hot-reload)
-//   - Deterministic memory reclamation once all active readers advance past the
-//     retired snapshot's epoch (cleanly verified on Linux, Windows, and macOS).
+//   - Deterministic memory reclamation once all active readers advance past a retired epoch
 template <typename T>
 class AtomicSnapshot {
 public:
@@ -77,11 +75,24 @@ public:
         : current_(initial.release()) {
         for (auto& slot : slots_) {
             slot.epoch.store(kInactiveEpoch, std::memory_order_relaxed);
-            slot.in_use.store(false, std::memory_order_relaxed);
         }
     }
 
     ~AtomicSnapshot() {
+#ifndef NDEBUG
+        for (const auto& slot : slots_) {
+            assert(slot.epoch.load(std::memory_order_acquire) == kInactiveEpoch &&
+                   "AtomicSnapshot destroyed while a ReadGuard is still active");
+        }
+#endif
+        OverflowSlot* ov = overflow_head_.exchange(nullptr, std::memory_order_acq_rel);
+        while (ov) {
+            assert(ov->epoch.load(std::memory_order_acquire) == kInactiveEpoch &&
+                   "AtomicSnapshot destroyed while an overflow ReadGuard is still active");
+            OverflowSlot* next = ov->next.load(std::memory_order_relaxed);
+            delete ov;
+            ov = next;
+        }
         const T* cur = current_.exchange(nullptr, std::memory_order_acq_rel);
         delete cur;
         for (const auto& r : retired_) {
@@ -93,56 +104,60 @@ public:
     AtomicSnapshot(const AtomicSnapshot&) = delete;
     AtomicSnapshot& operator=(const AtomicSnapshot&) = delete;
 
-    // Wait-free reader pin: enters current epoch, pins slot, then loads pointer.
-    [[nodiscard]] ReadGuard acquire() const noexcept {
-        std::size_t slot_idx = claim_reader_slot();
-        if (slot_idx == kMaxReaderSlots) {
-            // Fallback (only if >128 concurrent threads simultaneously pin):
-            // spin briefly until a slot releases.
-            while ((slot_idx = claim_reader_slot()) == kMaxReaderSlots) {
-            }
-        }
-
-        auto& slot = slots_[slot_idx];
-        const std::uint64_t e = global_epoch_.load(std::memory_order_seq_cst);
-        slot.epoch.store(e, std::memory_order_seq_cst);
+    // Lock-free reader pin: atomically claims a reader slot with the current global epoch,
+    // then loads the active snapshot pointer under sequential consistency.
+    [[nodiscard]] ReadGuard acquire() const {
+        std::atomic<std::uint64_t>* slot_epoch = claim_reader_slot();
         const T* ptr = current_.load(std::memory_order_seq_cst);
-
-        // Release slot claim when guard ends via a small wrapper? Better:
-        // Wait — keep slot in_use cleared when epoch becomes kInactiveEpoch!
-        // Since we store active epoch BEFORE clearing in_use or instead use
-        // epoch != kInactiveEpoch as the sole occupancy flag:
-        // Let's keep slot acquisition strictly via CAS(kInactiveEpoch -> e)!
-        return ReadGuard(ptr, &slot.epoch);
+        return ReadGuard(ptr, slot_epoch);
     }
 
-    // Atomic hot-swap publisher: publishes new snapshot and reclaims safe old ones.
+    // Atomic hot-swap publisher: publishes new snapshot and reclaims safe old ones outside lock.
     void publish(std::unique_ptr<const T> next) {
-        std::lock_guard<std::mutex> lock(writer_mu_);
-        const T* old_ptr = current_.exchange(next.release(), std::memory_order_seq_cst);
-        const std::uint64_t retire_epoch =
-            global_epoch_.fetch_add(1, std::memory_order_seq_cst) + 1;
+        std::vector<const T*> to_delete;
+        {
+            std::lock_guard<std::mutex> lock(writer_mu_);
+            // Reserve before swapping current_ so std::bad_alloc can never leak old_ptr.
+            retired_.reserve(retired_.size() + 1);
+            const T* old_ptr = current_.exchange(next.release(), std::memory_order_seq_cst);
+            const std::uint64_t retire_epoch =
+                global_epoch_.fetch_add(1, std::memory_order_seq_cst) + 1;
 
-        if (old_ptr) {
-            retired_.push_back(RetiredEntry{old_ptr, retire_epoch});
+            if (old_ptr) {
+                retired_.push_back(RetiredEntry{old_ptr, retire_epoch});
+            }
+            to_delete = collect_reclaimable_locked();
         }
-        reclaim_locked();
+        for (const T* ptr : to_delete) {
+            delete ptr;
+        }
     }
 
-    std::size_t retired_count() const {
+    [[nodiscard]] std::size_t retired_count() const {
         std::lock_guard<std::mutex> lock(writer_mu_);
         return retired_.size();
     }
 
     void try_reclaim() {
-        std::lock_guard<std::mutex> lock(writer_mu_);
-        reclaim_locked();
+        std::vector<const T*> to_delete;
+        {
+            std::lock_guard<std::mutex> lock(writer_mu_);
+            to_delete = collect_reclaimable_locked();
+        }
+        for (const T* ptr : to_delete) {
+            delete ptr;
+        }
     }
 
 private:
     struct alignas(64) ReaderSlot {
         std::atomic<std::uint64_t> epoch{kInactiveEpoch};
-        std::atomic<bool> in_use{false};
+    };
+
+    // Append-only lock-free overflow slot list (freed only in ~AtomicSnapshot).
+    struct alignas(64) OverflowSlot {
+        std::atomic<std::uint64_t> epoch{kInactiveEpoch};
+        std::atomic<OverflowSlot*> next{nullptr};
     };
 
     struct RetiredEntry {
@@ -151,8 +166,9 @@ private:
     };
 
     // Atomically claims an inactive slot by transitioning kInactiveEpoch -> current epoch.
-    [[nodiscard]] std::size_t claim_reader_slot() const noexcept {
-        // Start scanning from a per-thread hashed offset to minimize contention
+    // Falls back to the lock-free overflow list when all 128 static slots are occupied so
+    // deeply nested guards or >128 concurrent readers can never deadlock or livelock.
+    [[nodiscard]] std::atomic<std::uint64_t>* claim_reader_slot() const {
         thread_local std::size_t hint =
             reinterpret_cast<std::uintptr_t>(&hint) / 64 % kMaxReaderSlots;
         const std::uint64_t e = global_epoch_.load(std::memory_order_seq_cst);
@@ -162,13 +178,32 @@ private:
             if (slots_[idx].epoch.compare_exchange_strong(
                     expected, e, std::memory_order_seq_cst, std::memory_order_relaxed)) {
                 hint = (idx + 1) % kMaxReaderSlots;
-                return idx;
+                return &slots_[idx].epoch;
             }
         }
-        return kMaxReaderSlots;
+        return claim_overflow_slot(e);
     }
 
-    void reclaim_locked() {
+    [[nodiscard]] std::atomic<std::uint64_t>* claim_overflow_slot(std::uint64_t e) const {
+        for (OverflowSlot* node = overflow_head_.load(std::memory_order_acquire); node != nullptr;
+             node = node->next.load(std::memory_order_acquire)) {
+            std::uint64_t expected = kInactiveEpoch;
+            if (node->epoch.compare_exchange_strong(
+                    expected, e, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+                return &node->epoch;
+            }
+        }
+        auto* fresh = new OverflowSlot();
+        fresh->epoch.store(e, std::memory_order_relaxed);
+        OverflowSlot* head = overflow_head_.load(std::memory_order_relaxed);
+        do {
+            fresh->next.store(head, std::memory_order_relaxed);
+        } while (!overflow_head_.compare_exchange_weak(
+            head, fresh, std::memory_order_seq_cst, std::memory_order_relaxed));
+        return &fresh->epoch;
+    }
+
+    [[nodiscard]] std::vector<const T*> collect_reclaimable_locked() {
         std::uint64_t min_active = kInactiveEpoch;
         for (const auto& slot : slots_) {
             const std::uint64_t se = slot.epoch.load(std::memory_order_seq_cst);
@@ -176,23 +211,37 @@ private:
                 min_active = se;
             }
         }
+        for (const OverflowSlot* node = overflow_head_.load(std::memory_order_seq_cst);
+             node != nullptr;
+             node = node->next.load(std::memory_order_acquire)) {
+            const std::uint64_t se = node->epoch.load(std::memory_order_seq_cst);
+            if (se < min_active) {
+                min_active = se;
+            }
+        }
 
+        std::vector<const T*> reclaimable;
         std::vector<RetiredEntry> remaining;
         remaining.reserve(retired_.size());
         for (const auto& entry : retired_) {
-            // Safe to delete if no active reader entered at an epoch older than retire_epoch.
             if (entry.retire_epoch <= min_active) {
-                delete entry.ptr;
+                reclaimable.push_back(entry.ptr);
             } else {
                 remaining.push_back(entry);
             }
         }
         retired_.swap(remaining);
+        return reclaimable;
     }
 
+    // Active published snapshot pointer; swapped under writer_mu_, read via seq_cst.
     std::atomic<const T*> current_{nullptr};
+    // Monotonic epoch counter; incremented under writer_mu_ after current_ exchange.
     alignas(64) std::atomic<std::uint64_t> global_epoch_{1};
+    // Lock-free reader pin arrays (fast-path fixed slots + append-only overflow list).
     mutable std::array<ReaderSlot, kMaxReaderSlots> slots_{};
+    mutable std::atomic<OverflowSlot*> overflow_head_{nullptr};
+    // Guards publish(), try_reclaim(), and retired_.
     mutable std::mutex writer_mu_;
     std::vector<RetiredEntry> retired_;
 };

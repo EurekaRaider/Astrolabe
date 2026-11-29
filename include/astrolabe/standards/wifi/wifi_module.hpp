@@ -8,12 +8,13 @@
 namespace astrolabe::standards {
 
 // Pure-baseband IEEE 802.11 Wi-Fi standard module (zero hardware/calibration coupling).
-// Phase 3 supports:
+// Supports:
 //   - 802.11b (DSSS Barker-11 / CCK 1, 2, 5.5, 11 Mbps)
 //   - 802.11a/g (20 MHz OFDM)
 //   - 802.11n HT (20/40 MHz OFDM, up to 4x4 coherent MIMO, BCC/LDPC)
-//   - 802.11ac VHT (20/40/80/160 MHz OFDM, up to 4x4 coherent MIMO, up to 256-QAM, BCC/LDPC)
-//   - IEEE 802.11 Spectral Emission Mask (both single-shot & stitched multi-segment traces)
+//   - 802.11ac VHT (20/40/80/160 MHz OFDM, up to 4x4 coherent MIMO, up to 256-QAM)
+//   - 802.11ax HE & 802.11be EHT (20..320 MHz 4x OFDM, up to 4096-QAM MCS13, Single-RU TB)
+//   - IEEE 802.11 Spectral Emission Mask (single-shot & stitched multi-segment traces)
 class WifiModule final : public IStandardModule {
 public:
     [[nodiscard]] std::string name() const override { return "WIFI"; }

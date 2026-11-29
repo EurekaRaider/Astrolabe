@@ -9,6 +9,7 @@
 #include <queue>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace astrolabe {
@@ -40,11 +41,12 @@ public:
 private:
     void enqueue(std::function<void()> job);
     void worker_loop();
+    void shutdown_and_join() noexcept;
 
-    std::vector<std::thread> workers_;
+    std::vector<std::thread> workers_; // Written only in ctor, joined in shutdown_and_join().
+    std::mutex mu_;                    // Guards tasks_ and stop_.
+    std::condition_variable cv_;       // Signaled on enqueue() and shutdown_and_join().
     std::queue<std::function<void()>> tasks_;
-    std::mutex mu_;
-    std::condition_variable cv_;
     bool stop_{false};
 };
 

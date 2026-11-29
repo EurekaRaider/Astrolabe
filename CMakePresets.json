@@ -8,12 +8,13 @@
   "configurePresets": [
     {
       "name": "default",
-      "displayName": "Default Release (Virtual USRP, MIT Core)",
+      "displayName": "Default Release (Virtual USRP, GPLv3 + FFTW3 SIMD)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/default",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
         "ASTROLABE_BUILD_TESTS": "ON"
       }
     },
@@ -25,17 +26,57 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
+        "ASTROLABE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "ThreadSanitizer Race Detector (-fsanitize=thread)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tsan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ASTROLABE_ENABLE_TSAN": "ON",
+        "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
+        "ASTROLABE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "displayName": "AddressSanitizer + UBSan (-fsanitize=address,undefined)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/asan-ubsan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ASTROLABE_ENABLE_ASAN": "ON",
+        "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
+        "ASTROLABE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "fallback-fft",
+      "displayName": "Release without FFTW3 (Platform vDSP / Native FFT Fallback)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/fallback-fft",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "OFF",
         "ASTROLABE_BUILD_TESTS": "ON"
       }
     },
     {
       "name": "uhd-release",
-      "displayName": "Release with Isolated Ettus UHD Backend",
+      "displayName": "Release with Ettus UHD Backend",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/uhd-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "ASTROLABE_ENABLE_UHD": "ON",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
         "ASTROLABE_BUILD_TESTS": "ON"
       }
     },
@@ -47,6 +88,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
         "ASTROLABE_BUILD_TESTS": "ON"
       }
     }
@@ -61,8 +103,24 @@
       "configurePreset": "debug"
     },
     {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan"
+    },
+    {
+      "name": "fallback-fft",
+      "configurePreset": "fallback-fft"
+    },
+    {
       "name": "uhd-release",
       "configurePreset": "uhd-release"
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc"
     }
   ],
   "testPresets": [
@@ -76,6 +134,41 @@
     {
       "name": "debug",
       "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "fallback-fft",
+      "configurePreset": "fallback-fft",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "uhd-release",
+      "configurePreset": "uhd-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
       "output": {
         "outputOnFailure": true
       }

@@ -1,20 +1,17 @@
 #pragma once
 
-#include <astrolabe/core/atomic_snapshot.hpp>
 #include <astrolabe/hal/rf_device.hpp>
 
-#include <atomic>
 #include <memory>
-#include <mutex>
 #include <string>
 
 namespace astrolabe::hal {
 
-// Strictly isolated Ettus UHD hardware backend (compiled ONLY when ASTROLABE_ENABLE_UHD=ON).
-// Keeps GPLv3 libuhd cleanly separated from Astrolabe's MIT core and pure DSP modules.
+// Optional Ettus UHD hardware backend (compiled ONLY when ASTROLABE_ENABLE_UHD=ON).
+// Keeps physical SDR driver calls strictly behind the IRfDevice baseband contract.
 class UhdRfDevice final : public IRfDevice {
 public:
-    static Result<std::unique_ptr<UhdRfDevice>> open(const std::string& uhd_args);
+    [[nodiscard]] static Result<std::unique_ptr<UhdRfDevice>> open(const std::string& uhd_args);
     ~UhdRfDevice() override;
 
     [[nodiscard]] const HardwareCapabilities& capabilities() const noexcept override;
@@ -24,15 +21,36 @@ public:
         std::unique_ptr<const ICalibrationSnapshot> snapshot) override;
     [[nodiscard]] std::uint64_t active_calibration_version() const noexcept override;
     [[nodiscard]] std::string active_calibration_summary() const override;
+    [[nodiscard]] double lookup_fixture_loss_db(double freq_hz,
+                                                std::size_t channel,
+                                                RfDirection dir,
+                                                std::string_view fixture_id = "") const override;
+    [[nodiscard]] double lookup_port_fixture_loss_db(
+        double freq_hz,
+        std::string_view port_id,
+        std::string_view fixture_id = "") const override;
 
     [[nodiscard]] Result<void> validate_vsa_config(const VsaConfig& cfg) const override;
+    [[nodiscard]] std::optional<double> calibrated_max_rx_gain_db(
+        double freq_hz,
+        std::size_t channel) const noexcept override;
+    [[nodiscard]] double nominal_tx_gain_db(double power_dbm) const noexcept override;
+    [[nodiscard]] double nominal_tx_power_dbm_for_gain(double gain_db) const noexcept override;
+    [[nodiscard]] Result<CalibratedIqBurst> capture_raw_uncalibrated_burst(
+        const VsaConfig& cfg) override;
     [[nodiscard]] Result<CalibratedIqBurst> capture_calibrated_burst(
         const VsaConfig& cfg) override;
 
-    Result<void> start_tx_waveform(const IdealBasebandWaveform& waveform,
-                                   const VsgConfig& cfg) override;
-    Result<void> stop_tx() override;
+    [[nodiscard]] Result<void> start_tx_waveform(const IdealBasebandWaveform& waveform,
+                                                 const VsgConfig& cfg) override;
+    [[nodiscard]] Result<void> start_tx_waveform_shared(
+        std::shared_ptr<const IdealBasebandWaveform> waveform,
+        const VsgConfig& cfg) override;
+    [[nodiscard]] Result<void> stop_tx() override;
+    [[nodiscard]] Result<void> stop_tx_channels(std::span<const std::size_t> channels) override;
     [[nodiscard]] bool is_tx_active() const noexcept override;
+    [[nodiscard]] bool is_tx_active_on_channels(
+        std::span<const std::size_t> channels) const noexcept override;
 
 private:
     struct Impl;

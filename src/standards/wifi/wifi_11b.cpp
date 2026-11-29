@@ -1,6 +1,8 @@
 #include "wifi_11b.hpp"
 #include "wifi_coding.hpp"
 
+#include <astrolabe/core/string_utils.hpp>
+#include <astrolabe/dsp/fir_filter.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/dsp/spectrum_stitcher.hpp>
 
@@ -20,64 +22,6 @@ constexpr std::array<float, 11> kBarker11 = {
     1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f
 };
 
-double wrap_pi(double rad) noexcept {
-    while (rad > std::numbers::pi) rad -= 2.0 * std::numbers::pi;
-    while (rad < -std::numbers::pi) rad += 2.0 * std::numbers::pi;
-    return rad;
-}
-
-std::vector<float> build_11b_rrc_taps(std::size_t sps, double alpha = 0.35, int span_chips = 12) {
-    const int half = (span_chips * static_cast<int>(sps)) / 2;
-    const int len = 2 * half + 1;
-    std::vector<float> h(static_cast<std::size_t>(len));
-    double energy = 0.0;
-    for (int i = 0; i < len; ++i) {
-        const double t = static_cast<double>(i - half) / static_cast<double>(sps);
-        double val = 0.0;
-        if (std::abs(t) < 1e-9) {
-            val = 1.0 - alpha + (4.0 * alpha / std::numbers::pi);
-        } else if (std::abs(std::abs(4.0 * alpha * t) - 1.0) < 1e-6) {
-            const double t1 = (1.0 + 2.0 / std::numbers::pi) * std::sin(std::numbers::pi / (4.0 * alpha));
-            const double t2 = (1.0 - 2.0 / std::numbers::pi) * std::cos(std::numbers::pi / (4.0 * alpha));
-            val = (alpha / std::numbers::sqrt2) * (t1 + t2);
-        } else {
-            const double num =
-                std::sin(std::numbers::pi * t * (1.0 - alpha)) +
-                4.0 * alpha * t * std::cos(std::numbers::pi * t * (1.0 + alpha));
-            const double den =
-                std::numbers::pi * t * (1.0 - (4.0 * alpha * t) * (4.0 * alpha * t));
-            val = num / den;
-        }
-        h[static_cast<std::size_t>(i)] = static_cast<float>(val);
-        energy += val * val;
-    }
-    const float inv_n = static_cast<float>(1.0 / std::sqrt(std::max(1e-12, energy)));
-    for (float& v : h) v *= inv_n;
-    return h;
-}
-
-std::vector<ComplexF> convolve_same(std::span<const ComplexF> in, std::span<const float> taps) {
-    const std::size_t n = in.size();
-    const std::size_t m = taps.size();
-    const std::size_t half = m / 2;
-    std::vector<ComplexF> out(n, ComplexF{0.0f, 0.0f});
-    for (std::size_t i = 0; i < n; ++i) {
-        float re = 0.0f;
-        float im = 0.0f;
-        for (std::size_t k = 0; k < m; ++k) {
-            const std::int64_t idx = static_cast<std::int64_t>(i + k) - static_cast<std::int64_t>(half);
-            if (idx >= 0 && static_cast<std::size_t>(idx) < n) {
-                const auto& s = in[static_cast<std::size_t>(idx)];
-                const float w = taps[k];
-                re += s.real() * w;
-                im += s.imag() * w;
-            }
-        }
-        out[i] = ComplexF(re, im);
-    }
-    return out;
-}
-
 double map_dibit_phase(std::uint8_t b0, std::uint8_t b1) noexcept {
     const int idx = ((b0 & 1) << 1) | (b1 & 1);
     switch (idx) {
@@ -96,10 +40,9 @@ void append_bits_lsb(std::vector<std::uint8_t>& dst, std::uint32_t v, std::size_
 }
 
 void scramble_11b_bits(std::vector<std::uint8_t>& bits, std::uint8_t seed = 0x6Cu) noexcept {
-    // IEEE 802.11b self-synchronizing scrambler: 1 + x^-4 + x^-7
     std::uint8_t reg = seed & 0x7Fu;
     for (auto& b : bits) {
-        const std::uint8_t out = static_cast<std::uint8_t>((b ^ (reg >> 3) ^ (reg >> 6)) & 1u);
+        const auto out = static_cast<std::uint8_t>((b ^ (reg >> 3) ^ (reg >> 6)) & 1u);
         reg = static_cast<std::uint8_t>(((reg << 1) | out) & 0x7Fu);
         b = out;
     }
@@ -119,11 +62,12 @@ std::pair<std::size_t, std::size_t> detect_11b_burst(std::span<const ComplexF> i
             const auto& old = iq[i - win];
             run -= (old.real() * old.real() + old.imag() * old.imag());
         }
-        const float avg = static_cast<float>(run / static_cast<double>(std::min(i + 1, win)));
+        const auto avg = static_cast<float>(run / static_cast<double>(std::min(i + 1, win)));
         env[i] = avg;
         if (avg > pk) pk = avg;
     }
-    const float th = pk * 0.03162f; // -15 dB
+    if (!std::isfinite(pk) || pk <= 1e-20f) return {0, 0};
+    const float th = pk * 0.03162f;
     std::size_t s = 0;
     while (s < n && env[s] < th) ++s;
     if (s >= n) return {0, n};
@@ -147,39 +91,71 @@ std::pair<std::size_t, std::size_t> detect_11b_burst(std::span<const ComplexF> i
 Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) {
     double rate_mbps = 11.0;
     if (auto it = params.find("rate"); it != params.end()) {
-        rate_mbps = std::stod(it->second);
+        auto r = parse_double(it->second);
+        if (!r) return std::unexpected(r.error());
+        rate_mbps = *r;
     } else if (auto it2 = params.find("mcs"); it2 != params.end()) {
-        const int m = std::stoi(it2->second);
+        auto m = parse_int(it2->second);
+        if (!m) return std::unexpected(m.error());
         static constexpr double kRates[4] = {1.0, 2.0, 5.5, 11.0};
-        rate_mbps = kRates[std::clamp(m, 0, 3)];
+        rate_mbps = kRates[std::clamp(*m, 0, 3)];
     }
-    const std::size_t psdu_bytes = params.contains("len") ? std::stoull(params.at("len")) : 128;
-    const double idle_us = params.contains("idle_us") ? std::stod(params.at("idle_us")) : 50.0;
-    const double fs = params.contains("srate") ? std::stod(params.at("srate")) : 44.0e6;
-    if (fs < 22.0e6 || std::abs(std::fmod(fs, kChipRateHz)) > 1.0) {
+    if (!std::isfinite(rate_mbps) ||
+        (std::abs(rate_mbps - 1.0) > 1e-3 && std::abs(rate_mbps - 2.0) > 1e-3 &&
+         std::abs(rate_mbps - 5.5) > 1e-3 && std::abs(rate_mbps - 11.0) > 1e-3)) {
         return make_error(ErrorCode::InvalidArgument,
-                          "802.11b sample rate must be an integer multiple of 11 MHz >= 22 MHz");
+                          "802.11b rate must be 1, 2, 5.5, or 11 Mbps");
+    }
+
+    std::size_t psdu_bytes = 128;
+    if (auto it = params.find("len"); it != params.end()) {
+        auto r = parse_size(it->second);
+        if (!r) return std::unexpected(r.error());
+        psdu_bytes = *r;
+    }
+    if (psdu_bytes == 0 || psdu_bytes > 8192) {
+        return make_error(ErrorCode::InvalidArgument, "802.11b PSDU length must be 1..8192 bytes");
+    }
+
+    double idle_us = 50.0;
+    if (auto it = params.find("idle_us"); it != params.end()) {
+        auto r = parse_double(it->second);
+        if (!r) return std::unexpected(r.error());
+        idle_us = *r;
+    }
+    if (!std::isfinite(idle_us) || idle_us < 0.0 || idle_us > 100000.0) {
+        return make_error(ErrorCode::InvalidArgument, "802.11b idle_us must be in [0, 100000]");
+    }
+
+    double fs = 44.0e6;
+    if (auto it = params.find("srate"); it != params.end()) {
+        auto r = parse_double(it->second);
+        if (!r) return std::unexpected(r.error());
+        fs = *r;
+    }
+    if (!std::isfinite(fs) || fs < 22.0e6 || fs > 176.0e6 ||
+        std::abs(std::remainder(fs, kChipRateHz)) > 1.0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "802.11b sample rate must be an integer multiple of 11 MHz in [22, 176] MHz");
     }
     const auto sps = static_cast<std::size_t>(std::round(fs / kChipRateHz));
 
-    // 1. Short PLCP Preamble (56-bit Sync + 16-bit SFD 0x05CF) + 48-bit PLCP Header
     std::vector<std::uint8_t> plcp_bits;
     plcp_bits.reserve(120);
     for (int i = 0; i < 56; ++i) plcp_bits.push_back(0);
     append_bits_lsb(plcp_bits, 0x05CFu, 16);
 
     std::vector<std::uint8_t> hdr;
-    const std::uint8_t sig_field = static_cast<std::uint8_t>(std::round(rate_mbps * 10.0));
+    const auto sig_field = static_cast<std::uint8_t>(std::round(rate_mbps * 10.0));
     append_bits_lsb(hdr, sig_field, 8);
-    append_bits_lsb(hdr, 0x04u, 8); // SERVICE (locked clocks)
-    const std::uint16_t len_us = static_cast<std::uint16_t>(
+    append_bits_lsb(hdr, 0x04u, 8);
+    const auto len_us = static_cast<std::uint16_t>(
         std::ceil(static_cast<double>((psdu_bytes + 4) * 8) / rate_mbps));
     append_bits_lsb(hdr, len_us, 16);
     const std::uint16_t crc16 = compute_11b_crc16(hdr);
     append_bits_lsb(hdr, crc16, 16);
     plcp_bits.insert(plcp_bits.end(), hdr.begin(), hdr.end());
 
-    // 2. MAC PSDU + FCS-32
     std::vector<std::uint8_t> psdu(psdu_bytes);
     std::uint16_t lfsr = 0x1A5u;
     for (std::size_t i = 0; i < psdu_bytes; ++i) {
@@ -198,7 +174,6 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
     all_bits.insert(all_bits.end(), data_bits.begin(), data_bits.end());
     scramble_11b_bits(all_bits);
 
-    // 3. Chip-rate spreading (Barker-11 for PLCP + 1/2M; IEEE 802.11b CCK for 5.5/11M)
     std::vector<ComplexF> chips;
     double cur_phase = 0.0;
     auto push_barker_dbpsk = [&](std::uint8_t bit) {
@@ -208,12 +183,10 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
         for (float c : kBarker11) chips.push_back(sym * c);
     };
 
-    // PLCP Preamble + Header at 1 Mbps DBPSK Barker-11
     for (std::size_t i = 0; i < plcp_bits.size(); ++i) {
         push_barker_dbpsk(all_bits[i]);
     }
 
-    // PSDU payload spreading
     std::size_t idx = plcp_bits.size();
     if (rate_mbps <= 1.5) {
         for (; idx < all_bits.size(); ++idx) push_barker_dbpsk(all_bits[idx]);
@@ -225,12 +198,10 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
             for (float c : kBarker11) chips.push_back(sym * c);
         }
     } else {
-        // IEEE 802.11b CCK (5.5 Mbps: 4 bits/8 chips, 11 Mbps: 8 bits/8 chips)
         const bool is_11m = (rate_mbps > 8.0);
         const std::size_t step = is_11m ? 8 : 4;
         std::size_t sym_idx = 0;
         for (; idx + step <= all_bits.size(); idx += step, ++sym_idx) {
-            // Even/odd symbol pi rotation per IEEE 802.11b §16.4.6.5
             double dphi1 = map_dibit_phase(all_bits[idx], all_bits[idx + 1]);
             if (sym_idx & 1u) dphi1 = wrap_pi(dphi1 + std::numbers::pi);
             cur_phase = wrap_pi(cur_phase + dphi1);
@@ -242,18 +213,11 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
                 p4 = map_dibit_phase(all_bits[idx + 6], all_bits[idx + 7]);
             } else {
                 p2 = all_bits[idx + 2] * std::numbers::pi + 0.5 * std::numbers::pi;
-                p3 = 0.0;
                 p4 = all_bits[idx + 3] * std::numbers::pi;
             }
             const std::array<double, 8> c_ang = {
-                p1 + p2 + p3 + p4,
-                p1 + p3 + p4,
-                p1 + p2 + p4,
-                p1 + p4 + std::numbers::pi,
-                p1 + p2 + p3,
-                p1 + p3,
-                p1 + p2 + std::numbers::pi,
-                p1,
+                p1 + p2 + p3 + p4, p1 + p3 + p4, p1 + p2 + p4, p1 + p4 + std::numbers::pi,
+                p1 + p2 + p3,      p1 + p3,      p1 + p2 + std::numbers::pi, p1,
             };
             for (double a : c_ang) {
                 chips.emplace_back(static_cast<float>(std::cos(a)),
@@ -262,16 +226,15 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
         }
     }
 
-    // 4. Upsample & apply RRC (alpha=0.35) pulse shaping
     std::vector<ComplexF> upsampled(chips.size() * sps, ComplexF{0.0f, 0.0f});
     const float g = std::sqrt(static_cast<float>(sps));
     for (std::size_t k = 0; k < chips.size(); ++k) upsampled[k * sps] = chips[k] * g;
-    const auto rrc = build_11b_rrc_taps(sps, 0.35, 12);
-    auto active = convolve_same(upsampled, rrc);
+    const auto rrc = dsp::build_rrc_taps(sps, 0.35, 12);
+    auto active = dsp::convolve_same_real_fir(upsampled, rrc);
 
     const auto stats = dsp::compute_power_stats_mw(active);
     if (stats.mean_mw > 1e-12) {
-        const float inv = static_cast<float>(1.0 / std::sqrt(stats.mean_mw));
+        const auto inv = static_cast<float>(1.0 / std::sqrt(stats.mean_mw));
         for (auto& s : active) s *= inv;
     }
     const auto norm_stats = dsp::compute_power_stats_mw(active);
@@ -302,9 +265,16 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
                                                dsp::IFftBackend& fft) {
     const auto full_iq = burst.channel_view(0);
     const double fs = burst.meta.sample_rate_hz;
-    if (full_iq.size() < 256 || fs < 22.0e6 || std::abs(std::fmod(fs, kChipRateHz)) > 10.0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "802.11b demod requires sample rate = integer multiple of 11 MHz >= 22 MHz");
+    if (full_iq.size() < 256 || !std::isfinite(fs) || fs < 22.0e6 || fs > 176.0e6 ||
+        std::abs(std::remainder(fs, kChipRateHz)) > 10.0) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            "802.11b demod requires sample rate = integer multiple of 11 MHz in [22, 176] MHz");
+    }
+    for (const auto& s : full_iq) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in 802.11b burst");
+        }
     }
     const auto sps = static_cast<std::size_t>(std::round(fs / kChipRateHz));
     const auto [b_start, b_end] = detect_11b_burst(full_iq, fs);
@@ -317,9 +287,9 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
     const double rms_dbm = 10.0 * std::log10(std::max(1e-20, pstats.mean_mw));
     const double peak_dbm = 10.0 * std::log10(std::max(1e-20, pstats.peak_mw));
 
-    // Spectral emission mask (100 kHz RBW)
-    const std::size_t fft_size =
-        std::clamp<std::size_t>(std::bit_ceil(static_cast<std::size_t>(1.5 * fs / 100e3)), 512, 4096);
+    const auto fft_clamped =
+        static_cast<std::size_t>(std::clamp(1.5 * fs / 100e3, 512.0, 4096.0));
+    const std::size_t fft_size = std::bit_ceil(fft_clamped);
     auto psd_res = dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
         iq, burst.meta.center_freq_hz, fs, fft_size, fft);
     SpectrumTrace trace;
@@ -333,9 +303,8 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
             trace, burst.meta.center_freq_hz, WifiStandard::Dot11b, WifiBandwidth::Bw20);
     }
 
-    // RRC matched filter
-    const auto rrc = build_11b_rrc_taps(sps, 0.35, 12);
-    const auto mf = convolve_same(iq, rrc);
+    const auto rrc = dsp::build_rrc_taps(sps, 0.35, 12);
+    const auto mf = dsp::convolve_same_real_fir(iq, rrc);
     const std::size_t trim_chips = 16;
     const std::size_t total_chips = mf.size() / sps;
     if (total_chips <= 2 * trim_chips + 32) {
@@ -343,16 +312,15 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
     }
     const std::size_t usable_chips = total_chips - 2 * trim_chips;
 
-    // Search optimal chip timing phase (0..sps-1) minimizing EVM after 4th-power CFO + phase lock
     double best_evm_rms = 1e9;
     double best_evm_peak = 1e9;
     double best_cfo_hz = 0.0;
     double best_phase_rms_deg = 0.0;
     double best_phase_peak_deg = 0.0;
     std::vector<ComplexF> best_const;
+    std::vector<ComplexF> chips(usable_chips);
 
     for (std::size_t ph = 0; ph < sps; ++ph) {
-        std::vector<ComplexF> chips(usable_chips);
         double sum_p = 0.0;
         for (std::size_t k = 0; k < usable_chips; ++k) {
             const ComplexF c = mf[(trim_chips + k) * sps + ph];
@@ -360,12 +328,16 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
             sum_p += static_cast<double>(c.real()) * c.real() +
                      static_cast<double>(c.imag()) * c.imag();
         }
-        const float inv_rms = static_cast<float>(1.0 / std::sqrt(std::max(1e-20, sum_p / usable_chips)));
+        const auto inv_rms =
+            static_cast<float>(1.0 / std::sqrt(std::max(1e-20, sum_p / usable_chips)));
         for (auto& c : chips) c *= inv_rms;
 
-        // 4th-power carrier frequency estimation (modulation-invariant for all 11b BPSK/QPSK/CCK!)
-        const std::size_t n_blocks = std::clamp<std::size_t>(usable_chips / 64, 8, 64);
-        const std::size_t blk_len = usable_chips / n_blocks;
+        // Cap block length at 256 chips so 4th-power phase advance stays < pi under realistic CFO.
+        constexpr std::size_t kMaxBlkChips = 256;
+        const std::size_t min_blocks = (usable_chips + kMaxBlkChips - 1) / kMaxBlkChips;
+        const std::size_t n_blocks =
+            std::clamp<std::size_t>(std::max<std::size_t>(usable_chips / 64, min_blocks), 8, 256);
+        const std::size_t blk_len = std::min(usable_chips / n_blocks, kMaxBlkChips);
         std::vector<double> blk_ang;
         blk_ang.reserve(n_blocks);
         for (std::size_t b = 0; b < n_blocks; ++b) {
@@ -392,15 +364,14 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
         }
         const double slope_4x = (den > 1e-12) ? (num / den) : 0.0;
         const double cfo_hz =
-            (slope_4x / 4.0) / (2.0 * std::numbers::pi * (static_cast<double>(blk_len) / kChipRateHz));
+            (slope_4x / 4.0) /
+            (2.0 * std::numbers::pi * (static_cast<double>(blk_len) / kChipRateHz));
 
-        // Derotate by -cfo_hz and estimate residual static phase via 4th-power average
         const double dphi = -2.0 * std::numbers::pi * cfo_hz / kChipRateHz;
+        dsp::frequency_shift_inplace(chips, dphi);
+
         double s4r = 0.0, s4i = 0.0;
         for (std::size_t k = 0; k < usable_chips; ++k) {
-            const double ph_c = dphi * static_cast<double>(k);
-            chips[k] *= ComplexF(static_cast<float>(std::cos(ph_c)),
-                                 static_cast<float>(std::sin(ph_c)));
             const ComplexF c2 = chips[k] * chips[k];
             const ComplexF c4 = c2 * c2;
             s4r += c4.real();
@@ -410,7 +381,6 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
         const ComplexF rot0(static_cast<float>(std::cos(-theta0)),
                             static_cast<float>(std::sin(-theta0)));
 
-        // Slice every chip onto ideal {+1, -1, +j, -j} and compute EVM & Phase Error
         double evm_sq_sum = 0.0;
         double evm_pk = 0.0;
         double ph_sq_sum = 0.0;
@@ -452,14 +422,15 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
         }
     }
 
-    const double evm_rms_db = 20.0 * std::log10(std::max(1e-6, best_evm_rms));
-    const double evm_peak_db = 20.0 * std::log10(std::max(1e-6, best_evm_peak));
+    const bool finite_ok = std::isfinite(best_evm_rms) && std::isfinite(best_evm_peak) &&
+                           std::isfinite(best_phase_rms_deg) && (best_evm_rms < 1e8);
+    const double evm_rms_db = finite_ok ? (20.0 * std::log10(std::max(1e-6, best_evm_rms))) : 0.0;
+    const double evm_peak_db = finite_ok ? (20.0 * std::log10(std::max(1e-6, best_evm_peak))) : 0.0;
     const double evm_rms_pct = best_evm_rms * 100.0;
-    const double evm_peak_pct = best_evm_peak * 100.0;
 
     MeasurementResult res;
     res.standard = "WIFI_11B";
-    res.pass = (evm_peak_pct <= 35.0) && mask_eval.pass;
+    res.pass = finite_ok && (best_evm_peak * 100.0 <= 35.0) && mask_eval.pass;
     res.calibration_version = burst.meta.calibration_version;
     res.spectrum = std::move(trace);
     res.constellation = std::move(best_const);

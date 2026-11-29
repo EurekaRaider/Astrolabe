@@ -1,0 +1,332 @@
+(() => {
+  'use strict';
+  const A = window.AstrolabeApp;
+  const { state, $, t, escHtml, toast } = A;
+
+  // ==================== HTTP CLIENT ====================
+  function authHeaders(isWrite) {
+    const h = { 'Accept': 'application/json' };
+    if (isWrite) {
+      h['Content-Type'] = 'application/json';
+      if (state.unlocked) h['X-Astrolabe-Control'] = 'unlock';
+      if (state.token) h['X-Astrolabe-Token'] = state.token;
+    } else if (state.token) {
+      h['X-Astrolabe-Token'] = state.token;
+    }
+    return h;
+  }
+
+  function showDriveAlert(code, message) {
+    const banner = $('drive-alert-banner');
+    if (!banner) return;
+    const isUnder = (code === 'SIGNAL_UNDERDRIVEN');
+    banner.dataset.kind = isUnder ? 'under' : 'over';
+    $('drive-alert-pill').textContent = code;
+    $('drive-alert-pill').className = `pill mono ${isUnder ? 'pill-warn' : 'pill-danger'}`;
+    $('drive-alert-title').textContent = isUnder
+      ? (state.lang === 'zh' ? '信号欠激励诊断 (Signal Underdriven)' : 'Signal Underdriven — Below Usable Dynamic Floor')
+      : (state.lang === 'zh' ? '信号过驱保护已触发 (Signal Overdriven)' : 'Signal Overdriven — Overload / Saturation Protection');
+    $('drive-alert-msg').textContent = message;
+    banner.classList.remove('hidden');
+  }
+
+  function clearDriveAlert() {
+    const banner = $('drive-alert-banner');
+    if (banner) banner.classList.add('hidden');
+  }
+
+  async function apiJson(method, path, bodyObj = null, isWrite = false) {
+    const opts = { method, headers: authHeaders(isWrite) };
+    if (bodyObj !== null) opts.body = JSON.stringify(bodyObj);
+    const resp = await fetch(path, opts);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.error || `HTTP ${resp.status}`);
+      err.code = data.code || '';
+      err.status = resp.status;
+      if (err.code === 'SIGNAL_OVERDRIVEN' || err.code === 'SIGNAL_UNDERDRIVEN') {
+        showDriveAlert(err.code, err.message);
+      }
+      throw err;
+    }
+    return data;
+  }
+
+  async function apiBinary(path) {
+    const resp = await fetch(path, { headers: { 'Accept': 'application/octet-stream' } });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return resp.arrayBuffer();
+  }
+
+  // ==================== BINARY TRACE DECODERS ====================
+  function decodeSpectrumBin(buf) {
+    if (buf.byteLength < 40) return null;
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    if (magic !== 'ASPC') return null;
+    const bins = dv.getUint32(8, true);
+    const segments = dv.getUint32(12, true);
+    const startHz = dv.getFloat64(16, true);
+    const spacingHz = dv.getFloat64(24, true);
+    const rbwHz = dv.getFloat64(32, true);
+    if (bins === 0 || buf.byteLength < 40 + bins * 8) {
+      return { bins: 0, segments, startHz, spacingHz, rbwHz, min: new Float32Array(0), max: new Float32Array(0) };
+    }
+    const min = new Float32Array(buf, 40, bins);
+    const max = new Float32Array(buf, 40 + bins * 4, bins);
+    return { bins, segments, startHz, spacingHz, rbwHz, min, max };
+  }
+
+  function decodeTimeDomainBin(buf) {
+    if (buf.byteLength < 48) return null;
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    if (magic !== 'ATDM') return null;
+    const buckets = dv.getUint32(8, true);
+    const flags = dv.getUint32(12, true);
+    const sampleRateHz = dv.getFloat64(16, true);
+    const durationS = dv.getFloat64(24, true);
+    const triggerDbm = dv.getFloat64(32, true);
+    const adcFsDbm = dv.getFloat64(40, true);
+    if (buckets === 0 || buf.byteLength < 48 + buckets * 12) {
+      return { buckets: 0, saturated: (flags & 1) !== 0, sampleRateHz, durationS, triggerDbm, adcFsDbm };
+    }
+    const min = new Float32Array(buf, 48, buckets);
+    const avg = new Float32Array(buf, 48 + buckets * 4, buckets);
+    const max = new Float32Array(buf, 48 + buckets * 8, buckets);
+    return { buckets, saturated: (flags & 1) !== 0, sampleRateHz, durationS, triggerDbm, adcFsDbm, min, avg, max };
+  }
+
+  function decodeConstellationBin(buf) {
+    if (buf.byteLength < 32) return null;
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    if (magic !== 'ACNS') return null;
+    const mode = dv.getUint32(8, true);
+    const count = dv.getUint32(12, true);
+    const total = dv.getUint32(16, true);
+    const gridSize = dv.getUint32(20, true);
+    const scale = dv.getFloat32(24, true);
+    const maxCell = dv.getUint32(28, true);
+    if (buf.byteLength < 32 + count * 8) return null;
+    if (mode === 0) {
+      const iq = count > 0 ? new Float32Array(buf, 32, count * 2) : new Float32Array(0);
+      return { mode: 0, count, total, scale, iq };
+    }
+    // Sparse { u16 gx, u16 gy, u32 cnt }
+    const cells = new Array(count);
+    let off = 32;
+    for (let i = 0; i < count; i++, off += 8) {
+      cells[i] = [dv.getUint16(off, true), dv.getUint16(off + 2, true), dv.getUint32(off + 4, true)];
+    }
+    return { mode: 1, count, total, gridSize: gridSize || 256, scale, maxCell: Math.max(1, maxCell), cells };
+  }
+
+
+  // ==================== DATA FETCHERS ====================
+  async function loadInfoAndStations() {
+    try {
+      const [info, stResp] = await Promise.all([
+        apiJson('GET', '/api/v1/info'),
+        apiJson('GET', '/api/v1/stations')
+      ]);
+      state.info = info;
+      state.tokenRequired = Boolean(info.token_required);
+      state.stations = stResp.stations || [];
+      syncContextDropdown();
+      syncStandardTabs();
+      A.renderOverview();
+      A.renderDiagnostics();
+    } catch (err) {
+      $('conn-dot').style.background = 'var(--danger)';
+      toast(err.message, true);
+    }
+  }
+
+  async function loadInstState() {
+    try {
+      const snap = await apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/state`);
+      state.instState = snap;
+      state.calCwOn = Boolean(snap.cal_vsg_cw_active);
+      A.renderControlPanel();
+      A.renderCalPanel();
+      A.renderDiagnostics();
+      A.syncRfIndicator();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  async function loadResultsAndTraces() {
+    if (document.hidden && state.view === 'results') return;
+    const reqId = ++state.traceReqId;
+    try {
+      const q = state.historyId ? `?history_id=${state.historyId}` : '';
+      const [resResp, histResp] = await Promise.all([
+        apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/results/${encodeURIComponent(state.std)}${q}`),
+        apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/history?limit=24`)
+      ]);
+      if (reqId !== state.traceReqId) return;
+      state.resultObj = resResp.has_result ? resResp.result : null;
+      state.history = histResp.history || [];
+      A.renderResultPanel();
+
+      if ((!state.resultObj || state.showingStitchedSpec) && !state.historyId &&
+          state.instState && state.instState.has_stitched_spectrum) {
+        let stUrl = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/STITCHED/spectrum.bin?max_bins=2048`;
+        if (state.specZoom) {
+          stUrl += `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`;
+        }
+        const sb = await apiBinary(stUrl);
+        if (reqId !== state.traceReqId) return;
+        const t0 = performance.now();
+        state.spec = decodeSpectrumBin(sb);
+        if (!state.resultObj) {
+          state.timeData = null; state.constData = null;
+          state.lastBytes = { spec: sb.byteLength, td: 0, cons: 0 };
+        } else {
+          state.lastBytes.spec = sb.byteLength;
+        }
+        if (state.spec) {
+          $('spec-seg-pill').textContent = `${state.spec.segments} Segments (Stitched)`;
+        }
+        A.drawResultsCanvases();
+        A.updatePerfBadges(performance.now() - t0);
+        return;
+      }
+      if (!state.resultObj) {
+        state.spec = null; state.timeData = null; state.constData = null;
+        state.lastBytes = { spec: 0, td: 0, cons: 0 };
+        A.updatePerfBadges(0);
+        A.drawResultsCanvases();
+        return;
+      }
+
+      const base = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/${encodeURIComponent(state.std)}`;
+      const hq = state.historyId ? `history_id=${state.historyId}&` : '';
+      let specUrl = `${base}/spectrum.bin?${hq}max_bins=2048`;
+      if (state.specZoom) {
+        specUrl += `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`;
+      }
+      const tdUrl = `${base}/timedomain.bin?${hq}max_buckets=1024`;
+      const consUrl = `${base}/constellation.bin?${hq}mode=${state.constMode}&grid=256&max_points=4096`;
+
+      const [sb, tb, cb] = await Promise.all([apiBinary(specUrl), apiBinary(tdUrl), apiBinary(consUrl)]);
+      if (reqId !== state.traceReqId) return;
+
+      const t0 = performance.now();
+      state.spec = decodeSpectrumBin(sb);
+      state.timeData = decodeTimeDomainBin(tb);
+      state.constData = decodeConstellationBin(cb);
+      state.lastBytes = { spec: sb.byteLength, td: tb.byteLength, cons: cb.byteLength };
+      A.drawResultsCanvases();
+      A.updatePerfBadges(performance.now() - t0);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  async function loadCalibrationAndFixtures(preserveDraft = false, fixtureOverride = null) {
+    try {
+      const fixParam = encodeURIComponent(
+        fixtureOverride || $('sel-fix').value || state.fixtureData.selected_fixture || 'DEFAULT'
+      );
+      const portParam = encodeURIComponent($('sel-port').value || 'PORT1');
+      const [cal, fix] = await Promise.all([
+        apiJson('GET', '/api/v1/cal/status'),
+        apiJson('GET', `/api/v1/fixtures?fixture=${fixParam}&port=${portParam}`)
+      ]);
+      state.calStatus = cal;
+      state.fixtureData = fix;
+      if (!preserveDraft || !state.lossDraftDirty) {
+        state.lossDraft = (fix.points || []).map((p) => ({ freq_hz: p.freq_hz, loss_db: p.loss_db }));
+        state.lossDraftDirty = false;
+      }
+      A.renderCalPanel();
+      A.renderFixtureTable();
+      if (state.view === 'calibration') A.drawLossCurve();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function syncContextDropdown() {
+    if (!state.info) return;
+    const sel = $('ctx-select');
+    const prev = state.ctx;
+    const eps = state.info.inst_contexts || state.info.instances || [{ inst_id: 'GLOBAL', physical_channels: [], bound_port: 0 }];
+    sel.innerHTML = eps.map((ep) => {
+      const chArr = ep.physical_channels || ep.channels || [];
+      const chTxt = chArr.length ? ` · CH${chArr.map(Number).join('+')}` : '';
+      return `<option value="${escHtml(ep.inst_id)}">${escHtml(ep.inst_id)}${escHtml(chTxt)}</option>`;
+    }).join('');
+    if ([...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      state.ctx = 'GLOBAL';
+      sel.value = 'GLOBAL';
+    }
+    $('res-ctx').textContent = state.ctx;
+    $('ctrl-ctx').textContent = state.ctx;
+    $('scpi-ctx').textContent = `[${state.ctx}] >`;
+
+    const caps = state.info.capabilities;
+    if (caps && $('sel-port')) {
+      const portSel = $('sel-port');
+      const prevPort = portSel.value || 'PORT1';
+      const maxPorts = Math.max(1, caps.num_rx_channels || 1, caps.num_tx_channels || 1);
+      const portOpts = [];
+      for (let i = 1; i <= maxPorts; i++) {
+        portOpts.push(`PORT${i}`, `VSA${i}`, `VSG${i}`);
+      }
+      portSel.innerHTML = portOpts.map((p) => `<option value="${p}">${p}</option>`).join('');
+      if (portOpts.includes(prevPort)) portSel.value = prevPort;
+    }
+  }
+
+  function syncStandardTabs() {
+    if (!state.info || !state.info.standards) return;
+    const stds = state.info.standards;
+    if (!stds.some((s) => s.prefix === state.std) && stds.length) {
+      state.std = stds[0].prefix;
+    }
+    const grp = $('std-seg-group');
+    grp.innerHTML = stds.map((s) => {
+      const pfx = escHtml(s.prefix);
+      return `<button type="button" class="std-btn seg-item" data-std="${pfx}" data-active="${s.prefix === state.std}">${pfx}</button>`;
+    }).join('');
+    grp.querySelectorAll('.std-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.std = b.dataset.std;
+        if ($('in-rx-std')) $('in-rx-std').value = state.std;
+        state.historyId = null;
+        state.specZoom = null;
+        state.showingStitchedSpec = false;
+        $('btn-spec-zoom-reset').classList.add('hidden');
+        grp.querySelectorAll('.std-btn').forEach((x) => x.dataset.active = String(x.dataset.std === state.std));
+        A.renderControlPanel();
+        loadResultsAndTraces();
+      });
+    });
+
+    // Also update VSA & VSG standard selectors
+    const stdOptionsHtml = stds.map((s) => {
+      const pfx = escHtml(s.prefix);
+      return `<option value="${pfx}">${pfx}</option>`;
+    }).join('');
+    const rxSel = $('in-rx-std');
+    if (rxSel) {
+      rxSel.innerHTML = stdOptionsHtml;
+      if ([...rxSel.options].some((o) => o.value === state.std)) rxSel.value = state.std;
+    }
+    const wfSel = $('in-wf-std');
+    const curWf = wfSel.value;
+    wfSel.innerHTML = stdOptionsHtml;
+    if ([...wfSel.options].some((o) => o.value === curWf)) wfSel.value = curWf;
+  }
+
+
+  Object.assign(A, {
+    authHeaders, showDriveAlert, clearDriveAlert, apiJson, apiBinary, decodeSpectrumBin, decodeTimeDomainBin, decodeConstellationBin, loadInfoAndStations, loadInstState, loadResultsAndTraces, loadCalibrationAndFixtures, syncContextDropdown, syncStandardTabs
+  });
+})();

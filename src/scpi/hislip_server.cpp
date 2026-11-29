@@ -1,32 +1,39 @@
+#include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/hislip_server.hpp>
+#include <astrolabe/scpi/managed_tcp_listener.hpp>
+#include <astrolabe/scpi/scpi_parser.hpp>
 
+#include <algorithm>
 #include <array>
-#include <cstring>
-#include <vector>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-using SocketLen = int;
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using SocketLen = socklen_t;
-#endif
+#include <chrono>
+#include <limits>
 
 namespace astrolabe::scpi {
+
+struct HislipServer::SessionState {
+    // Guards pending_data and inst_id between Sync and Async channel threads.
+    std::mutex mu;
+    std::string inst_id{"GLOBAL"};
+    std::string pending_data;
+    // Monotonically incremented on AsyncDeviceClear to catch concurrent VSG:PLAY:STAT ON races.
+    std::atomic<std::uint64_t> clear_epoch{0};
+    // Guarded by HislipServer::sessions_mu_.
+    std::uint32_t active_refs{0};
+    bool async_bound{false};
+};
 
 namespace {
 
 // IVI-6.1 HiSLIP 1.1 Message Types
 constexpr std::uint8_t kMsgInitialize = 0;
 constexpr std::uint8_t kMsgInitializeResponse = 1;
+constexpr std::uint8_t kMsgFatalError = 2;
+constexpr std::uint8_t kMsgError = 3;
+constexpr std::uint8_t kMsgDeviceClearComplete = 4;
+constexpr std::uint8_t kMsgDeviceClearAcknowledge = 5;
 constexpr std::uint8_t kMsgData = 6;
 constexpr std::uint8_t kMsgDataEnd = 7;
+constexpr std::uint8_t kMsgTrigger = 8;
 constexpr std::uint8_t kMsgAsyncLock = 10;
 constexpr std::uint8_t kMsgAsyncLockResponse = 11;
 constexpr std::uint8_t kMsgAsyncLockInfo = 12;
@@ -39,55 +46,12 @@ constexpr std::uint8_t kMsgAsyncDeviceClear = 20;
 constexpr std::uint8_t kMsgAsyncDeviceClearAck = 21;
 constexpr std::uint8_t kMsgAsyncStatusQuery = 22;
 constexpr std::uint8_t kMsgAsyncStatusResponse = 23;
+constexpr std::uint8_t kMsgAsyncRemoteLocalControl = 24;
+constexpr std::uint8_t kMsgAsyncRemoteLocalResponse = 25;
 
-void close_fd(std::intptr_t fd) {
-    if (fd < 0) return;
-#ifdef _WIN32
-    closesocket(static_cast<SOCKET>(fd));
-#else
-    ::close(static_cast<int>(fd));
-#endif
-}
-
-void shutdown_fd(std::intptr_t fd) {
-    if (fd < 0) return;
-#ifdef _WIN32
-    shutdown(static_cast<SOCKET>(fd), SD_BOTH);
-#else
-    ::shutdown(static_cast<int>(fd), SHUT_RDWR);
-#endif
-}
-
-bool recv_exact(std::intptr_t fd, void* dst, std::size_t len) {
-    auto* ptr = static_cast<std::uint8_t*>(dst);
-    std::size_t got = 0;
-    while (got < len) {
-#ifdef _WIN32
-        const int n = recv(static_cast<SOCKET>(fd), reinterpret_cast<char*>(ptr + got),
-                           static_cast<int>(len - got), 0);
-#else
-        const ssize_t n = ::recv(static_cast<int>(fd), ptr + got, len - got, 0);
-#endif
-        if (n <= 0) return false;
-        got += static_cast<std::size_t>(n);
-    }
-    return true;
-}
-
-bool send_exact(std::intptr_t fd, const void* src, std::size_t len) {
-    const auto* ptr = static_cast<const char*>(src);
-    std::size_t sent = 0;
-    while (sent < len) {
-#ifdef _WIN32
-        const int n = send(static_cast<SOCKET>(fd), ptr + sent, static_cast<int>(len - sent), 0);
-#else
-        const ssize_t n = ::send(static_cast<int>(fd), ptr + sent, len - sent, 0);
-#endif
-        if (n <= 0) return false;
-        sent += static_cast<std::size_t>(n);
-    }
-    return true;
-}
+constexpr std::uint64_t kMaxPayload = 16ULL * 1024ULL * 1024ULL;
+constexpr std::size_t kMaxSyncSessions = 64;
+constexpr std::size_t kMaxTotalConnections = kMaxSyncSessions * 2;
 
 std::uint32_t read_be32(const std::uint8_t* p) noexcept {
     return (static_cast<std::uint32_t>(p[0]) << 24) |
@@ -125,11 +89,69 @@ bool send_hislip_frame(std::intptr_t fd,
     hdr[3] = ctrl_code;
     write_be32(hdr.data() + 4, msg_param);
     write_be64(hdr.data() + 8, payload_len);
-    if (!send_exact(fd, hdr.data(), hdr.size())) return false;
+    if (!detail::send_exact_bytes(fd, hdr.data(), hdr.size())) return false;
     if (payload_len > 0 && payload) {
-        return send_exact(fd, payload, static_cast<std::size_t>(payload_len));
+        return detail::send_exact_bytes(fd, payload, static_cast<std::size_t>(payload_len));
     }
     return true;
+}
+
+bool recv_hislip_header(std::intptr_t fd,
+                        std::array<std::uint8_t, 16>& hdr,
+                        const std::atomic<bool>& running) {
+    while (running.load(std::memory_order_acquire)) {
+        const long n = detail::recv_some_bytes_timeout(fd, hdr.data(), 1, 5000);
+        if (n == detail::kRecvTimeout) continue; // Idle VISA connection; keep open.
+        if (n <= 0) return false;
+        return detail::recv_exact_bytes_timeout(fd, hdr.data() + 1, hdr.size() - 1, 15000);
+    }
+    return false;
+}
+
+bool recv_hislip_payload_chunked(std::intptr_t fd, std::uint64_t plen, std::string& out) {
+    out.clear();
+    if (plen == 0) return true;
+    out.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(plen, 65536)));
+    std::array<char, 65536> chunk{};
+    std::uint64_t rem = plen;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (rem > 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+        const auto rem_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int step_ms = static_cast<int>(std::clamp<long long>(rem_ms, 1, 15000));
+        const auto step = static_cast<std::size_t>(std::min<std::uint64_t>(rem, chunk.size()));
+        if (!detail::recv_exact_bytes_timeout(fd, chunk.data(), step, step_ms)) {
+            return false;
+        }
+        out.append(chunk.data(), step);
+        rem -= step;
+    }
+    return true;
+}
+
+std::string resolve_subaddress_inst(const ScpiRouter& router, std::string_view raw_subaddr) {
+    std::string subaddr = to_upper(trim(raw_subaddr));
+    while (!subaddr.empty() && subaddr.back() == '\0') {
+        subaddr.pop_back();
+    }
+    if (subaddr.empty()) return "GLOBAL";
+    if (router.has_inst(subaddr)) return subaddr;
+    const auto sep = subaddr.find_first_of("/,:");
+    if (sep != std::string::npos && sep + 1 < subaddr.size()) {
+        const std::string tail = trim(subaddr.substr(sep + 1));
+        if (!tail.empty() && router.has_inst(tail)) {
+            return tail;
+        }
+    }
+    if (subaddr.rfind("HISLIP", 0) == 0 && subaddr.size() > 6) {
+        if (auto idx = parse_u64(subaddr.substr(6)); idx && *idx >= 1) {
+            const std::string candidate = "INST" + std::to_string(*idx);
+            if (router.has_inst(candidate)) return candidate;
+        }
+    }
+    return "GLOBAL";
 }
 
 } // namespace
@@ -138,227 +160,321 @@ HislipServer::HislipServer(ScpiRouter& router,
                            std::string bind_address,
                            std::uint16_t port)
     : router_(router),
-      bind_address_(std::move(bind_address)),
-      requested_port_(port) {
-#ifdef _WIN32
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-#endif
-}
+      listener_(std::make_unique<detail::ManagedTcpListener>(
+          std::move(bind_address), port, kMaxTotalConnections)) {}
 
 HislipServer::~HislipServer() {
     stop();
-#ifdef _WIN32
-    WSACleanup();
-#endif
+}
+
+std::uint16_t HislipServer::bound_port() const noexcept {
+    return listener_ ? listener_->bound_port() : 0;
 }
 
 Result<void> HislipServer::start() {
-    if (running_.load(std::memory_order_acquire)) return {};
-
-#ifdef _WIN32
-    const SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd == INVALID_SOCKET) return make_error(ErrorCode::InternalError, "HiSLIP socket error");
-    listen_fd_ = static_cast<std::intptr_t>(fd);
-#else
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return make_error(ErrorCode::InternalError, "HiSLIP socket error");
-    listen_fd_ = fd;
-#endif
-
-    int opt = 1;
-#ifdef _WIN32
-    setsockopt(static_cast<SOCKET>(listen_fd_), SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&opt), sizeof(opt));
-#else
-    ::setsockopt(static_cast<int>(listen_fd_), SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-#endif
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(requested_port_);
-    if (bind_address_.empty() || bind_address_ == "0.0.0.0") {
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    } else if (inet_pton(AF_INET, bind_address_.c_str(), &addr.sin_addr) != 1) {
-        close_fd(listen_fd_);
-        listen_fd_ = -1;
-        return make_error(ErrorCode::InvalidArgument, "Invalid HiSLIP bind IP: " + bind_address_);
-    }
-
-    if (::bind(static_cast<int>(listen_fd_), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        close_fd(listen_fd_);
-        listen_fd_ = -1;
-        return make_error(ErrorCode::InternalError,
-                          "Failed to bind HiSLIP TCP port " + std::to_string(requested_port_));
-    }
-
-    sockaddr_in bound{};
-    SocketLen blen = sizeof(bound);
-    if (::getsockname(static_cast<int>(listen_fd_), reinterpret_cast<sockaddr*>(&bound), &blen) == 0) {
-        actual_port_.store(ntohs(bound.sin_port), std::memory_order_release);
-    } else {
-        actual_port_.store(requested_port_, std::memory_order_release);
-    }
-
-    if (::listen(static_cast<int>(listen_fd_), 16) != 0) {
-        close_fd(listen_fd_);
-        listen_fd_ = -1;
-        return make_error(ErrorCode::InternalError, "HiSLIP listen failed");
-    }
-
-    running_.store(true, std::memory_order_release);
-    accept_thread_ = std::thread([this]() { accept_loop(); });
-    return {};
+    return listener_->start([this](std::intptr_t client_fd, const std::atomic<bool>& running) {
+        handle_client(client_fd, running);
+    });
 }
 
 void HislipServer::stop() {
-    if (!running_.exchange(false, std::memory_order_acq_rel)) return;
-    shutdown_fd(listen_fd_);
-    close_fd(listen_fd_);
-    listen_fd_ = -1;
-    if (accept_thread_.joinable()) accept_thread_.join();
-}
-
-void HislipServer::accept_loop() {
-    while (running_.load(std::memory_order_acquire)) {
-        sockaddr_in cli{};
-        SocketLen clen = sizeof(cli);
-#ifdef _WIN32
-        const SOCKET cfd = accept(static_cast<SOCKET>(listen_fd_),
-                                  reinterpret_cast<sockaddr*>(&cli), &clen);
-        if (cfd == INVALID_SOCKET) {
-            if (!running_.load(std::memory_order_acquire)) break;
-            continue;
-        }
-        const std::intptr_t client_fd = static_cast<std::intptr_t>(cfd);
-#else
-        const int cfd = ::accept(static_cast<int>(listen_fd_),
-                                 reinterpret_cast<sockaddr*>(&cli), &clen);
-        if (cfd < 0) {
-            if (!running_.load(std::memory_order_acquire)) break;
-            continue;
-        }
-        const std::intptr_t client_fd = cfd;
-#endif
-        int nodelay = 1;
-#ifdef _WIN32
-        setsockopt(static_cast<SOCKET>(client_fd), IPPROTO_TCP, TCP_NODELAY,
-                   reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-#else
-        ::setsockopt(static_cast<int>(client_fd), IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-#endif
-        std::thread([this, client_fd]() { handle_client(client_fd); }).detach();
+    if (listener_) {
+        listener_->stop();
     }
+    std::lock_guard<std::mutex> lock(sessions_mu_);
+    sessions_.clear();
 }
 
-void HislipServer::handle_client(std::intptr_t client_fd) {
-    std::string pending_data;
-    constexpr std::uint64_t kMaxPayload = 16ULL * 1024ULL * 1024ULL; // 16 MB binary IQ blocks
+void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool>& running) {
+    enum class ChannelRole : std::uint8_t { Uninitialized, Sync, Async };
+    ChannelRole role = ChannelRole::Uninitialized;
+    std::uint16_t bound_sid = 0;
+    std::shared_ptr<SessionState> sess;
 
-    while (running_.load(std::memory_order_acquire)) {
+    auto release_bound = [&]() {
+        if (bound_sid == 0) return;
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        auto it = sessions_.find(bound_sid);
+        if (it != sessions_.end() && it->second == sess) {
+            if (role == ChannelRole::Async) {
+                it->second->async_bound = false;
+            }
+            if (it->second->active_refs > 0) --it->second->active_refs;
+            if (it->second->active_refs == 0) sessions_.erase(it);
+        }
+        bound_sid = 0;
+        sess.reset();
+        role = ChannelRole::Uninitialized;
+    };
+    struct SessionGuard {
+        decltype(release_bound)& fn;
+        ~SessionGuard() { fn(); }
+    } guard{release_bound};
+
+    while (running.load(std::memory_order_acquire)) {
         std::array<std::uint8_t, 16> hdr{};
-        if (!recv_exact(client_fd, hdr.data(), hdr.size())) break;
-        if (hdr[0] != 'H' || hdr[1] != 'S') break; // Invalid HiSLIP prologue
+        if (!recv_hislip_header(client_fd, hdr, running)) break;
+        if (hdr[0] != 'H' || hdr[1] != 'S') {
+            (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
+            break;
+        }
 
         const std::uint8_t msg_type = hdr[2];
         const std::uint8_t ctrl = hdr[3];
         const std::uint32_t param = read_be32(hdr.data() + 4);
         const std::uint64_t plen = read_be64(hdr.data() + 8);
-        if (plen > kMaxPayload) break;
-
-        std::string payload(static_cast<std::size_t>(plen), '\0');
-        if (plen > 0 && !recv_exact(client_fd, payload.data(), static_cast<std::size_t>(plen))) {
+        if (plen > kMaxPayload) {
+            (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
             break;
+        }
+
+        std::string payload;
+        if (!recv_hislip_payload_chunked(client_fd, plen, payload)) break;
+
+        if (msg_type != kMsgInitialize && msg_type != kMsgAsyncInitialize &&
+            (role == ChannelRole::Uninitialized || !sess)) {
+            // IVI-6.1 HiSLIP §4.2.3: FatalError code 2 (uninitialized connection)
+            (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+            return;
         }
 
         switch (msg_type) {
         case kMsgInitialize: {
-            // HiSLIP 1.1 server protocol version (0x0101) + unique session ID
-            const std::uint16_t sid = next_session_id_.fetch_add(1, std::memory_order_relaxed);
-            const std::uint32_t resp_param = (0x0101u << 16) | sid;
-            // ctrl_code = 1 -> Overlap mode preferred (supported cleanly)
-            if (!send_hislip_frame(client_fd, kMsgInitializeResponse, 1, resp_param)) {
-                close_fd(client_fd);
+            if (role == ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
+            release_bound();
+            auto created = std::make_shared<SessionState>();
+            created->inst_id = resolve_subaddress_inst(router_, payload);
+            created->active_refs = 1;
+            std::uint16_t sid = 0;
+            bool pool_full = false;
+            {
+                std::lock_guard<std::mutex> lock(sessions_mu_);
+                if (sessions_.size() >= kMaxSyncSessions) {
+                    // Reserve half the listener pool for AsyncInitialize pairings.
+                    pool_full = true;
+                } else {
+                    do {
+                        sid = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+                    } while (sid == 0 || sessions_.contains(sid));
+                    sessions_[sid] = created;
+                }
+            }
+            if (pool_full) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 5, 0);
+                return;
+            }
+            bound_sid = sid;
+            sess = std::move(created);
+            role = ChannelRole::Sync;
+            const std::uint32_t resp_param = (0x0101u << 16) | sid;
+            if (!send_hislip_frame(client_fd, kMsgInitializeResponse, 0, resp_param)) return;
             break;
         }
         case kMsgAsyncInitialize: {
-            // Vendor ID "AS" (0x4153)
-            if (!send_hislip_frame(client_fd, kMsgAsyncInitializeResponse, 0, 0x00004153u)) {
-                close_fd(client_fd);
+            if (role == ChannelRole::Sync) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
+            const auto req_sid = static_cast<std::uint16_t>(param & 0xFFFFu);
+            if (req_sid == 0) {
+                // IVI-6.1 HiSLIP §4.2.5: Error code 4 = Unrecognized Session ID
+                (void)send_hislip_frame(client_fd, kMsgError, 4, 0);
+                return;
+            }
+            if (req_sid != bound_sid || role != ChannelRole::Async) {
+                release_bound();
+                bool invalid_sid = false;
+                {
+                    std::lock_guard<std::mutex> lock(sessions_mu_);
+                    auto it = sessions_.find(req_sid);
+                    if (it == sessions_.end() || it->second->async_bound) {
+                        invalid_sid = true;
+                    } else {
+                        it->second->async_bound = true;
+                        ++it->second->active_refs;
+                        bound_sid = req_sid;
+                        sess = it->second;
+                        role = ChannelRole::Async;
+                    }
+                }
+                if (invalid_sid) {
+                    (void)send_hislip_frame(client_fd, kMsgError, 4, 0);
+                    return;
+                }
+            }
+            if (!send_hislip_frame(client_fd, kMsgAsyncInitializeResponse, 0, 0x00004153u)) return;
             break;
         }
         case kMsgAsyncMaxMsgSize: {
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
+            }
             std::array<std::uint8_t, 8> sz{};
             write_be64(sz.data(), kMaxPayload);
             if (!send_hislip_frame(client_fd, kMsgAsyncMaxMsgSizeResponse, 0, 0, sz.data(), 8)) {
-                close_fd(client_fd);
                 return;
             }
             break;
         }
         case kMsgAsyncLock: {
-            const std::uint8_t resp_ctrl = (ctrl == 1) ? 1 : 3; // 1=lock granted, 3=release success
-            if (!send_hislip_frame(client_fd, kMsgAsyncLockResponse, resp_ctrl, 0)) {
-                close_fd(client_fd);
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
+            const std::uint8_t resp_ctrl = (ctrl == 1) ? 1 : 3;
+            if (!send_hislip_frame(client_fd, kMsgAsyncLockResponse, resp_ctrl, 0)) return;
             break;
         }
         case kMsgAsyncLockInfo: {
-            if (!send_hislip_frame(client_fd, kMsgAsyncLockInfoResponse, 0, 0)) {
-                close_fd(client_fd);
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
+            if (!send_hislip_frame(client_fd, kMsgAsyncLockInfoResponse, 0, 0)) return;
             break;
         }
         case kMsgAsyncDeviceClear: {
-            pending_data.clear();
-            (void)router_.execute_line("*RST");
-            if (!send_hislip_frame(client_fd, kMsgAsyncDeviceClearAck, 0, 0)) {
-                close_fd(client_fd);
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
+            std::string target_inst;
+            {
+                std::lock_guard<std::mutex> lock(sess->mu);
+                sess->pending_data.clear();
+                // Increment clear_epoch inside sess->mu so DataEnd cannot miss an interleaved clear.
+                sess->clear_epoch.fetch_add(1, std::memory_order_acq_rel);
+                target_inst = sess->inst_id;
+            }
+            // Immediately halt active RF TX on THIS session's instrument context without resetting
+            // frequency/level configurations or clobbering sibling INST<n> stations!
+            (void)router_.execute_line("VSG:PLAY:STAT OFF", target_inst);
+            if (!send_hislip_frame(client_fd, kMsgAsyncDeviceClearAck, 0, 0)) return;
+            break;
+        }
+        case kMsgDeviceClearComplete: {
+            if (role != ChannelRole::Sync) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(sess->mu);
+                sess->pending_data.clear();
+            }
+            if (!send_hislip_frame(client_fd, kMsgDeviceClearAcknowledge, 0, 0)) return;
             break;
         }
         case kMsgAsyncStatusQuery: {
-            // Return standard IEEE 488.2 Status Byte (0x10 = MAV ready / 0x00 clean)
-            if (!send_hislip_frame(client_fd, kMsgAsyncStatusResponse, 0x00, 0)) {
-                close_fd(client_fd);
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
+            }
+            if (!send_hislip_frame(client_fd, kMsgAsyncStatusResponse, 0x00, 0)) return;
+            break;
+        }
+        case kMsgAsyncRemoteLocalControl: {
+            if (role != ChannelRole::Async) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
+            }
+            if (!send_hislip_frame(client_fd, kMsgAsyncRemoteLocalResponse, 0, param)) return;
+            break;
+        }
+        case kMsgTrigger: {
+            if (role != ChannelRole::Sync) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
             break;
         }
         case kMsgData: {
-            pending_data.append(payload);
+            if (role != ChannelRole::Sync) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
+            }
+            bool overflow = false;
+            {
+                std::lock_guard<std::mutex> lock(sess->mu);
+                if (sess->pending_data.size() + payload.size() > kMaxPayload) {
+                    overflow = true;
+                } else {
+                    sess->pending_data.append(payload);
+                }
+            }
+            if (overflow) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
+                return;
+            }
             break;
         }
         case kMsgDataEnd: {
-            pending_data.append(payload);
-            while (!pending_data.empty() &&
-                   (pending_data.back() == '\n' || pending_data.back() == '\r')) {
-                pending_data.pop_back();
+            if (role != ChannelRole::Sync) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
+                return;
             }
-            const auto resp = router_.execute_line(pending_data);
-            pending_data.clear();
+            std::string full_line;
+            std::string target_inst;
+            std::uint64_t clear_epoch_before = 0;
+            bool overflow = false;
+            {
+                std::lock_guard<std::mutex> lock(sess->mu);
+                if (sess->pending_data.size() + payload.size() > kMaxPayload) {
+                    overflow = true;
+                } else {
+                    sess->pending_data.append(payload);
+                    full_line = std::move(sess->pending_data);
+                    sess->pending_data.clear();
+                    target_inst = sess->inst_id;
+                    // Read epoch inside sess->mu so any AsyncDeviceClear serialized after this
+                    // point is guaranteed to show a higher epoch after execute_line().
+                    clear_epoch_before = sess->clear_epoch.load(std::memory_order_acquire);
+                }
+            }
+            if (overflow) {
+                (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
+                return;
+            }
+            while (!full_line.empty() && (full_line.back() == '\n' || full_line.back() == '\r')) {
+                full_line.pop_back();
+            }
+            const auto resp = router_.execute_line(full_line, target_inst);
+            if (sess->clear_epoch.load(std::memory_order_acquire) != clear_epoch_before) {
+                // AsyncDeviceClear arrived while this sync command was in flight; ensure RF TX
+                // cannot remain ON if this line just started playback.
+                (void)router_.execute_line("VSG:PLAY:STAT OFF", target_inst);
+            }
             if (resp) {
                 std::string wire = *resp + "\n";
                 if (!send_hislip_frame(client_fd, kMsgDataEnd, 0, param, wire.data(), wire.size())) {
-                    close_fd(client_fd);
                     return;
+                }
+            } else {
+                bool had_query = false;
+                for (const auto& cmd : ScpiParser::parse_line(full_line)) {
+                    if (cmd.is_query) {
+                        had_query = true;
+                        break;
+                    }
+                }
+                if (had_query) {
+                    const char* err_wire = "ERROR\n";
+                    if (!send_hislip_frame(client_fd, kMsgDataEnd, 0, param, err_wire, 6)) {
+                        return;
+                    }
                 }
             }
             break;
         }
-        default:
+        default: {
+            if (!send_hislip_frame(client_fd, kMsgError, 2, 0)) return;
             break;
         }
+        }
     }
-
-    close_fd(client_fd);
 }
 
 } // namespace astrolabe::scpi

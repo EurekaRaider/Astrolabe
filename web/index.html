@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Astrolabe RF Console</title>
+  <link rel="stylesheet" href="/base.css" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="app" data-theme="light">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div>
+        <div class="sidebar-head">
+          <div class="brand-mark">
+            <div class="brand-icon">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="8.5"></circle>
+                <circle cx="12" cy="12" r="2.6"></circle>
+                <path d="M12 3.5v2.5M12 18v2.5M3.5 12H6M18 12h2.5"></path>
+              </svg>
+            </div>
+            <span class="font-editorial brand-name">Astrolabe</span>
+          </div>
+          <span class="pill mono" id="side-ver">v1.0</span>
+        </div>
+
+        <nav class="nav-rail" aria-label="Navigation">
+          <button type="button" class="nav-item" data-view="overview" data-active="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55"><rect x="3" y="3" width="8" height="8" rx="1.8"></rect><rect x="13" y="3" width="8" height="5" rx="1.8"></rect><rect x="13" y="10" width="8" height="11" rx="1.8"></rect><rect x="3" y="13" width="8" height="8" rx="1.8"></rect></svg>
+            <span data-i18n="nav_overview">仪表总览</span>
+          </button>
+          <button type="button" class="nav-item" data-view="results">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M3 16.5l5-6.5 4 3.5 4.5-8 4.5 11"></path><path d="M3 20.5h18"></path></svg>
+            <span data-i18n="nav_results">测试与信号分析</span>
+          </button>
+          <button type="button" class="nav-item" data-view="control">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55"><line x1="4" y1="7" x2="20" y2="7"></line><circle cx="9" cy="7" r="2.1"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15.5" cy="12" r="2.1"></circle><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="11" cy="17" r="2.1"></circle></svg>
+            <span data-i18n="nav_control">仪表控制</span>
+          </button>
+          <button type="button" class="nav-item" data-view="calibration">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M12 3v18"></path><path d="M5.5 9.5L12 3l6.5 6.5"></path><path d="M4 16h16"></path><circle cx="12" cy="16" r="2"></circle></svg>
+            <span data-i18n="nav_cal">校准与线损</span>
+          </button>
+          <button type="button" class="nav-item" data-view="diagnostics">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55"><rect x="3" y="4" width="18" height="16" rx="2.2"></rect><path d="M7.5 9.5l3 2.5-3 2.5"></path><line x1="12.5" y1="14.5" x2="16.5" y2="14.5"></line></svg>
+            <span data-i18n="nav_diag">日志与终端</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="foot-kv">
+          <div class="foot-row"><span class="faint" data-i18n="side_hw">当前硬件</span><span class="mono truncate" id="side-hw" style="max-width:120px;">--</span></div>
+          <div class="foot-row"><span class="faint" data-i18n="side_cal">生效校准</span><span class="mono" id="side-cal">v0</span></div>
+          <div class="foot-row"><span class="faint" data-i18n="side_fix">活跃治具</span><span class="mono truncate" id="side-fix" style="max-width:120px;">DEFAULT</span></div>
+        </div>
+        <div class="foot-ports mono">
+          <span id="side-tcp">TCP :--</span>
+          <span id="side-hislip">HiSLIP :--</span>
+          <span class="dot" id="sse-dot" style="background:var(--ok);" title="SSE"></span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Right Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="dot pulse" id="conn-dot" style="background:var(--ok);"></span>
+          <span class="mono truncate" id="hdr-serial" style="font-size:12px;font-weight:500;">Connecting...</span>
+          <span class="sep-v"></span>
+          <span class="faint truncate" id="hdr-model" style="font-size:12px;">--</span>
+        </div>
+
+        <div class="topbar-right">
+          <div class="ctx-box">
+            <span class="faint" data-i18n="ctx_label">实例</span>
+            <select id="ctx-select" class="mono"><option value="GLOBAL">GLOBAL</option></select>
+          </div>
+
+          <div class="seg-track" role="group" aria-label="Language">
+            <button type="button" id="lang-zh" class="seg-item" data-active="true">中</button>
+            <button type="button" id="lang-en" class="seg-item" data-active="false">EN</button>
+          </div>
+
+          <button type="button" id="btn-theme" class="btn btn-secondary btn-icon" title="Light / Dark" style="color:var(--ink-2);">
+            <svg id="icon-sun" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" class="hidden"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>
+            <svg id="icon-moon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"></path></svg>
+          </button>
+
+          <button type="button" id="btn-lock" class="btn btn-secondary btn-sm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path id="lock-shackle" d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+            <span id="lock-label" data-i18n="mode_readonly">只读监控</span>
+          </button>
+
+          <button type="button" id="btn-estop" class="btn btn-secondary btn-sm mono">
+            <span class="dot" id="estop-dot" style="background:var(--ink-3);"></span>
+            <span id="estop-text">RF OFF</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="main-wrap">
+        <div id="drive-alert-banner" class="drive-alert hidden" role="alert">
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span id="drive-alert-pill" class="pill pill-danger mono">SIGNAL_OVERDRIVEN</span>
+              <strong id="drive-alert-title">信号过驱保护已触发</strong>
+            </div>
+            <div id="drive-alert-msg" class="mono" style="font-size:12px;word-break:break-word;">--</div>
+          </div>
+          <button type="button" id="btn-drive-alert-close" class="btn btn-ghost btn-sm mono" aria-label="Dismiss">✕</button>
+        </div>
+
+        <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+        <section id="view-overview" class="view-section">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="ov_title">仪表在线，运行平稳</h1>
+              <p class="page-sub" id="ov-sub">--</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btn-refresh-ov" class="btn btn-secondary" data-i18n="btn_refresh">刷新状态</button>
+              <button type="button" id="btn-parallel" class="ctrl-write btn btn-primary">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                <span data-i18n="ov_run_par">执行多工位并行测试</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="card card-pad">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid var(--hairline);">
+              <span class="card-title" data-i18n="ov_hw_cap">硬件射频能力边界</span>
+              <div id="ov-std-pills" style="display:flex;flex-wrap:wrap;gap:6px;" class="mono"></div>
+            </div>
+            <div class="grid-4">
+              <div>
+                <div class="kpi-label" data-i18n="hw_freq">射频频率覆盖</div>
+                <div class="kpi-val mono" id="hw-freq">--</div>
+                <div class="kpi-sub" id="hw-ch">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_bw">瞬时 / 平坦带宽</div>
+                <div class="kpi-val mono" id="hw-bw">--</div>
+                <div class="kpi-sub mono" id="hw-srate">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_dr">接收动态范围</div>
+                <div class="kpi-val mono" id="hw-dr">--</div>
+                <div class="kpi-sub mono" id="hw-nf">--</div>
+                <div class="kpi-sub mono" id="hw-gains" style="margin-top:2px;">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_evm">仪表本底 EVM</div>
+                <div class="kpi-val mono ok" id="hw-evm">--</div>
+                <div class="kpi-sub mono" id="hw-compute">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2-1">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="ov_stations">多工位独立实例 (Multi-DUT)</div>
+                  <div id="par-arb-note" class="faint" style="font-size:11.5px;margin-top:2px;" data-i18n="ov_arb_idle">已绑定的逻辑工位将在此实时汇总</div>
+                </div>
+                <span class="faint" style="font-size:11.5px;" data-i18n="ov_click_hint">点击工位进入波形分析</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="th_inst">工位 / 端口</th>
+                      <th data-i18n="th_ch">通道</th>
+                      <th data-i18n="th_std">制式</th>
+                      <th data-i18n="th_freq">中心频率</th>
+                      <th data-i18n="th_readout">最近测量读数</th>
+                      <th class="text-right" data-i18n="th_verdict">判定</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stations-tbody" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                  <span class="card-title" data-i18n="ov_runtime">运行态快照</span>
+                  <button type="button" data-jump="calibration" class="btn btn-ghost btn-sm brand" data-i18n="btn_manage">管理</button>
+                </div>
+                <div class="list-divide" style="font-size:12.5px;">
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_cal">热校准快照</span><span class="mono" id="ov-cal-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_fix">活跃治具</span><span class="mono" id="ov-fix-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_endpoints">协议服务</span><span class="mono ok" id="ov-ep-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_log">异步文件日志</span><span class="mono" id="ov-log-badge">OFF</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_err">错误队列</span><button type="button" data-jump="diagnostics" class="btn btn-ghost btn-sm mono" id="ov-err-link">0</button></div>
+                </div>
+              </div>
+              <div class="well" style="padding:11px 12px;font-size:12px;color:var(--ink-2);" data-i18n="ov_hotpath_note">
+                网页服务运行在独立 I/O 线程，仅读取不可变结果快照与二进制降采样迹线，对 DSP 采样热路径零锁干扰。
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 2: RESULTS & SIGNALS ==================== -->
+        <section id="view-results" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="res_title">测试结果与实时信号分析</h1>
+              <p class="page-sub">
+                <span data-i18n="res_ctx_prefix">当前上下文</span>
+                <span id="res-ctx" class="mono" style="color:var(--ink);font-weight:500;">GLOBAL</span>
+                <span> · </span>
+                <span data-i18n="res_perf_sub">二进制流直传 (Float32 / 2D 密度网格)，大点数频谱 / 星座 / 时域低延迟渲染</span>
+              </p>
+            </div>
+            <div class="head-actions">
+              <div class="seg-track mono" id="std-seg-group"></div>
+              <button type="button" id="btn-init-meas" class="ctrl-write btn btn-primary" data-i18n="btn_run_test">发起测试</button>
+              <button type="button" id="btn-spec-stitch" class="ctrl-write btn btn-secondary" data-i18n="btn_spec_stitch">宽带频谱</button>
+              <button type="button" id="btn-mask-stitch" class="ctrl-write btn btn-secondary" data-i18n="btn_mask_stitch">分段模板</button>
+              <button type="button" id="btn-export-csv" class="btn btn-secondary" data-i18n="btn_export">导出 CSV</button>
+            </div>
+          </div>
+
+          <div class="card card-pad">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid var(--hairline);">
+              <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                <div id="verdict-pill" class="verdict-pill mono pill">--</div>
+                <div style="min-width:0;">
+                  <div id="res-mode" class="font-editorial truncate" style="font-size:18px;font-weight:500;">--</div>
+                  <div id="res-submeta" class="mono faint truncate" style="font-size:12px;margin-top:2px;">--</div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;" class="mono">
+                <span class="pill" id="badge-payload">Binary: 0 KB</span>
+                <span class="pill pill-ok" id="badge-frametime">Render: 0.0 ms</span>
+              </div>
+            </div>
+            <div class="grid-4">
+              <div><div class="kpi-label" id="kpi-lbl-1">--</div><div class="kpi-val mono" id="kpi-val-1">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-2">--</div><div class="kpi-val mono" id="kpi-val-2">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-3">--</div><div class="kpi-val mono" id="kpi-val-3">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-4">--</div><div class="kpi-val mono" id="kpi-val-4">--</div></div>
+            </div>
+          </div>
+
+          <!-- Spectrum + Constellation -->
+          <div class="grid-7-5">
+            <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="card-title" data-i18n="plot_spec">频谱迹线 (Spectrum)</span>
+                  <span id="spec-seg-pill" class="pill pill-brand mono">--</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;">
+                  <button type="button" id="btn-spec-zoom-reset" class="btn-chip hidden" data-i18n="btn_zoom_reset">重置缩放</button>
+                  <span id="spec-readout" class="mono faint">--</span>
+                </div>
+              </div>
+              <div class="plot-frame"><canvas id="cv-spectrum" class="plot-canvas plot-spec"></canvas></div>
+            </div>
+
+            <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="card-title" data-i18n="plot_const">星座图 (I / Q)</span>
+                  <span id="const-perf-pill" class="pill mono">0 pts</span>
+                </div>
+                <div class="seg-track">
+                  <button type="button" id="const-mode-density" class="seg-item" data-active="true" data-i18n="const_density">2D 密度</button>
+                  <button type="button" id="const-mode-scatter" class="seg-item" data-active="false" data-i18n="const_scatter">散点</button>
+                </div>
+              </div>
+              <div class="plot-frame"><canvas id="cv-const" class="plot-canvas plot-const"></canvas></div>
+            </div>
+          </div>
+
+          <!-- Time-Domain IQ Burst Envelope -->
+          <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="card-title" data-i18n="plot_time">时域包络与突发功率 (Time-Domain IQ)</span>
+                <span id="time-meta-pill" class="pill pill-ok mono">--</span>
+              </div>
+              <span id="time-readout" class="mono faint" style="font-size:11.5px;">--</span>
+            </div>
+            <div class="plot-frame"><canvas id="cv-time" class="plot-canvas plot-time"></canvas></div>
+          </div>
+
+          <!-- Full Metrics + History Replay -->
+          <div class="grid-7-5">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="tbl_metrics">全量测量指标</span>
+                <span class="mono faint" style="font-size:11.5px;">FETCh:&lt;STD&gt;:ALL?</span>
+              </div>
+              <div class="table-wrap scroll-y">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="th_mkey">指标</th>
+                      <th class="text-right" data-i18n="th_mval">数值</th>
+                      <th data-i18n="th_munit">单位</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metrics-tbody" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="tbl_history">最近测试回放</span>
+                <span class="faint" style="font-size:11.5px;" data-i18n="hist_hint">点击切换快照</span>
+              </div>
+              <div id="history-list" class="list-divide scroll-y"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 3: INSTRUMENT CONTROL ==================== -->
+        <section id="view-control" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="ctrl_title">仪表参数与射频控制</h1>
+              <p class="page-sub">
+                <span data-i18n="ctrl_sub">针对当前上下文</span>
+                <span id="ctrl-ctx" class="mono" style="color:var(--ink);font-weight:500;">GLOBAL</span>
+                <span data-i18n="ctrl_sub2">配置 VSA 接收机与 VSG 发射源参数</span>
+              </p>
+            </div>
+            <button type="button" id="btn-rst" class="ctrl-write btn btn-secondary" data-i18n="btn_rst">重置上下文 (*RST)</button>
+          </div>
+
+          <div id="readonly-banner" class="ro-banner">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="color:var(--warn);flex-shrink:0;"><rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+              <span data-i18n="ro_banner">当前处于「只读监控模式」，所有参数写入与射频发射开关已保护锁定，避免干扰产线自动化测试。</span>
+            </div>
+            <button type="button" id="btn-unlock-banner" class="btn btn-primary btn-sm" data-i18n="btn_unlock_now">解锁工程控制</button>
+          </div>
+
+          <div class="grid-2">
+            <!-- VSA Card -->
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                  <div>
+                    <div class="card-title" style="font-size:14px;" data-i18n="vsa_hd">VSA 矢量信号分析仪 (接收)</div>
+                    <div class="mono faint" style="font-size:11.5px;">VSA:FREQ · SRAT · BW · REFL · TRIG</div>
+                  </div>
+                  <span class="pill mono">RX</span>
+                </div>
+
+                <div class="field-group">
+                  <div class="field-label">
+                    <span data-i18n="lbl_cfreq">中心频率 (MHz)</span>
+                    <div style="display:flex;gap:4px;" class="mono">
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="2412">2.4G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5180">5G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5985">6G</button>
+                    </div>
+                  </div>
+                  <input id="in-vsa-f" type="number" step="0.5" value="2412" class="ctrl-write field mono" />
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_srate">采样率 (MHz)</label>
+                    <input id="in-vsa-srate" type="number" step="0.5" value="10" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_bw">分析带宽 (MHz)</label>
+                    <input id="in-vsa-bw" type="number" step="0.5" value="10" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_refl">参考电平 Ref Level (dBm)</label>
+                    <input id="in-vsa-refl" type="number" step="1" value="0" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_cap">捕获时长 (ms) / 次数</label>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                      <input id="in-vsa-time" type="number" step="0.1" value="1.0" class="ctrl-write field mono" />
+                      <input id="in-vsa-count" type="number" min="1" value="1" class="ctrl-write field mono" />
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_trig">触发模式 / 门限 (dBm)</label>
+                    <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;">
+                      <select id="in-vsa-trig" class="ctrl-write field">
+                        <option value="IMMEDIATE">Immediate</option>
+                        <option value="RF_BURST">RF Burst</option>
+                        <option value="EXTERNAL">External</option>
+                      </select>
+                      <input id="in-vsa-trig-lvl" type="number" step="1" value="-30" class="ctrl-write field mono" title="Trigger Level (dBm)" />
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_loss">线损覆写 (留空=AUTO)</label>
+                    <input id="in-vsa-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_vsa_gain">硬件增益 VSA:GAIN dB (留空=AUTO)</label>
+                    <input id="in-vsa-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_channels">物理通道 (如 0 或 0,1)</label>
+                    <input id="in-vsa-ch" type="text" value="0" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" data-i18n="lbl_rx_params">解调制式 / 参数 (&lt;STD&gt;:CONF)</label>
+                  <div style="display:grid;grid-template-columns:88px 1fr;gap:8px;">
+                    <select id="in-rx-std" class="ctrl-write field mono"></select>
+                    <input id="in-rx-params" type="text" placeholder="mode=AUTO;bw=20" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="well" style="padding:11px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                  <div class="foot-row">
+                    <span class="muted" data-i18n="vsa_guard">动态范围护栏预检</span>
+                    <span id="guard-txt" class="mono ok">SAFE</span>
+                  </div>
+                  <div class="guard-track"><div id="guard-bar" class="guard-fill" style="width:55%;background:var(--ok);"></div></div>
+                </div>
+              </div>
+
+              <div style="padding-top:14px;border-top:1px solid var(--hairline);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);">
+                    <input id="chk-vsa-stitch" type="checkbox" checked class="ctrl-write" />
+                    <span data-i18n="vsa_stitch">超宽带自动分段拼接</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);">
+                    <input id="chk-vsa-again" type="checkbox" checked class="ctrl-write" />
+                    <span data-i18n="vsa_again">模板边带自动增益</span>
+                  </label>
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" id="btn-save-vsa" class="ctrl-write btn btn-secondary" data-i18n="btn_apply">应用配置</button>
+                  <button type="button" id="btn-apply-vsa" class="ctrl-write btn btn-primary" data-i18n="btn_apply_meas">应用并测试</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- VSG Card -->
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                  <div>
+                    <div class="card-title" style="font-size:14px;" data-i18n="vsg_hd">VSG 矢量信号发生器 (发射)</div>
+                    <div class="mono faint" style="font-size:11.5px;">VSG:FREQ · POW · WAVE · PLAY:STAT</div>
+                  </div>
+                  <span id="vsg-pill" class="pill mono">TX OFF</span>
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <div class="field-label">
+                      <span data-i18n="lbl_txfreq">发射频率 (MHz)</span>
+                      <div style="display:flex;gap:4px;" class="mono">
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="2441">2.4G</button>
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="5180">5G</button>
+                      </div>
+                    </div>
+                    <input id="in-vsg-f" type="number" step="0.5" value="2412" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_txpow">DUT 参考面功率 (dBm)</label>
+                    <input id="in-vsg-p" type="number" step="0.5" value="-20" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_repeat">循环发包次数 (0=连续)</label>
+                    <input id="in-vsg-rep" type="number" min="0" value="0" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_loss_tx">发射线损覆写 (留空=AUTO)</label>
+                    <input id="in-vsg-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_vsg_gain">硬件增益 VSG:GAIN dB (留空=AUTO)</label>
+                    <input id="in-vsg-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_tx_channels">发射物理通道 (如 0 或 0,1)</label>
+                    <input id="in-vsg-ch" type="text" value="0" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="well" style="padding:12px;display:flex;flex-direction:column;gap:10px;">
+                  <div class="foot-row" style="font-size:12px;">
+                    <span style="font-weight:500;" data-i18n="vsg_wf_src">基带波形来源 (Unit-RMS)</span>
+                    <div class="seg-track">
+                      <button type="button" id="wf-gen-btn" class="seg-item" data-active="true" data-i18n="wf_gen">实时生成</button>
+                      <button type="button" id="wf-file-btn" class="seg-item" data-active="false" data-i18n="wf_file">SigMF 文件</button>
+                    </div>
+                  </div>
+                  <div id="wf-gen-box" class="grid-form-2">
+                    <select id="in-wf-std" class="ctrl-write field field-sm mono">
+                      <option value="GPRF">GPRF (CW)</option>
+                      <option value="WIFI">WIFI</option>
+                      <option value="BT">BT</option>
+                    </select>
+                    <input id="in-wf-params" type="text" placeholder="std=11ax;bw=20;mcs=7" class="ctrl-write field field-sm mono" />
+                  </div>
+                  <div id="wf-file-box" class="hidden" style="display:flex;gap:8px;align-items:center;">
+                    <input id="in-wf-path" type="text" placeholder="./waveforms/sample.sigmf-meta" class="ctrl-write field field-sm mono" style="flex:1;" />
+                    <button type="button" id="btn-wf-load" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_load">加载</button>
+                  </div>
+                  <div id="wf-info-line" class="mono faint" style="font-size:11.5px;">--</div>
+                </div>
+
+                <div id="rf-switch-well" class="well" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:13px;font-weight:600;" data-i18n="vsg_rf_sw">射频发射开关 (RF Output)</div>
+                    <div id="vsg-rf-sub" class="muted truncate" style="font-size:12px;" data-i18n="vsg_rf_idle">当前处于静默状态，无射频功率输出</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                    <span id="rf-toggle-state" class="mono faint" style="font-size:12px;font-weight:500;">OFF</span>
+                    <button type="button" id="btn-rf-toggle" role="switch" aria-checked="false" data-on="false" class="ctrl-write hw-toggle">
+                      <span class="hw-toggle-knob"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="padding-top:14px;border-top:1px solid var(--hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="mono faint" style="font-size:11.5px;" data-i18n="vsg_zerocopy">零拷贝共享波形 · 支持瞬时停发</span>
+                <button type="button" id="btn-save-vsg" class="ctrl-write btn btn-secondary" data-i18n="btn_apply_vsg">保存 VSG 参数</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 4: CALIBRATION & FIXTURE LOSS ==================== -->
+        <section id="view-calibration" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="cal_title">硬件校准与治具线损</h1>
+              <p class="page-sub" data-i18n="cal_sub">SQLite WAL 版本库支持零重启热切换 (AtomicSnapshot)，修改治具线损表后实时插值生效</p>
+            </div>
+            <div class="head-actions">
+              <span class="pill mono" style="height:30px;padding:0 10px;border:1px solid var(--hairline);background:var(--surface);"><span data-i18n="cal_staged">暂存点</span>: <strong id="cal-staged-n" style="margin-left:4px;color:var(--ink);">0</strong></span>
+              <button type="button" id="btn-cal-clear" class="ctrl-write btn btn-secondary" data-i18n="btn_clear_stage">清空暂存</button>
+              <button type="button" id="btn-cal-commit" class="ctrl-write btn btn-primary" data-i18n="btn_commit">提交热生效</button>
+            </div>
+          </div>
+
+          <div class="grid-5-7">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="cal_vers">校准版本历史</span>
+                <span class="mono faint" style="font-size:11.5px;">SQLite WAL</span>
+              </div>
+              <div id="cal-ver-list" class="list-divide scroll-y"></div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                <span class="card-title" data-i18n="cal_wizard">自动校准引导工作台</span>
+                <div class="seg-track mono">
+                  <button type="button" class="cal-tab seg-item" data-ctab="vsa" data-active="true">VSA</button>
+                  <button type="button" class="cal-tab seg-item" data-ctab="vsg">VSG</button>
+                  <button type="button" class="cal-tab seg-item" data-ctab="freq">PPM</button>
+                </div>
+              </div>
+              <p id="cal-desc" class="muted" style="margin:0;font-size:12.5px;"></p>
+              <div class="grid-form-2" style="align-items:end;">
+                <div class="field-group">
+                  <label id="cal-l1" class="field-label">--</label>
+                  <input id="in-cal-v1" type="number" step="0.1" value="-10.0" class="ctrl-write field mono" />
+                </div>
+                <div class="field-group" id="cal-loss-wrap">
+                  <label class="field-label" data-i18n="cal_cable">校准线缆外损 dB (留空=AUTO)</label>
+                  <input id="in-cal-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                </div>
+                <div class="field-group" id="cal-gain-wrap">
+                  <label class="field-label" data-i18n="cal_gain">校准硬件增益 dB (留空=当前档位)</label>
+                  <input id="in-cal-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="btn-cal-cw" class="ctrl-write btn btn-secondary hidden" style="height:32px;">CW ON</button>
+                  <button type="button" id="btn-cal-meas" class="ctrl-write btn btn-soft" style="height:32px;flex:1;" data-i18n="btn_cal_stage">采集并暂存</button>
+                </div>
+              </div>
+              <div id="cal-rep" class="well mono muted" style="padding:10px 12px;font-size:12px;">--</div>
+            </div>
+          </div>
+
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="card-title" data-i18n="fix_hd">治具路径损耗曲线 (Fixture Path Loss)</span>
+                <select id="sel-fix" class="field field-sm mono" style="width:auto;"></select>
+                <button type="button" id="btn-set-active-fix" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_activate_fix">设为活跃治具</button>
+                <select id="sel-port" class="field field-sm mono" style="width:auto;">
+                  <option value="PORT1">PORT1</option>
+                  <option value="VSA1">VSA1</option>
+                  <option value="VSG1">VSG1</option>
+                  <option value="PORT2">PORT2</option>
+                  <option value="VSA2">VSA2</option>
+                  <option value="VSG2">VSG2</option>
+                </select>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <input id="in-new-fix" type="text" placeholder="NEW_FIXTURE" class="ctrl-write field field-sm mono" style="width:120px;" />
+                <button type="button" id="btn-new-fix" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_create_fix">新建并切换</button>
+              </div>
+            </div>
+
+            <div class="grid-7-5" style="align-items:start;">
+              <div class="plot-frame"><canvas id="cv-loss" class="plot-canvas plot-loss"></canvas></div>
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <div class="well" style="overflow:hidden;">
+                  <div style="max-height:172px;overflow-y:auto;">
+                    <table class="data-table mono">
+                      <thead>
+                        <tr>
+                          <th data-i18n="th_fmhz">频率 (MHz)</th>
+                          <th data-i18n="th_ldb">损耗 (dB)</th>
+                          <th class="text-right"></th>
+                        </tr>
+                      </thead>
+                      <tbody id="loss-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input id="in-lf" type="number" step="1" placeholder="MHz" value="5180" class="ctrl-write field field-sm mono" style="flex:1;" />
+                  <input id="in-ld" type="number" step="0.05" placeholder="dB" value="1.50" class="ctrl-write field field-sm mono" style="width:88px;" />
+                  <button type="button" id="btn-add-loss" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_add">添加</button>
+                  <button type="button" id="btn-save-loss" class="ctrl-write btn btn-primary btn-sm" data-i18n="btn_save">保存生效</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 5: DIAGNOSTICS & SCPI ==================== -->
+        <section id="view-diagnostics" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="diag_title">系统诊断、日志与 SCPI 终端</h1>
+              <p class="page-sub" data-i18n="diag_sub">AsyncLogger 默认关闭以保持零磁盘开销；可直接查看 IEEE 488.2 错误队列并向指定实例发送指令</p>
+            </div>
+          </div>
+
+          <div class="grid-7-5">
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+              <div class="foot-row">
+                <span class="card-title" data-i18n="log_hd">异步按天轮转日志 (AsyncLogger)</span>
+                <button type="button" id="btn-log-toggle" class="ctrl-write btn btn-secondary btn-sm mono">--</button>
+              </div>
+              <div class="grid-stat-4 mono">
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_st">状态</div><div id="log-st-v" style="font-size:14px;font-weight:600;margin-top:2px;">OFF</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_wr">写入条数</div><div id="log-wr-v" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_dr">丢弃</div><div id="log-dr-v" class="ok" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_rt">轮转</div><div id="log-rt-v" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;">
+                <span class="muted" data-i18n="log_lvl">级别</span>
+                <select id="sel-log-lvl" class="ctrl-write field field-sm mono" style="width:auto;">
+                  <option value="DEBUG">DEBUG</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+                <span class="muted" data-i18n="log_dir">目录</span>
+                <input id="in-log-dir" type="text" value="./logs" class="ctrl-write field field-sm mono" style="width:140px;" />
+                <button type="button" id="btn-log-apply" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_save">保存</button>
+                <button type="button" id="btn-log-rot" class="ctrl-write btn btn-secondary btn-sm" style="margin-left:auto;" data-i18n="btn_rot">立即轮转</button>
+              </div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px;">
+              <div class="foot-row">
+                <span class="card-title" data-i18n="err_hd">错误与护栏队列 (SYST:ERR?)</span>
+                <button type="button" id="btn-cls" class="ctrl-write btn btn-ghost btn-sm mono brand">*CLS</button>
+              </div>
+              <div id="err-list" class="mono" style="display:flex;flex-direction:column;gap:8px;font-size:12px;max-height:150px;overflow-y:auto;"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="scpi_hd">交互式 SCPI-1999 控制台</span>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;" class="mono">
+                <button type="button" class="scpi-chip btn-chip">*IDN?</button>
+                <button type="button" class="scpi-chip btn-chip">HW:CAP?</button>
+                <button type="button" class="scpi-chip btn-chip">CAL:STAT?</button>
+                <button type="button" class="scpi-chip btn-chip">ROUT:INST:LIST?</button>
+                <button type="button" class="scpi-chip btn-chip">VSA:LOSS:EFF?</button>
+                <button type="button" class="scpi-chip btn-chip">SYST:LOG:STATus?</button>
+              </div>
+            </div>
+            <div id="scpi-out" class="scpi-log mono"></div>
+            <form id="scpi-form" class="scpi-bar">
+              <span id="scpi-ctx" class="mono brand" style="font-size:12px;font-weight:500;flex-shrink:0;">[GLOBAL] &gt;</span>
+              <input id="scpi-in" type="text" class="field field-sm mono" style="flex:1;" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm" data-i18n="btn_send">发送</button>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Unlock Control Modal -->
+    <div id="unlock-modal" class="modal-backdrop hidden">
+      <div class="card modal-box">
+        <div>
+          <h3 class="font-editorial" style="margin:0;font-size:17px;font-weight:600;" data-i18n="unlock_title">切换为工程控制模式</h3>
+          <p class="muted" style="margin:6px 0 0;font-size:12.5px;" data-i18n="unlock_desc">解锁后可修改 VSA/VSG 参数、开启射频发射或切换校准版本。如启动时配置了 --web-token，需输入访问口令。</p>
+        </div>
+        <div class="field-group" id="token-field-wrap">
+          <label class="field-label" data-i18n="unlock_token_lbl">访问口令 (--web-token)</label>
+          <input id="in-token" type="password" class="field mono" placeholder="Optional token" />
+          <div id="token-err" class="danger hidden" style="font-size:11.5px;"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="btn-unlock-cancel" class="btn btn-ghost" data-i18n="btn_cancel">取消</button>
+          <button type="button" id="btn-unlock-confirm" class="btn btn-primary" data-i18n="btn_unlock">确认解锁</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script src="/i18n.js"></script>
+  <script src="/api.js"></script>
+  <script src="/views.js"></script>
+  <script src="/plots.js"></script>
+  <script src="/controls.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

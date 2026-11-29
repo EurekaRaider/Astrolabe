@@ -1,0 +1,2717 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wi-Fi &amp; Bluetooth Baseband Demodulation Illustrated and Astrolabe Code Walkthrough</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #FAF9F5;
+      --sidebar-bg: #F3F1EA;
+      --surface: #FFFFFF;
+      --subtle: #F3F1EB;
+      --hover-bg: #EAE7DE;
+      --hairline: #E7E4DA;
+      --hairline-strong: #D5D0C3;
+      --ink: #1C1B18;
+      --ink-2: #5A574E;
+      --ink-3: #8D887D;
+      --brand: #C96442;
+      --brand-soft: rgba(201, 100, 66, 0.11);
+      --ok: #2B7A57;
+      --ok-soft: rgba(43, 122, 87, 0.10);
+      --warn: #B06D10;
+      --warn-soft: rgba(176, 109, 16, 0.12);
+      --danger: #BF3B35;
+      --danger-soft: rgba(191, 59, 53, 0.10);
+      --blue: #2F649B;
+      --blue-soft: rgba(47, 100, 155, 0.10);
+      --purple: #6F4E9C;
+      --purple-soft: rgba(111, 78, 156, 0.10);
+      --code-bg: #F4F2EC;
+      --eq-bg: #FBF9F4;
+      --shadow-card: 0 1px 2px rgba(28, 25, 20, 0.03), 0 8px 24px -16px rgba(28, 25, 20, 0.09);
+    }
+    html[data-theme="dark"] {
+      --canvas: #191816;
+      --sidebar-bg: #141311;
+      --surface: #22211E;
+      --subtle: #1B1A17;
+      --hover-bg: #2B2925;
+      --hairline: #2E2C27;
+      --hairline-strong: #403D36;
+      --ink: #EFECE5;
+      --ink-2: #B3AEA2;
+      --ink-3: #807B70;
+      --brand: #DA7756;
+      --brand-soft: rgba(218, 119, 86, 0.16);
+      --ok: #52AD82;
+      --ok-soft: rgba(82, 173, 126, 0.14);
+      --warn: #DEA03C;
+      --warn-soft: rgba(222, 160, 60, 0.15);
+      --danger: #E0635D;
+      --danger-soft: rgba(224, 99, 93, 0.15);
+      --blue: #6EA8E0;
+      --blue-soft: rgba(110, 168, 224, 0.15);
+      --purple: #B193DC;
+      --purple-soft: rgba(177, 147, 220, 0.15);
+      --code-bg: #181714;
+      --eq-bg: #1E1D1A;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px -16px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout { display: flex; min-height: 100vh; }
+
+    /* Sidebar TOC */
+    .sidebar {
+      width: 284px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--hairline);
+      padding: 20px 15px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .brand-sub { font-size: 11.5px; color: var(--ink-3); }
+
+    .toc-group-label {
+      font-size: 10.8px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin: 10px 8px 4px;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 5px 10px;
+      border-radius: 7px;
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 12.8px;
+      line-height: 1.38;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .toc-list a:hover { background: var(--hover-bg); color: var(--ink); }
+    .toc-list a.active {
+      background: var(--surface);
+      color: var(--brand);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+    .toc-list a.sub { padding-left: 22px; font-size: 12px; color: var(--ink-3); }
+    .toc-list a.sub:hover, .toc-list a.sub.active { color: var(--brand); }
+
+    /* Main Column */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 52px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--hairline);
+      background: color-mix(in srgb, var(--canvas) 90%, transparent);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .breadcrumb {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .breadcrumb a { color: var(--ink-2); text-decoration: none; }
+    .breadcrumb a:hover { color: var(--brand); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+    }
+    .pill-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .pill-btn.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFBF8;
+    }
+
+    .article {
+      width: 100%;
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 36px 40px 96px;
+    }
+
+    h1, h2, h3, h4 {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", "STSong", serif;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      scroll-margin-top: 72px;
+    }
+    h1 { font-size: 32px; line-height: 1.24; margin: 0 0 12px; font-weight: 600; }
+    h2 {
+      font-size: 24px;
+      line-height: 1.3;
+      margin: 54px 0 18px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid var(--hairline);
+      font-weight: 600;
+    }
+    h3 { font-size: 18.5px; line-height: 1.35; margin: 34px 0 12px; font-weight: 600; }
+    h4 { font-size: 15.5px; line-height: 1.4; margin: 22px 0 8px; font-weight: 600; font-family: inherit; }
+    p { margin: 0 0 14px; }
+    ul, ol { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: var(--shadow-card);
+      margin-bottom: 28px;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--brand);
+      background: var(--brand-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hero-lead { font-size: 15.5px; color: var(--ink-2); margin: 0 0 18px; }
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      border-top: 1px solid var(--hairline);
+      padding-top: 14px;
+    }
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin: 18px 0 6px;
+    }
+    .roadmap-item {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .roadmap-item strong { display: block; color: var(--brand); margin-bottom: 3px; font-size: 13.5px; }
+
+    /* Code */
+    code {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 14px 18px;
+      overflow-x: auto;
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.6px;
+      line-height: 1.56;
+      margin: 12px 0 18px;
+    }
+    pre code { background: none; border: none; padding: 0; font-size: inherit; }
+    .c-cmt { color: var(--ok); }
+    .c-kw { color: var(--brand); font-weight: 600; }
+    .c-fn { color: var(--blue); }
+
+    /* Beginner Intuition & Worked Example Boxes */
+    .intuition {
+      border-radius: 12px;
+      padding: 15px 19px;
+      margin: 14px 0 18px;
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--hairline));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in srgb, var(--ok-soft) 55%, var(--surface));
+    }
+    .intuition-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      color: var(--ok);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .example-box {
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin: 14px 0 18px;
+      border: 1px dashed color-mix(in srgb, var(--purple) 45%, var(--hairline));
+      background: color-mix(in srgb, var(--purple-soft) 45%, var(--surface));
+      font-size: 14px;
+    }
+    .example-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--purple);
+      margin-bottom: 6px;
+    }
+
+    /* Mathematical Formula Blocks */
+    .eq {
+      background: var(--eq-bg);
+      border: 1px solid var(--hairline);
+      border-left: 3.5px solid var(--brand);
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin: 14px 0 18px;
+      overflow-x: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-family: "Cambria Math", "STIX Two Math", "Iowan Old Style", "Times New Roman", serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    .eq-body { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .eq-num { font-family: "SF Mono", ui-monospace, monospace; font-size: 12px; color: var(--ink-3); flex-shrink: 0; }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 3px;
+      line-height: 1.15;
+    }
+    .frac .num { border-bottom: 1px solid currentColor; padding: 0 4px 2px; font-size: 0.92em; }
+    .frac .den { padding: 2px 4px 0; font-size: 0.92em; }
+    .math-var { font-style: italic; }
+
+    /* Citations */
+    a.cite {
+      display: inline-block;
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      padding: 2px 5px;
+      margin: 0 1px;
+      border-radius: 4px;
+      background: var(--blue-soft);
+      color: var(--blue);
+      text-decoration: none;
+      vertical-align: super;
+    }
+    a.cite:hover { background: var(--blue); color: #fff; }
+
+    /* Callouts */
+    .callout {
+      border-radius: 12px;
+      padding: 15px 18px;
+      margin: 16px 0 20px;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout.info { border-left: 3.5px solid var(--blue); background: color-mix(in srgb, var(--blue-soft) 45%, var(--surface)); }
+    .callout.info .callout-title { color: var(--blue); }
+    .callout.warn { border-left: 3.5px solid var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.danger { border-left: 3.5px solid var(--danger); background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface)); }
+    .callout.danger .callout-title { color: var(--danger); }
+
+    /* Interactive Playground Widgets */
+    .widget-card {
+      background: var(--surface);
+      border: 1.5px solid color-mix(in srgb, var(--brand) 38%, var(--hairline));
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 20px 0 26px;
+      box-shadow: var(--shadow-card);
+    }
+    .widget-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .widget-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--brand);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .widget-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      margin-bottom: 14px;
+      font-size: 12.8px;
+      color: var(--ink-2);
+    }
+    .widget-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .widget-controls input[type="range"] {
+      accent-color: var(--brand);
+      width: 120px;
+      cursor: pointer;
+    }
+    .btn-group { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .widget-canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+      border: 1px solid var(--hairline);
+      background: var(--eq-bg);
+    }
+    .widget-readout {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--subtle);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 12.2px;
+      color: var(--ink);
+    }
+    .badge-ok { color: var(--ok); font-weight: 700; }
+    .badge-fail { color: var(--danger); font-weight: 700; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 22px;
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.3px; line-height: 1.5; }
+    th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+    th { background: var(--subtle); font-weight: 600; font-size: 12.3px; color: var(--ink-2); white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+
+    /* SVG Diagrams */
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 18px 20px 14px;
+      margin: 18px 0 26px;
+      box-shadow: var(--shadow-card);
+      overflow-x: auto;
+    }
+    .diagram-caption { font-size: 12.6px; color: var(--ink-3); text-align: center; margin-top: 10px; }
+    svg.flow {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+    }
+    svg.flow .box { fill: var(--subtle); stroke: var(--hairline-strong); stroke-width: 1.25; rx: 8; }
+    svg.flow .box-brand { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-blue { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-danger { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-purple { fill: var(--purple-soft); stroke: var(--purple); stroke-width: 1.5; rx: 8; }
+    svg.flow .lbl { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: middle; }
+    svg.flow .lbl-l { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: start; }
+    svg.flow .sub { fill: var(--ink-2); font-size: 10.4px; text-anchor: middle; }
+    svg.flow .sub-l { fill: var(--ink-2); font-size: 10.4px; text-anchor: start; }
+    svg.flow .mono-s { fill: var(--ink); font-family: "SF Mono", ui-monospace, monospace; font-size: 10.5px; text-anchor: middle; }
+    svg.flow .arrow { stroke: var(--ink-3); stroke-width: 1.5; fill: none; }
+    svg.flow .arrow-brand { stroke: var(--brand); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-ok { stroke: var(--ok); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-blue { stroke: var(--blue); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-danger { stroke: var(--danger); stroke-width: 1.8; fill: none; }
+    svg.flow .dash { stroke-dasharray: 4 3; }
+    svg.flow .axis { stroke: var(--hairline-strong); stroke-width: 1.2; fill: none; }
+
+    /* Step Cards */
+    .step-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin: 16px 0 26px; }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .step-tag { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14.8px; }
+    .step-num {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--brand);
+      color: #fff;
+      font-size: 12px;
+      font-family: "SF Mono", ui-monospace, monospace;
+    }
+    .step-file { font-family: "SF Mono", ui-monospace, monospace; font-size: 11.8px; color: var(--ink-3); }
+
+    /* Collapsible Details */
+    details.deep-dive {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 10px 15px;
+      margin: 12px 0 18px;
+    }
+    details.deep-dive summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--blue);
+      user-select: none;
+    }
+    details.deep-dive[open] summary { margin-bottom: 10px; }
+
+    /* References */
+    .ref-list { list-style: none; padding: 0; margin: 16px 0 0; display: flex; flex-direction: column; gap: 10px; }
+    .ref-list li {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 13.4px;
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+    }
+    .ref-id { font-family: "SF Mono", ui-monospace, monospace; font-size: 12px; font-weight: 600; color: var(--blue); flex-shrink: 0; min-width: 34px; }
+    .ref-list a { color: var(--brand); text-decoration: none; word-break: break-all; }
+    .ref-list a:hover { text-decoration: underline; }
+
+    @media (max-width: 980px) {
+      .layout { flex-direction: column; }
+      .sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--hairline); }
+      .article { padding: 24px 18px 64px; }
+      .topbar { padding: 0 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-bar">
+        <div class="brand-badge">A</div>
+        <div>
+          <div class="brand-title">Astrolabe Theory</div>
+          <div class="brand-sub">Wi-Fi &amp; Bluetooth Illustrated Guide</div>
+        </div>
+      </div>
+      <nav aria-label="Table of Contents">
+
+        <div class="toc-group-label">Zero-to-Pro Foundation</div>
+        <ul class="toc-list">
+          <li><a href="#sec-contract">0. IQ Basics &amp; Shared DSP Foundation</a></li>
+          <li><a class="sub" href="#iq-basics">0.1 What is IQ? The Spinning Hand</a></li>
+          <li><a class="sub" href="#iq-playground">0.2 Interactive Lab: IQ &amp; CFO</a></li>
+          <li><a class="sub" href="#baseband-contract">0.3 Sacred Baseband Contract (√mW)</a></li>
+        </ul>
+
+        <div class="toc-group-label">Part I · Wi-Fi Theory</div>
+        <ul class="toc-list">
+          <li><a href="#sec-wifi-theory">1. Wi-Fi Demodulation Principles</a></li>
+          <li><a class="sub" href="#wifi-frames">1.1 What is OFDM? 802.11b–11be Frames</a></li>
+          <li><a class="sub" href="#wifi-sync">1.2 Burst, Coarse/Fine CFO &amp; Timing</a></li>
+          <li><a class="sub" href="#wifi-sig">1.3 Secret Handshakes: Blind Format ID</a></li>
+          <li><a class="sub" href="#wifi-mimo">1.4 MIMO Unmixing &amp; Polar Interpolation</a></li>
+          <li><a class="sub" href="#wifi-evm">1.5 CPE/SCO, EVM &amp; Interactive Lab</a></li>
+          <li><a class="sub" href="#wifi-fec">1.6 Bit Decoding: Viterbi &amp; QC-LDPC</a></li>
+          <li><a class="sub" href="#wifi-sem">1.7 Spectral Mask (SEM) &amp; Stitching</a></li>
+          <li><a class="sub" href="#wifi-11b">1.8 802.11b 4th-Power Magic</a></li>
+          <li><a class="sub" href="#wifi-metrics">1.9 Wi-Fi 18-Metric Troubleshooting Guide</a></li>
+        </ul>
+
+        <div class="toc-group-label">Part II · Wi-Fi Code Walkthrough</div>
+        <ul class="toc-list">
+          <li><a href="#sec-wifi-code">2. Wi-Fi C++23 Walkthrough</a></li>
+          <li><a class="sub" href="#wifi-func-map">2.1 Source File &amp; Function Map</a></li>
+          <li><a class="sub" href="#wifi-walkthrough">2.2 Annotated Theory-to-Code Snippets</a></li>
+          <li><a class="sub" href="#wifi-gotchas">2.3 Six Subtle Engineering Gotchas</a></li>
+        </ul>
+
+        <div class="toc-group-label">Part III · Bluetooth Theory</div>
+        <ul class="toc-list">
+          <li><a href="#sec-bt-theory">3. Bluetooth BR / EDR / BLE Principles</a></li>
+          <li><a class="sub" href="#bt-phy">3.1 PHY Family &amp; On-Air Packet Anatomy</a></li>
+          <li><a class="sub" href="#bt-spec">3.2 Burst, 20 dB BW, ACP &amp; Resampling</a></li>
+          <li><a class="sub" href="#bt-gfsk">3.3 GFSK, Δf1/Δf2, Drift &amp; Interactive Lab</a></li>
+          <li><a class="sub" href="#bt-coded">3.4 BLE Coded (S=2/S=8) Viterbi CI</a></li>
+          <li><a class="sub" href="#bt-edr">3.5 Classic EDR Constellations &amp; DEVM</a></li>
+          <li><a class="sub" href="#bt-metrics">3.6 Bluetooth Metric Troubleshooting Guide</a></li>
+        </ul>
+
+        <div class="toc-group-label">Part IV · Bluetooth Code Walkthrough</div>
+        <ul class="toc-list">
+          <li><a href="#sec-bt-code">4. Bluetooth C++23 Walkthrough</a></li>
+          <li><a class="sub" href="#bt-func-map">4.1 Source File &amp; Function Map</a></li>
+          <li><a class="sub" href="#bt-walkthrough">4.2 Annotated Theory-to-Code Snippets</a></li>
+          <li><a class="sub" href="#bt-gotchas">4.3 Five Subtle Engineering Gotchas</a></li>
+        </ul>
+
+        <div class="toc-group-label">Standards &amp; Papers</div>
+        <ul class="toc-list">
+          <li><a href="#sec-refs">5. 17 Authoritative References</a></li>
+        </ul>
+
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <a href="../../README.md">Astrolabe</a>
+          <span>/</span>
+          <a href="../architecture/README.md">Docs</a>
+          <span>/</span>
+          <span>Theory (English Illustrated)</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="pill-btn" href="wifi_bt_demodulation_zh.html">中文图解版 →</a>
+          <button class="pill-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+        </div>
+      </header>
+
+      <article class="article">
+
+        <section class="hero">
+          <span class="hero-kicker">Zero-to-Pro Visual Guide · DSP Theory &amp; C++23 Walkthrough</span>
+          <h1>Wi-Fi &amp; Bluetooth Baseband Demodulation Illustrated: From First Intuition to Astrolabe C++23 Code</h1>
+          <p class="hero-lead">
+            Designed both for <strong>beginners learning RF/DSP demodulation for the first time</strong> and for <strong>engineers reading Astrolabe&rsquo;s production C++23 demodulators line by line</strong>.
+            Every topic follows a 5-step arc — <strong>Everyday Analogy → Diagrams &amp; Live Playground → Equations &amp; Worked Numbers → Annotated C++23 Code → Real-World Gotchas</strong> — covering Wi-Fi 1–7 (802.11b–11be) and Bluetooth (BR / EDR / BLE 1M, 2M &amp; Coded).
+          </p>
+          <div class="roadmap-grid">
+            <div class="roadmap-item"><strong>16 Bespoke Vector Diagrams</strong>IQ phasors, frame timelines, blind SIG trees, polar interpolation, LDPC LLR layout, SEM, GFSK &amp; DEVM.</div>
+            <div class="roadmap-item"><strong>3 Offline Interactive Labs</strong>Drag sliders to watch IQ phasors spin, QAM clouds rotate under CPE/EVM, and GFSK ISI cancellation reveal drift.</div>
+            <div class="roadmap-item"><strong>Annotated C++23 Snippets</strong>Every equation maps straight to real Astrolabe source lines, including numerical safety &amp; UB guards.</div>
+            <div class="roadmap-item"><strong>17 Verified Citations</strong>Direct clickable links to IEEE SA, Bluetooth SIG, and permanent DOI resolvers.</div>
+          </div>
+          <div class="hero-meta">
+            <span><strong>Codebase Scope:</strong> <code>astrolabe_std_wifi</code> · <code>astrolabe_std_bt</code> · <code>astrolabe_dsp</code></span>
+            <span><strong>Baseband Contract:</strong> <code>CalibratedIqBurst</code> (unit: √mW)</span>
+            <span><strong>100% Offline:</strong> Zero external CDN · Light/Dark adaptive</span>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 0 ==================== -->
+        <h2 id="sec-contract">0. Understanding IQ Data &amp; the Shared DSP Foundation</h2>
+
+        <h3 id="iq-basics">0.1 What Is IQ Data? The &ldquo;Spinning Clock Hand&rdquo; Mental Model</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Why Do SDRs Output Complex Numbers (I + jQ)?</div>
+          <p>
+            Picture a <strong>spinning clock hand</strong> on a dial lit by two flashlights — one from the top casting a shadow onto the floor, and one from the side casting a shadow onto a wall.
+            The horizontal shadow is <strong>I (In-phase)</strong> and the vertical shadow is <strong>Q (Quadrature)</strong>. Pairing them into one complex number <code>x[n] = I[n] + j·Q[n]</code> captures everything about a radio wave at sample <i>n</i>:
+          </p>
+          <ul>
+            <li><strong>Hand length (magnitude |x| = √(I² + Q²))</strong> → signal amplitude; its square <code>I² + Q²</code> is instantaneous power!</li>
+            <li><strong>Hand angle (phase θ = atan2(Q, I))</strong> → carries digital symbols (4 directions = QPSK; 4,096 grid points = Wi-Fi 7 4096-QAM!).</li>
+            <li><strong>Spinning speed (angle jump Δθ per sample)</strong> → <strong>frequency</strong>! Counter-clockwise spin is positive frequency (+Δf), clockwise is negative (−Δf). Bluetooth GFSK literally sends bits by spinning slightly faster counter-clockwise for <code>1</code> and clockwise for <code>0</code>!</li>
+          </ul>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 245" width="905" height="245" role="img" aria-label="Figure 0-1: Beginner Intuition for Complex IQ — radius = √power, angle = phase, spin speed = frequency offset">
+    <defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ink-3);"/>
+  </marker>
+  <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--brand);"/>
+  </marker>
+  <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ok);"/>
+  </marker>
+  <marker id="arrD" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--danger);"/>
+  </marker>
+</defs>
+    <text class="lbl" x="180" y="22">The 'Spinning Clock Hand' (Complex Plane)</text>
+    <circle cx="170" cy="136" r="82" fill="none" stroke="var(--hairline-strong)" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <line class="axis" x1="65" y1="136" x2="285" y2="136"/>
+    <line class="axis" x1="170" y1="36" x2="170" y2="232"/>
+    <text class="mono-s" x="280" y="152">I (Re)</text>
+    <text class="mono-s" x="196" y="46">Q (Im)</text>
+    <!-- Projections -->
+    <line x1="234" y1="84" x2="234" y2="136" stroke="var(--ok)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="234" y1="84" x2="170" y2="84" stroke="var(--blue)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <!-- Vector -->
+    <line class="arrow-brand" x1="170" y1="136" x2="232" y2="86" marker-end="url(#arrB)"/>
+    <circle cx="234" cy="84" r="4.5" fill="var(--brand)"/>
+    <!-- Rotation arc -->
+    <path d="M 205 136 A 35 35 0 0 0 198 114" fill="none" stroke="var(--warn)" stroke-width="1.8"/>
+    <path d="M 244 74 A 92 92 0 0 0 212 52" fill="none" stroke="var(--purple)" stroke-width="1.6" marker-end="url(#arr)"/>
+    <text class="sub-l" x="242" y="88" style="fill:var(--brand);font-weight:600">Radius |x| = √mW</text>
+    <text class="sub-l" x="206" y="128" style="fill:var(--warn)">Phase θ[n]</text>
+    <text class="sub-l" x="220" y="52" style="fill:var(--purple)">Spin = 2πΔf / fs</text>
+    <text class="sub" x="202" y="152" style="fill:var(--ok)">I[n]</text>
+    <text class="sub" x="148" y="88" style="fill:var(--blue)">Q[n]</text>
+
+    <!-- Right Panel: Cosine & Sine Waveforms -->
+    <text class="lbl" x="635" y="22">Two Perpendicular Shadows = I(t) & Q(t)</text>
+    <rect class="box" x="395" y="38" width="490" height="190"/>
+    <line class="axis" x1="418" y1="132" x2="865" y2="132"/>
+    <line class="axis" x1="418" y1="54" x2="418" y2="212"/>
+    <!-- Cosine (I) -->
+    <path d="M 418 74 C 446 74, 468 190, 502 190 C 536 190, 558 74, 592 74 C 626 74, 648 190, 682 190 C 716 190, 738 74, 772 74 C 806 74, 828 190, 862 190" fill="none" stroke="var(--brand)" stroke-width="2.4"/>
+    <!-- Sine (Q) -->
+    <path d="M 418 132 C 446 74, 468 74, 502 132 C 536 190, 558 190, 592 132 C 626 74, 648 74, 682 132 C 716 190, 738 190, 772 132 C 806 74, 828 74, 862 132" fill="none" stroke="var(--blue)" stroke-width="2.4"/>
+    <text class="sub-l" x="430" y="64" style="fill:var(--brand);font-weight:600">Horizontal I = |x|cosθ</text>
+    <text class="sub-l" x="655" y="64" style="fill:var(--blue);font-weight:600">Vertical Q = |x|sinθ</text>
+    <text class="sub" x="640" y="216">Why both I and Q? With I alone you cannot tell +Δf (CCW) from −Δf (CW) rotation!</text>
+  </svg>
+  <div class="diagram-caption">Figure 0-1: Beginner Intuition for Complex IQ — radius = √power, angle = phase, spin speed = frequency offset</div>
+</div>
+
+        <h3 id="iq-playground">0.2 Interactive Lab ①: Spin an IQ Phasor &amp; Convert √mW ↔ dBm</h3>
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ Offline Interactive Lab: Complex IQ Phasor &amp; Time Waveforms (1 MSps Demo)</span>
+          </div>
+          <div class="widget-controls">
+            <label>Power (dBm): <input id="iqPwr" type="range" min="-20" max="10" step="0.5" value="0"></label>
+            <label>Initial Phase θ₀: <input id="iqPhase" type="range" min="-180" max="180" step="5" value="35"></label>
+            <label>Freq Offset Δf (kHz): <input id="iqCfo" type="range" min="-120" max="120" step="5" value="35"></label>
+          </div>
+          <canvas id="iqCanvas" class="widget-canvas" width="900" height="256"></canvas>
+          <div id="iqReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="baseband-contract">0.3 The Sacred Baseband Contract (√mW) &amp; Shared DSP Blocks</h3>
+        <p>
+          To keep standard demodulators clean and hardware-independent, Astrolabe enforces a hard boundary: the HAL backend removes DC offset, 2×2 IQ imbalance, receiver gain, fixture cable loss, and crystal PPM, scaling every sample into <strong>√mW (root-milliwatts) at the DUT port</strong> before emitting <code>CalibratedIqBurst</code>.
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 925 118" width="925" height="118" role="img" aria-label="Figure 0-2: Astrolabe's Sacred Baseband Contract — hardware and calibration stay behind the √mW boundary">
+    
+    <rect class="box" x="10" y="20" width="160" height="76"/>
+    <text class="lbl" x="90" y="48">Raw SDR ADC IQ</text>
+    <text class="sub" x="90" y="68">Full-scale complex float</text>
+
+    <path class="arrow" d="M170 58 H215" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="220" y="14" width="236" height="88"/>
+    <text class="lbl" x="338" y="40">HAL + IHardwareCalibrator</text>
+    <text class="sub" x="338" y="59">DC · 2×2 IQ Matrix · 2D Gain</text>
+    <text class="sub" x="338" y="77">Fixture Loss · PPM (Epoch-RCU)</text>
+
+    <path class="arrow" d="M456 58 H500" marker-end="url(#arr)"/>
+
+    <rect class="box-brand" x="505" y="14" width="185" height="88"/>
+    <text class="lbl" x="597" y="41">CalibratedIqBurst</text>
+    <text class="sub" x="597" y="60">Unit: √mW at DUT port</text>
+    <text class="sub" x="597" y="78">|x[n]|² = Instantaneous mW</text>
+
+    <path class="arrow" d="M690 58 H735" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="740" y="20" width="175" height="76"/>
+    <text class="lbl" x="827" y="48">Wi-Fi / BT Demodulators</text>
+    <text class="sub" x="827" y="68">Hardware-agnostic C++23</text>
+  </svg>
+  <div class="diagram-caption">Figure 0-2: Astrolabe's Sacred Baseband Contract — hardware and calibration stay behind the √mW boundary</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">P</span><sub>RMS, dBm</sub> = 10 log<sub>10</sub>
+            ( <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span></span></span>
+            ∑<sub><span class="math-var">n</span>=0</sub><sup><span class="math-var">N</span>−1</sup> |<span class="math-var">x</span>[<span class="math-var">n</span>]|<sup>2</sup> ) ,
+            &nbsp;&nbsp;&nbsp;
+            <span class="math-var">P</span><sub>Peak, dBm</sub> = 10 log<sub>10</sub> ( max<sub><span class="math-var">n</span></sub> |<span class="math-var">x</span>[<span class="math-var">n</span>]|<sup>2</sup> )
+          </div>
+          <span class="eq-num">(0.1)</span>
+        </div>
+
+        <div class="example-box">
+          <div class="example-title">🧮 Worked Example: Why √mW Makes Power Math Effortless</div>
+          Suppose every sample has magnitude <code>|x[n]| = 0.1 √mW</code>. Squaring gives <code>0.1² = 0.01 mW</code>, and Eq. (0.1) immediately yields <code>10 × log10(0.01) = −20 dBm</code> — no 50 Ω impedance or ADC full-scale factor required!
+        </div>
+
+        <p>Both Wi-Fi and Bluetooth share four high-speed primitives in <code>astrolabe_dsp</code>:</p>
+        <ul>
+          <li><strong>SIMD Power &amp; Block-Reanchored NCO</strong> (<code>src/dsp/simd_ops.cpp</code>): <code>compute_power_stats_mw()</code> computes mean and peak power via ARM64 NEON / x86 AVX2; <code>frequency_shift_inplace()</code> shifts frequency and re-anchors with exact <code>cos/sin</code> every 256 samples (<code>kAnchorBlock = 256</code>) to keep drift under 10<sup>−14</sup> rad on long bursts.</li>
+          <li><strong>SIMD FIR Filters</strong> (<code>src/dsp/fir_filter.cpp</code>): <code>build_rrc_taps()</code> creates unit-energy RRC kernels guarding the removable singularities at <i>t</i>=0 and |4<i>αt</i>|=1; <code>build_lowpass_fir()</code> creates Blackman-windowed lowpass taps; <code>convolve_same_real_fir()</code> pre-reverses taps for true linear convolution.</li>
+          <li><strong>Welch Hann-Windowed PSD</strong> (<code>src/dsp/spectrum_stitcher.cpp</code>) <a class="cite" href="#ref-15">[15]</a><a class="cite" href="#ref-16">[16]</a>: <code>compute_segment_psd_dbm()</code> averages 50%-overlapped periodic Hann frames normalized by 1/(∑<i>w</i>)<sup>2</sup> = 1.5/(<i>N</i>∑<i>w</i><sup>2</sup>), yielding unbiased CW tone power in mW <em>and</em> unbiased noise power per RBW bin simultaneously.</li>
+          <li><strong>Multi-Backend FFT</strong> (<code>src/dsp/fft.cpp</code>): Thread-safe <strong>FFTW3 (<code>libfftw3f</code>)</strong> default with automatic Apple Accelerate <code>vDSP</code> and native Radix-2 + Bluestein fallbacks.</li>
+        </ul>
+
+        <!-- ==================== PART 1: WIFI THEORY ==================== -->
+        <h2 id="sec-wifi-theory">1. Wi-Fi Demodulation Principles (Beginner-Friendly Deep Dive)</h2>
+
+        <h3 id="wifi-frames">1.1 What Is OFDM? Why Every Wi-Fi Generation Shares One &ldquo;Greeting&rdquo;</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Turning One Shout into Hundreds of Polite Musical Notes</div>
+          <p>
+            Shouting super fast down an echoey hallway smears words together (inter-symbol interference).
+            <strong>OFDM</strong> solves this by splitting a high-speed bitstream across <strong>52 to 3,920 slow, evenly spaced musical pitches (orthogonal subcarriers)</strong> sung simultaneously!
+            Each symbol prepends a copy of its own tail — the <strong>Cyclic Prefix (CP / Guard Interval)</strong> — so room echoes bounce harmlessly inside the guard region. Chop off the CP, run one FFT, and every single subcarrier pops out cleanly separated!
+          </p>
+        </div>
+
+        <p>
+          So older Wi-Fi devices don&rsquo;t collide with newer ones, every 11a/g/n/ac/ax/be mixed-mode packet begins with the exact same <strong>20 μs Legacy Preamble (L-STF 8 μs + L-LTF 8 μs + L-SIG 4 μs)</strong> before adding generation-specific headers and MIMO training <a class="cite" href="#ref-1">[1]</a><a class="cite" href="#ref-2">[2]</a><a class="cite" href="#ref-3">[3]</a>:
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 262" width="915" height="262" role="img" aria-label="Figure 1-1: Wi-Fi PPDU Timeline Comparison (11a/g through Wi-Fi 7 11be) — identical 20 μs legacy preamble followed by generation-specific SIG and MIMO LTFs">
+    
+    <!-- Highlight legacy shared band -->
+    <rect x="112" y="12" width="234" height="236" rx="8" fill="var(--brand-soft)" stroke="var(--brand)" stroke-dasharray="4 3" stroke-width="1"/>
+    <text class="sub" x="229" y="26" style="fill:var(--brand);font-weight:600">Shared Legacy Preamble (20 μs)</text>
+
+    <!-- Row 1: 11a/g -->
+    <text class="lbl-l" x="10" y="59">11a/g Non-HT</text>
+    <rect class="box-brand" x="118" y="38" width="76" height="32"/><text class="mono-s" x="156" y="58">L-STF 8μs</text>
+    <rect class="box-brand" x="196" y="38" width="76" height="32"/><text class="mono-s" x="234" y="58">L-LTF 8μs</text>
+    <rect class="box-warn" x="274" y="38" width="66" height="32"/><text class="mono-s" x="307" y="58">L-SIG 4μs</text>
+    <rect class="box-ok" x="342" y="38" width="560" height="32"/><text class="lbl" x="622" y="58">Non-HT Data (Δf=312.5 kHz · 4 μs/sym · BPSK–64-QAM)</text>
+
+    <!-- Row 2: 11n -->
+    <text class="lbl-l" x="10" y="103">11n HT-MF</text>
+    <rect class="box-brand" x="118" y="82" width="76" height="32"/><text class="mono-s" x="156" y="102">L-STF</text>
+    <rect class="box-brand" x="196" y="82" width="76" height="32"/><text class="mono-s" x="234" y="102">L-LTF</text>
+    <rect class="box-warn" x="274" y="82" width="66" height="32"/><text class="mono-s" x="307" y="102">L-SIG</text>
+    <rect class="box-purple" x="342" y="82" width="106" height="32"/><text class="mono-s" x="395" y="102">HT-SIG1/2(QBPSK)</text>
+    <rect class="box-blue" x="450" y="82" width="64" height="32"/><text class="mono-s" x="482" y="102">HT-STF</text>
+    <rect class="box-blue" x="516" y="82" width="96" height="32"/><text class="mono-s" x="564" y="102">HT-LTF ×N</text>
+    <rect class="box-ok" x="614" y="82" width="288" height="32"/><text class="lbl" x="758" y="102">HT Data (20/40M · 1–4 SS)</text>
+
+    <!-- Row 3: 11ac -->
+    <text class="lbl-l" x="10" y="147">11ac VHT</text>
+    <rect class="box-brand" x="118" y="126" width="76" height="32"/><text class="mono-s" x="156" y="146">L-STF</text>
+    <rect class="box-brand" x="196" y="126" width="76" height="32"/><text class="mono-s" x="234" y="146">L-LTF</text>
+    <rect class="box-warn" x="274" y="126" width="66" height="32"/><text class="mono-s" x="307" y="146">L-SIG</text>
+    <rect class="box-purple" x="342" y="126" width="114" height="32"/><text class="mono-s" x="399" y="146">VHT-SIG-A(B+Q)</text>
+    <rect class="box-blue" x="458" y="126" width="58" height="32"/><text class="mono-s" x="487" y="146">VHT-STF</text>
+    <rect class="box-blue" x="518" y="126" width="84" height="32"/><text class="mono-s" x="560" y="146">VHT-LTF×N</text>
+    <rect class="box-purple" x="604" y="126" width="64" height="32"/><text class="mono-s" x="636" y="146">VHT-SIGB</text>
+    <rect class="box-ok" x="670" y="126" width="232" height="32"/><text class="lbl" x="786" y="146">VHT Data (≤160M · 256QAM)</text>
+
+    <!-- Row 4: 11ax -->
+    <text class="lbl-l" x="10" y="191">11ax HE</text>
+    <rect class="box-brand" x="118" y="170" width="76" height="32"/><text class="mono-s" x="156" y="190">L-STF</text>
+    <rect class="box-brand" x="196" y="170" width="76" height="32"/><text class="mono-s" x="234" y="190">L-LTF</text>
+    <rect class="box-warn" x="274" y="170" width="66" height="32"/><text class="mono-s" x="307" y="190">L-SIG</text>
+    <rect class="box-warn" x="342" y="170" width="56" height="32"/><text class="mono-s" x="370" y="190">RL-SIG</text>
+    <rect class="box-purple" x="400" y="170" width="110" height="32"/><text class="mono-s" x="455" y="190">HE-SIG-A(+B)</text>
+    <rect class="box-blue" x="512" y="170" width="54" height="32"/><text class="mono-s" x="539" y="190">HE-STF</text>
+    <rect class="box-blue" x="568" y="170" width="102" height="32"/><text class="mono-s" x="619" y="190">1x/2x/4x HE-LTF</text>
+    <rect class="box-ok" x="672" y="170" width="230" height="32"/><text class="lbl" x="787" y="190">4× OFDM (12.8μs · 1024QAM)</text>
+
+    <!-- Row 5: 11be -->
+    <text class="lbl-l" x="10" y="235">11be EHT</text>
+    <rect class="box-brand" x="118" y="214" width="76" height="32"/><text class="mono-s" x="156" y="234">L-STF</text>
+    <rect class="box-brand" x="196" y="214" width="76" height="32"/><text class="mono-s" x="234" y="234">L-LTF</text>
+    <rect class="box-warn" x="274" y="214" width="66" height="32"/><text class="mono-s" x="307" y="234">L-SIG</text>
+    <rect class="box-warn" x="342" y="214" width="56" height="32"/><text class="mono-s" x="370" y="234">RL-SIG</text>
+    <rect class="box-purple" x="400" y="214" width="116" height="32"/><text class="mono-s" x="458" y="234">U-SIG + EHT-SIG</text>
+    <rect class="box-blue" x="518" y="214" width="58" height="32"/><text class="mono-s" x="547" y="234">EHT-STF</text>
+    <rect class="box-blue" x="578" y="214" width="96" height="32"/><text class="mono-s" x="626" y="234">2x/4x EHT-LTF</text>
+    <rect class="box-ok" x="676" y="214" width="226" height="32"/><text class="lbl" x="789" y="234">320MHz · 4096-QAM (MCS13)</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-1: Wi-Fi PPDU Timeline Comparison (11a/g through Wi-Fi 7 11be) — identical 20 μs legacy preamble followed by generation-specific SIG and MIMO LTFs</div>
+</div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Standard</th><th>BW (MHz)</th><th>Max Modulation</th><th>FFT / Δ<i>f</i></th><th>GI</th><th>FEC</th><th>IEEE Clause</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>802.11b</strong> (Wi-Fi 1)</td><td>22 (11 Mcps)</td><td>Barker-11 / CCK (1–11 Mbps)</td><td>Single-carrier RRC (0.35)</td><td>—</td><td>Barker / CCK</td><td>802.11-2020 §16 <a class="cite" href="#ref-1">[1]</a></td></tr>
+              <tr><td><strong>802.11a/g</strong> (Wi-Fi 2/3)</td><td>20</td><td>BPSK–64-QAM (MCS 0–7)</td><td>64 / 312.5 kHz (3.2 μs)</td><td>0.8 μs</td><td>BCC (<i>K</i>=7)</td><td>802.11-2020 §17 <a class="cite" href="#ref-1">[1]</a></td></tr>
+              <tr><td><strong>802.11n</strong> (Wi-Fi 4)</td><td>20, 40</td><td>BPSK–64-QAM (MCS 0–31, ≤4 SS)</td><td>64–128 / 312.5 kHz</td><td>0.8 / 0.4 μs</td><td>BCC / QC-LDPC</td><td>802.11-2020 §19 <a class="cite" href="#ref-1">[1]</a></td></tr>
+              <tr><td><strong>802.11ac</strong> (Wi-Fi 5)</td><td>20–160</td><td>BPSK–256-QAM (MCS 0–9, ≤4 SS)</td><td>64–512 / 312.5 kHz</td><td>0.8 / 0.4 μs</td><td>BCC / QC-LDPC</td><td>802.11-2020 §21 <a class="cite" href="#ref-1">[1]</a></td></tr>
+              <tr><td><strong>802.11ax</strong> (Wi-Fi 6)</td><td>20–160 + RU</td><td>BPSK–1024-QAM (MCS 0–11, ≤4 SS)</td><td>256–2048 / 78.125 kHz</td><td>0.8 / 1.6 / 3.2 μs</td><td>BCC / QC-LDPC + TM</td><td>802.11ax-2021 §27 <a class="cite" href="#ref-2">[2]</a></td></tr>
+              <tr><td><strong>802.11be</strong> (Wi-Fi 7)</td><td>20–320 + RU</td><td>BPSK–<strong>4096-QAM</strong> (MCS 0–13)</td><td>256–4096 / 78.125 kHz</td><td>0.8 / 1.6 / 3.2 μs</td><td>BCC / QC-LDPC + TM</td><td>802.11be-2024 §36 <a class="cite" href="#ref-3">[3]</a></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 940 236" width="940" height="236" role="img" aria-label="Figure 1-2: 10-Stage Wi-Fi OFDM Demodulation Pipeline from Multi-Channel IQ to All RF/PHY Metrics">
+    
+    <rect class="box-brand" x="10" y="16" width="135" height="66"/>
+    <text class="lbl" x="77" y="43">1. Packet Bounds</text><text class="sub" x="77" y="62">1.6 μs power envelope</text>
+    <path class="arrow" d="M145 49 H175" marker-end="url(#arr)"/>
+
+    <rect class="box" x="180" y="16" width="160" height="66"/>
+    <text class="lbl" x="260" y="43">2. Coarse CFO</text><text class="sub" x="260" y="62">L-STF Schmidl-Cox</text>
+    <path class="arrow" d="M340 49 H370" marker-end="url(#arr)"/>
+
+    <rect class="box" x="375" y="16" width="165" height="66"/>
+    <text class="lbl" x="457" y="43">3. Fine Timing</text><text class="sub" x="457" y="62">L-LTF dual-sym FFT xcorr</text>
+    <path class="arrow" d="M540 49 H570" marker-end="url(#arr)"/>
+
+    <rect class="box" x="575" y="16" width="165" height="66"/>
+    <text class="lbl" x="657" y="43">4. Fine CFO & Shift</text><text class="sub" x="657" y="62">Moose L-LTF MLE</text>
+    <path class="arrow" d="M740 49 H770" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="775" y="16" width="155" height="66"/>
+    <text class="lbl" x="852" y="43">5. Legacy Ch & SIG</text><text class="sub" x="852" y="62">Auto 11a/n/ac/ax/be</text>
+
+    <path class="arrow" d="M852 82 V116 H97 V138" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="10" y="142" width="175" height="76"/>
+    <text class="lbl" x="97" y="168">6. MIMO Channel Est</text><text class="sub" x="97" y="186">P-Matrix · Polar Interp</text><text class="sub" x="97" y="203">Reg-ZF/MMSE · Flatness</text>
+    <path class="arrow" d="M185 180 H215" marker-end="url(#arr)"/>
+
+    <rect class="box" x="220" y="142" width="180" height="76"/>
+    <text class="lbl" x="310" y="168">7. Per-Sym FFT & EQ</text><text class="sub" x="310" y="186">LO Leakage (DC bin)</text><text class="sub" x="310" y="203">Pilot CPE + SCO Track</text>
+    <path class="arrow" d="M400 180 H430" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="435" y="142" width="165" height="76"/>
+    <text class="lbl" x="517" y="168">8. QAM Slice & EVM</text><text class="sub" x="517" y="186">RMS / Stream / Peak</text><text class="sub" x="517" y="203">Phase Err · CLK PPM</text>
+    <path class="arrow" d="M600 180 H630" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="635" y="142" width="145" height="76"/>
+    <text class="lbl" x="707" y="168">9. FEC & FCS-32</text><text class="sub" x="707" y="186">Viterbi / Layered LDPC</text><text class="sub" x="707" y="203">Seed · A-MPDU Check</text>
+    <path class="arrow" d="M780 180 H810" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="815" y="142" width="115" height="76"/>
+    <text class="lbl" x="872" y="168">10. SEM Mask</text><text class="sub" x="872" y="186">Welch 100kHz</text><text class="sub" x="872" y="203">Single / Stitched</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-2: 10-Stage Wi-Fi OFDM Demodulation Pipeline from Multi-Channel IQ to All RF/PHY Metrics</div>
+</div>
+
+        <h3 id="wifi-sync">1.2 Burst Detection, Two-Stage CFO &amp; Fine Timing Sync</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Why Measure Frequency Error Twice (Coarse Then Fine)?</div>
+          <p>
+            Comparing two identical patterns separated by a <strong>short gap (L-STF, 0.8 μs)</strong> catches huge frequency offsets up to ±625 kHz without wrapping past ±180°, but has slightly more noise jitter.
+            Comparing two identical patterns separated by a <strong>4× longer gap (L-LTF, 3.2 μs)</strong> magnifies the twist angle 4× for ultra-fine precision, but only works once coarse CFO has already pulled the error well inside ±156.25 kHz!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 256" width="915" height="256" role="img" aria-label="Figure 1-3: Two-Stage Sync Geometry — 0.8 μs L-STF repeats capture coarse CFO (±625 kHz); 3.2 μs L-LTF locks fine timing and fine CFO (±156.25 kHz)">
+    
+    <!-- Preamble Strip -->
+    <text class="lbl-l" x="26" y="28">Time-Domain Legacy Preamble (20 μs)</text>
+    <rect class="box-brand" x="26" y="42" width="32" height="34"/><text class="mono-s" x="42" y="63">S0</text><rect class="box-brand" x="60" y="42" width="32" height="34"/><text class="mono-s" x="76" y="63">S1</text><rect class="box-brand" x="94" y="42" width="32" height="34"/><text class="mono-s" x="110" y="63">S2</text><rect class="box-brand" x="128" y="42" width="32" height="34"/><text class="mono-s" x="144" y="63">S3</text><rect class="box-brand" x="162" y="42" width="32" height="34"/><text class="mono-s" x="178" y="63">S4</text><rect class="box-brand" x="196" y="42" width="32" height="34"/><text class="mono-s" x="212" y="63">S5</text><rect class="box-brand" x="230" y="42" width="32" height="34"/><text class="mono-s" x="246" y="63">S6</text><rect class="box-brand" x="264" y="42" width="32" height="34"/><text class="mono-s" x="280" y="63">S7</text><rect class="box-brand" x="298" y="42" width="32" height="34"/><text class="mono-s" x="314" y="63">S8</text><rect class="box-brand" x="332" y="42" width="32" height="34"/><text class="mono-s" x="348" y="63">S9</text>
+    <rect class="box" x="370" y="42" width="66" height="34"/><text class="mono-s" x="403" y="63">GI2 1.6μs</text>
+    <rect class="box-blue" x="438" y="42" width="136" height="34"/><text class="lbl" x="506" y="63">L-LTF 1 (3.2 μs)</text>
+    <rect class="box-blue" x="576" y="42" width="136" height="34"/><text class="lbl" x="644" y="63">L-LTF 2 (3.2 μs)</text>
+    <rect class="box-warn" x="716" y="42" width="174" height="34"/><text class="lbl" x="803" y="63">L-SIG (4.0 μs)</text>
+
+    <!-- Lag D bracket under L-STF -->
+    <path class="arrow-brand" d="M 76 80 V 98 H 110 V 82" marker-end="url(#arrB)"/>
+    <text class="sub" x="195" y="114" style="fill:var(--brand);font-weight:600">1. Coarse CFO: lag D = N_FFT/4 (0.8 μs) auto-corr → ±625 kHz</text>
+
+    <!-- Lag N_FFT bracket under L-LTF -->
+    <path class="arrow-blue" d="M 506 80 V 104 H 644 V 82" marker-end="url(#arr)"/>
+    <text class="sub" x="575" y="122" style="fill:var(--blue);font-weight:600">3. Fine CFO (Moose): lag N_FFT (3.2 μs) phase diff → ±156.25 kHz</text>
+
+    <!-- Correlation peak plot below -->
+    <rect class="box" x="26" y="138" width="864" height="106"/>
+    <text class="lbl-l" x="42" y="158">2. Fine Timing Metric |c[m]| + |c[m + N_FFT]| (FFT-Accelerated O(N log N))</text>
+    <line class="axis" x1="42" y1="224" x2="872" y2="224"/>
+    <!-- Noise floor + double spike + global peak right at x=438 (L-LTF1 start!) -->
+    <path d="M 42 220 L 290 219 L 302 204 L 314 219 L 424 218 L 438 164 L 452 218 L 564 218 L 576 196 L 590 218 L 870 220" fill="none" stroke="var(--ok)" stroke-width="2.4"/>
+    <line x1="438" y1="76" x2="438" y2="164" stroke="var(--ok)" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <circle cx="438" cy="164" r="4.5" fill="var(--ok)"/>
+    <text class="sub-l" x="448" y="176" style="fill:var(--ok);font-weight:600">Exact lock: lltf1_start!</text>
+    <text class="sub-l" x="594" y="198" style="fill:var(--ink-3)">Side peak (L-LTF2)</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-3: Two-Stage Sync Geometry — 0.8 μs L-STF repeats capture coarse CFO (±625 kHz); 3.2 μs L-LTF locks fine timing and fine CFO (±156.25 kHz)</div>
+</div>
+
+        <ol>
+          <li><strong>Packet Bounds:</strong> 1.6 μs sliding power envelope triggers at −20 dB below peak, then backtracks to the sample-level −27 dB rising edge so L-STF stays intact.</li>
+          <li><strong>Coarse CFO (Schmidl-Cox L-STF Auto-Correlation) <a class="cite" href="#ref-6">[6]</a>:</strong> Multiplying <i>y</i>[<i>i</i>+<i>D</i>] by <i>y</i><sup>*</sup>[<i>i</i>] at lag <i>D</i> = <i>N</i><sub>FFT</sub>/4 (0.8 μs) cancels the waveform and leaves pure CFO rotation, summed coherently across all <i>N</i><sub>RX</sub> antennas:
+            <div class="eq">
+              <div class="eq-body">
+                <span class="math-var">R</span><sub>STF</sub> = ∑<sub><span class="math-var">r</span>=0</sub><sup><span class="math-var">N</span><sub>RX</sub>−1</sup> ∑<sub><span class="math-var">i</span></sub> <span class="math-var">y</span><sub><span class="math-var">r</span></sub>[<span class="math-var">i</span> + <span class="math-var">D</span>] · <span class="math-var">y</span><sub><span class="math-var">r</span></sub><sup>*</sup>[<span class="math-var">i</span>],
+                &nbsp;&nbsp;&nbsp;
+                Δ<span class="math-var">f̂</span><sub>coarse</sub> =
+                <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π<span class="math-var">D</span></span></span>
+                · arg(<span class="math-var">R</span><sub>STF</sub>)
+              </div>
+              <span class="eq-num">(1.1)</span>
+            </div>
+          </li>
+          <li><strong>Fine Symbol Timing (Dual-Symbol FFT Cross-Correlation):</strong> Correlates coarsely derotated preamble against an ideal 3.2 μs L-LTF reference via <i>O</i>(<i>N</i> log <i>N</i>) FFT convolution and sums both peaks separated by <i>N</i><sub>FFT</sub>:
+            <div class="eq">
+              <div class="eq-body">
+                <span class="math-var">c</span>[<span class="math-var">m</span>] = IFFT( FFT(<span class="math-var">ỹ</span><sub>0</sub>) · FFT(<span class="math-var">r</span>)<sup>*</sup> ),
+                &nbsp;&nbsp;&nbsp;
+                <span class="math-var">m̂</span><sub>L-LTF1</sub> = arg max<sub><span class="math-var">m</span></sub> ( |<span class="math-var">c</span>[<span class="math-var">m</span>]| + |<span class="math-var">c</span>[<span class="math-var">m</span> + <span class="math-var">N</span><sub>FFT</sub>]| )
+              </div>
+              <span class="eq-num">(1.2)</span>
+            </div>
+          </li>
+          <li><strong>Fine CFO (Moose L-LTF MLE) <a class="cite" href="#ref-7">[7]</a>:</strong> Measures the 3.2 μs phase step from L-LTF1 to L-LTF2, adds coarse + fine into <code>FREQ_ERROR</code>, and removes total CFO across every RX channel in one pass:
+            <div class="eq">
+              <div class="eq-body">
+                Δ<span class="math-var">f̂</span><sub>fine</sub> =
+                <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π<span class="math-var">N</span><sub>FFT</sub></span></span>
+                · arg ( <span class="math-var">e</span><sup>−<span class="math-var">j</span> 2π Δ<span class="math-var">f̂</span><sub>coarse</sub> <span class="math-var">N</span><sub>FFT</sub>/<span class="math-var">f</span><sub>s</sub></sup> · ∑<sub><span class="math-var">r</span></sub> ∑<sub><span class="math-var">k</span>=0</sub><sup><span class="math-var">N</span><sub>FFT</sub>−1</sup> <span class="math-var">y</span><sub><span class="math-var">r</span></sub>[<span class="math-var">m̂</span> + <span class="math-var">N</span><sub>FFT</sub> + <span class="math-var">k</span>] <span class="math-var">y</span><sub><span class="math-var">r</span></sub><sup>*</sup>[<span class="math-var">m̂</span> + <span class="math-var">k</span>] )
+              </div>
+              <span class="eq-num">(1.3)</span>
+            </div>
+          </li>
+        </ol>
+
+        <h3 id="wifi-sig">1.3 Secret Handshakes: Blind PPDU Classification &amp; SIG Decoding</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: How Does the Receiver Tell Wi-Fi 4, 5, 6, and 7 Apart Automatically?</div>
+          <p>
+            Every Wi-Fi generation hides an unmistakable signature right after L-SIG:
+            <strong>Wi-Fi 4 (11n)</strong> rotates the next two symbols 90° onto the vertical imaginary axis (QBPSK + QBPSK);
+            <strong>Wi-Fi 5 (11ac)</strong> leaves the first horizontal and rotates only the second (BPSK + QBPSK);
+            <strong>Wi-Fi 6/7 (11ax/11be)</strong> repeats L-SIG verbatim (RL-SIG) and encodes the exact format in the remainder <code>L_LENGTH % 3</code> (0 = Wi-Fi 7 EHT, 1 = Wi-Fi 6 HE SU/TB, 2 = Wi-Fi 6 HE MU)!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 312" width="920" height="312" role="img" aria-label="Figure 1-4: Blind Wi-Fi Generation Decision Tree — classifying 11a/g, 11n, 11ac, 11ax (SU/MU/TB), and 11be from L-SIG & post-L-SIG symbols">
+    
+    <!-- Root -->
+    <rect class="box-brand" x="345" y="12" width="230" height="48"/>
+    <text class="lbl" x="460" y="33">Decode L-SIG (48-tone BPSK)</text>
+    <text class="sub" x="460" y="50">Verify parity · extract L_LENGTH</text>
+
+    <!-- Branch 1: RL-SIG corr > 0.85? -->
+    <path class="arrow" d="M460 60 V86" marker-end="url(#arr)"/>
+    <rect class="box-warn" x="305" y="90" width="310" height="44"/>
+    <text class="lbl" x="460" y="110">Real corr(sym1, L-SIG) > 0.85? (RL-SIG present?)</text>
+    <text class="sub" x="460" y="126">Also estimates edge tones k = {−28, −27, +27, +28}</text>
+
+    <!-- YES -> Left (HE / EHT) -->
+    <path class="arrow-ok" d="M305 112 H185 V154" marker-end="url(#arrG)"/>
+    <text class="sub" x="242" y="106" style="fill:var(--ok);font-weight:700">YES (11ax / 11be)</text>
+
+    <rect class="box-purple" x="65" y="158" width="240" height="40"/>
+    <text class="lbl" x="185" y="182">Check L_LENGTH % 3 rule</text>
+
+    <path class="arrow" d="M110 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M185 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M260 198 V230" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="12" y="234" width="112" height="66"/>
+    <text class="mono-s" x="68" y="252">mod 3 == 0</text>
+    <text class="lbl" x="68" y="270">Wi-Fi 7 (11be)</text>
+    <text class="sub" x="68" y="287">U-SIG + EHT-SIG</text>
+
+    <rect class="box-ok" x="132" y="234" width="112" height="66"/>
+    <text class="mono-s" x="188" y="252">mod 3 == 2</text>
+    <text class="lbl" x="188" y="270">11ax HE MU</text>
+    <text class="sub" x="188" y="287">HE-SIG-A + B</text>
+
+    <rect class="box-ok" x="252" y="234" width="128" height="66"/>
+    <text class="mono-s" x="316" y="252">mod 3 == 1</text>
+    <text class="lbl" x="316" y="270">11ax HE SU/TB</text>
+    <text class="sub" x="316" y="287">B0=1 SU · B0=0 TB</text>
+
+    <!-- NO -> Right (QBPSK checks) -->
+    <path class="arrow-blue" d="M615 112 H715 V154" marker-end="url(#arr)"/>
+    <text class="sub" x="668" y="106" style="fill:var(--blue);font-weight:700">NO (Check QBPSK)</text>
+
+    <rect class="box-blue" x="550" y="158" width="330" height="40"/>
+    <text class="lbl" x="715" y="182">Measure sym1 / sym2 axis ratio (∑Im²/∑Re² > 1.5)</text>
+
+    <path class="arrow" d="M600 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M715 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M830 198 V230" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="536" y="234" width="126" height="66"/>
+    <text class="mono-s" x="599" y="252">Q + Q</text>
+    <text class="lbl" x="599" y="270">Wi-Fi 4 (11n)</text>
+    <text class="sub" x="599" y="287">HT-SIG1/2 (CRC-8)</text>
+
+    <rect class="box-ok" x="668" y="234" width="126" height="66"/>
+    <text class="mono-s" x="731" y="252">B + Q</text>
+    <text class="lbl" x="731" y="270">Wi-Fi 5 (11ac)</text>
+    <text class="sub" x="731" y="287">VHT-SIG-A (CRC-8)</text>
+
+    <rect class="box" x="800" y="234" width="108" height="66"/>
+    <text class="mono-s" x="854" y="252">Else</text>
+    <text class="lbl" x="854" y="270">11a/g Non-HT</text>
+    <text class="sub" x="854" y="287">Direct Data</text>
+
+    <!-- Mini BPSK vs QBPSK legend at bottom center -->
+    <rect class="box" x="394" y="216" width="128" height="84"/>
+    <text class="sub" x="458" y="232" style="font-weight:600">BPSK vs QBPSK</text>
+    <line class="axis" x1="406" y1="264" x2="450" y2="264"/><line class="axis" x1="428" y1="242" x2="428" y2="286"/>
+    <circle cx="414" cy="264" r="3.5" fill="var(--brand)"/><circle cx="442" cy="264" r="3.5" fill="var(--brand)"/>
+    <text class="sub" x="428" y="295">BPSK</text>
+    <line class="axis" x1="468" y1="264" x2="512" y2="264"/><line class="axis" x1="490" y1="242" x2="490" y2="286"/>
+    <circle cx="490" cy="250" r="3.5" fill="var(--purple)"/><circle cx="490" cy="278" r="3.5" fill="var(--purple)"/>
+    <text class="sub" x="490" y="295">QBPSK</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-4: Blind Wi-Fi Generation Decision Tree — classifying 11a/g, 11n, 11ac, 11ax (SU/MU/TB), and 11be from L-SIG & post-L-SIG symbols</div>
+</div>
+
+        <h3 id="wifi-mimo">1.4 MIMO Channel Separation (P-Matrix) &amp; Why Polar Interpolation Wins</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Unmixing Two Voices &amp; Walking Along the Arc</div>
+          <p>
+            <strong>1. MIMO Unmixing:</strong> Imagine two singers (Stream 0 and Stream 1) singing into two microphones (RX 0 and RX 1) at the same time. During training (LTF0 and LTF1), they sing <code>[+1, +1]</code> on beat 1 and <code>[−1, +1]</code> on beat 2 (the orthogonal <strong>IEEE P-matrix</strong>). Adding the two recordings isolates Stream 1; subtracting isolates Stream 0! Once we know the mixing matrix <strong>H</strong>, inverting it (<strong>W</strong> = <strong>H</strong><sup>−1</sup>) unmixes every data symbol!<br>
+            <strong>2. Polar Interpolation:</strong> Compressed 1×/2× HE/EHT-LTFs only transmit every 4th or 2nd subcarrier. Because 4×4 MIMO Cyclic Shift Diversity (up to −600 ns) spins channel phase rapidly across frequency, averaging two complex numbers linearly (Cartesian chord) cuts <em>inside</em> the circle and shrinks amplitude by cos(Δ<i>φ</i>/2), destroying 4096-QAM EVM! <strong>Polar interpolation</strong> walks along the arc — zero amplitude droop, zero phase error.
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 256" width="920" height="256" role="img" aria-label="Figure 1-5: Left — 2×2 MIMO orthogonal P-matrix channel separation; Right — Why polar arc interpolation avoids Cartesian chord droop on 1×/2× LTFs">
+    
+    <!-- Left panel: 2x2 MIMO -->
+    <rect class="box" x="10" y="10" width="445" height="236"/>
+    <text class="lbl" x="232" y="32">2×2 MIMO Training &amp; Orthogonal P-Matrix</text>
+
+    <rect class="box-brand" x="30" y="54" width="84" height="36"/><text class="lbl" x="72" y="76">TX 流 0</text>
+    <rect class="box-blue" x="30" y="138" width="84" height="36"/><text class="lbl" x="72" y="160">TX 流 1</text>
+
+    <rect class="box-ok" x="234" y="54" width="84" height="36"/><text class="lbl" x="276" y="76">RX 天线 0</text>
+    <rect class="box-ok" x="234" y="138" width="84" height="36"/><text class="lbl" x="276" y="160">RX 天线 1</text>
+
+    <!-- 4 channel paths -->
+    <path class="arrow-brand" d="M114 72 L230 72" marker-end="url(#arrB)"/>
+    <path class="arrow-brand dash" d="M114 78 L230 150" marker-end="url(#arrB)"/>
+    <path class="arrow-blue dash" d="M114 150 L230 78" marker-end="url(#arr)"/>
+    <path class="arrow-blue" d="M114 156 L230 156" marker-end="url(#arr)"/>
+    <text class="mono-s" x="172" y="64">h₀₀</text>
+    <text class="mono-s" x="150" y="100">h₁₀</text>
+    <text class="mono-s" x="195" y="100">h₀₁</text>
+    <text class="mono-s" x="172" y="172">h₁₁</text>
+
+    <!-- P-matrix box -->
+    <rect class="box-purple" x="334" y="56" width="106" height="118"/>
+    <text class="lbl" x="387" y="78">P-Matrix</text>
+    <text class="mono-s" x="387" y="100">LTF0: [+1, +1]</text>
+    <text class="mono-s" x="387" y="118">LTF1: [−1, +1]</text>
+    <text class="sub" x="387" y="142">Add → SS1</text>
+    <text class="sub" x="387" y="158">Sub → SS0</text>
+
+    <text class="sub" x="232" y="206">Once H[k] is known, W = (HᴴH + λI)⁻¹Hᴴ unmixes both streams!</text>
+    <text class="sub" x="232" y="226" style="fill:var(--ink-3)">λ = 10⁻⁹ P̄_H avoids singular matrices without biasing 4096-QAM EVM</text>
+
+    <!-- Right panel: Polar vs Cartesian interpolation -->
+    <rect class="box" x="470" y="10" width="440" height="236"/>
+    <text class="lbl" x="690" y="32">1×/2× LTF Gap Interpolation: Polar vs. Cartesian</text>
+
+    <circle cx="620" cy="148" r="82" fill="none" stroke="var(--hairline-strong)" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <line class="axis" x1="524" y1="148" x2="716" y2="148"/>
+    <line class="axis" x1="620" y1="54" x2="620" y2="236"/>
+
+    <!-- Two populated tones H[k-1] at 20 deg and H[k+1] at 120 deg -->
+    <!-- r=82: 20 deg -> (620+77, 148-28) = (697, 120); 120 deg -> (620-41, 148-71) = (579, 77) -->
+    <!-- Midpoint Cartesian: ((697+579)/2, (120+77)/2) = (638, 98.5) (inside circle!) -->
+    <!-- Midpoint Polar at 70 deg: (620+28, 148-77) = (648, 71) (ON circle!) -->
+    <line x1="620" y1="148" x2="697" y2="120" stroke="var(--blue)" stroke-width="2"/>
+    <line x1="620" y1="148" x2="579" y2="77" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="697" cy="120" r="4.5" fill="var(--blue)"/>
+    <circle cx="579" cy="77" r="4.5" fill="var(--blue)"/>
+    <text class="mono-s" x="716" y="118">H[k−1]</text>
+    <text class="mono-s" x="556" y="72">H[k+1]</text>
+
+    <!-- Chord (Cartesian) -->
+    <line x1="697" y1="120" x2="579" y2="77" stroke="var(--danger)" stroke-width="1.8" stroke-dasharray="4 3"/>
+    <circle cx="638" cy="98" r="4.8" fill="var(--danger)"/>
+
+    <!-- Arc & Polar midpoint -->
+    <path d="M 697 120 A 82 82 0 0 0 579 77" fill="none" stroke="var(--ok)" stroke-width="2.6"/>
+    <line x1="620" y1="148" x2="648" y2="71" stroke="var(--ok)" stroke-width="2"/>
+    <circle cx="648" cy="71" r="5" fill="var(--ok)"/>
+
+    <!-- Explanations on right -->
+    <rect class="box-ok" x="734" y="56" width="164" height="66"/>
+    <text class="lbl" x="816" y="78" style="fill:var(--ok)">Polar Midpoint (Used)</text>
+    <text class="sub" x="816" y="96">Walks arc: 0% amp droop</text>
+    <text class="sub" x="816" y="112">Exact under −600 ns CSD</text>
+
+    <rect class="box-danger" x="734" y="138" width="164" height="72"/>
+    <text class="lbl" x="816" y="160" style="fill:var(--danger)">Cartesian Avg (Bad)</text>
+    <text class="sub" x="816" y="178">Cuts chord → radius shrinks</text>
+    <text class="sub" x="816" y="195">cos(Δφ/2) ruins 4096-QAM!</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-5: Left — 2×2 MIMO orthogonal P-matrix channel separation; Right — Why polar arc interpolation avoids Cartesian chord droop on 1×/2× LTFs</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">Ĥ</span><sub><span class="math-var">r</span>,<span class="math-var">s</span></sub>[<span class="math-var">k</span>] =
+            <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span><sub>LTF</sub> · <span class="math-var">L</span><sub>xLTF</sub>[<span class="math-var">k</span>]</span></span>
+            ∑<sub><span class="math-var">m</span>=0</sub><sup><span class="math-var">N</span><sub>LTF</sub>−1</sup>
+            <span class="math-var">Y</span><sub><span class="math-var">r</span>,<span class="math-var">m</span></sub>[<span class="math-var">k</span>] · <span class="math-var">P</span><sub><span class="math-var">s</span>,<span class="math-var">m</span></sub> ,
+            &nbsp;&nbsp;&nbsp;
+            <strong>W</strong>[<span class="math-var">k</span>] = ( <strong>Ĥ</strong><sup>H</sup>[<span class="math-var">k</span>]<strong>Ĥ</strong>[<span class="math-var">k</span>] + <span class="math-var">λ</span><strong>I</strong> )<sup>−1</sup> <strong>Ĥ</strong><sup>H</sup>[<span class="math-var">k</span>]
+          </div>
+          <span class="eq-num">(1.4)</span>
+        </div>
+
+        <h3 id="wifi-evm">1.5 Pilot CPE / SCO Tracking, Clock PPM, EVM &amp; Interactive Lab</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Pilots Are &ldquo;Calibration Lighthouses&rdquo; Embedded in Every Symbol</div>
+          <p>
+            Phase noise gently twists every entire OFDM symbol by a uniform angle (<strong>CPE</strong>, like turning a steering wheel). Meanwhile, even a 20 ppm mismatch between TX and RX clocks slowly slides the sampling instant, tilting phase linearly across subcarrier index <i>k</i> (<strong>SCO</strong>) <a class="cite" href="#ref-8">[8]</a><a class="cite" href="#ref-9">[9]</a>. By checking known pilot tones (+1 / −1) in every symbol, we cancel both CPE and SCO — and measuring how fast the SCO tilt grows from symbol to symbol directly yields <code>CLK_ERROR_PPM</code>!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 242" width="920" height="242" role="img" aria-label="Figure 1-6: Pilot Tracking & EVM Anatomy — (a) CPE uniform spin, (b) SCO linear phase ramp growing across symbols → CLK_ERROR_PPM, (c) QAM error vector geometry">
+    
+    <!-- Panel A: CPE -->
+    <rect class="box" x="10" y="12" width="278" height="218"/>
+    <text class="lbl" x="149" y="34">(a) Common Phase Error (CPE)</text>
+    <line class="axis" x1="48" y1="126" x2="250" y2="126"/>
+    <line class="axis" x1="149" y1="48" x2="149" y2="200"/>
+    <!-- Ideal QPSK -->
+    <circle cx="195" cy="80" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="103" cy="80" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="103" cy="172" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="195" cy="172" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <!-- Rotated QPSK (+18 deg) -->
+    <circle cx="179" cy="68" r="4.5" fill="var(--brand)"/>
+    <circle cx="91" cy="96" r="4.5" fill="var(--brand)"/>
+    <circle cx="119" cy="184" r="4.5" fill="var(--brand)"/>
+    <circle cx="207" cy="156" r="4.5" fill="var(--brand)"/>
+    <path d="M 195 80 A 65 65 0 0 0 182 70" fill="none" stroke="var(--warn)" stroke-width="2" marker-end="url(#arr)"/>
+    <text class="sub" x="149" y="216">Every tone spins by same φ_CPE</text>
+
+    <!-- Panel B: SCO -->
+    <rect class="box" x="304" y="12" width="312" height="218"/>
+    <text class="lbl" x="460" y="34">(b) Sampling Clock Offset (SCO) → PPM</text>
+    <line class="axis" x1="336" y1="126" x2="594" y2="126"/>
+    <line class="axis" x1="465" y1="54" x2="465" y2="196"/>
+    <text class="mono-s" x="582" y="140">+k</text>
+    <text class="mono-s" x="348" y="140">−k</text>
+    <text class="mono-s" x="484" y="62">Δθ</text>
+    <!-- Symbol 1 slope (gentle) -->
+    <line x1="348" y1="142" x2="582" y2="110" stroke="var(--blue)" stroke-width="2"/>
+    <!-- Symbol L slope (steeper) -->
+    <line x1="348" y1="176" x2="582" y2="76" stroke="var(--brand)" stroke-width="2.4"/>
+    <!-- Pilot dots on Symbol L -->
+    <circle cx="380" cy="162" r="4" fill="var(--brand)"/>
+    <circle cx="430" cy="141" r="4" fill="var(--brand)"/>
+    <circle cx="500" cy="111" r="4" fill="var(--brand)"/>
+    <circle cx="550" cy="90" r="4" fill="var(--brand)"/>
+    <text class="sub-l" x="520" y="118" style="fill:var(--blue)">sym l=0</text>
+    <text class="sub-l" x="524" y="76" style="fill:var(--brand);font-weight:600">sym l=L (steeper!)</text>
+    <text class="sub" x="460" y="216">Slope growth per symbol = clock ppm</text>
+
+    <!-- Panel C: EVM geometry -->
+    <rect class="box" x="632" y="12" width="278" height="218"/>
+    <text class="lbl" x="771" y="34">(c) EVM Vector &amp; Phase Error</text>
+    <line class="axis" x1="658" y1="184" x2="884" y2="184"/>
+    <line class="axis" x1="678" y1="54" x2="678" y2="196"/>
+    <!-- Ideal vector -->
+    <line class="arrow-blue" x1="678" y1="184" x2="812" y2="86" marker-end="url(#arr)"/>
+    <!-- Rx vector -->
+    <line class="arrow-brand" x1="678" y1="184" x2="848" y2="114" marker-end="url(#arrB)"/>
+    <!-- Error vector -->
+    <line class="arrow-danger" x1="814" y1="84" x2="847" y2="112" marker-end="url(#arrD)"/>
+    <circle cx="814" cy="84" r="4.5" fill="var(--blue)"/>
+    <circle cx="850" cy="115" r="4.5" fill="var(--brand)"/>
+    <text class="sub-l" x="760" y="78" style="fill:var(--blue);font-weight:600">Ideal ẑ</text>
+    <text class="sub-l" x="854" y="124" style="fill:var(--brand);font-weight:600">Rx z</text>
+    <text class="sub-l" x="836" y="92" style="fill:var(--danger);font-weight:700">e = z − ẑ</text>
+    <!-- Phase angle arc -->
+    <path d="M 738 140 A 74 74 0 0 1 747 156" fill="none" stroke="var(--ok)" stroke-width="2"/>
+    <text class="sub-l" x="752" y="156" style="fill:var(--ok)">Δθ_err</text>
+    <text class="sub" x="771" y="216">EVM = √(∑|e|² / ∑|ẑ|²)</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-6: Pilot Tracking & EVM Anatomy — (a) CPE uniform spin, (b) SCO linear phase ramp growing across symbols → CLK_ERROR_PPM, (c) QAM error vector geometry</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">φ̂</span><sub>CPE,<span class="math-var">s</span></sub>(<span class="math-var">l</span>) = arg ( ∑<sub><span class="math-var">p</span></sub> <span class="math-var">Z</span><sub><span class="math-var">s</span></sub>[<span class="math-var">l</span>, <span class="math-var">k</span><sub><span class="math-var">p</span></sub>] · <span class="math-var">r</span><sub><span class="math-var">p</span></sub>(<span class="math-var">l</span>) ),
+            &nbsp;&nbsp;
+            <span class="math-var">α̂</span><sub>SCO,<span class="math-var">s</span></sub>(<span class="math-var">l</span>) =
+            <span class="frac"><span class="num">∑<sub><span class="math-var">p</span></sub> <span class="math-var">k</span><sub><span class="math-var">p</span></sub> · wrap(<span class="math-var">θ</span><sub><span class="math-var">p</span></sub> − <span class="math-var">φ̂</span><sub>CPE,<span class="math-var">s</span></sub>)</span><span class="den">∑<sub><span class="math-var">p</span></sub> <span class="math-var">k</span><sub><span class="math-var">p</span></sub><sup>2</sup></span></span>,
+            &nbsp;&nbsp;
+            CLK<sub>ppm</sub> = <span class="frac"><span class="num">d<span class="math-var">α̂</span><sub>SCO</sub>/d<span class="math-var">l</span></span><span class="den">2π Δ<span class="math-var">f</span> <span class="math-var">T</span><sub>sym</sub></span></span> × 10<sup>6</sup>
+          </div>
+          <span class="eq-num">(1.5)</span>
+        </div>
+
+        <div class="eq">
+          <div class="eq-body">
+            EVM<sub>RMS, dB</sub> = 20 log<sub>10</sub>
+            √( <span class="frac"><span class="num">∑ |<span class="math-var">z</span> − <span class="math-var">ẑ</span>|<sup>2</sup></span><span class="den">∑ |<span class="math-var">ẑ</span>|<sup>2</sup></span></span> ),
+            &nbsp;&nbsp;&nbsp;
+            LO_Leakage<sub>dB</sub> = 10 log<sub>10</sub>
+            ( <span class="frac"><span class="num">mean(|<span class="math-var">Y</span>[0]|<sup>2</sup>)</span><span class="den">mean<sub><span class="math-var">k</span>∈Data</sub>(|<span class="math-var">Y</span>[<span class="math-var">k</span>]|<sup>2</sup>)</span></span> )
+          </div>
+          <span class="eq-num">(1.6)</span>
+        </div>
+
+        <div class="example-box">
+          <div class="example-title">🧮 Quick EVM Cheat Sheet (dB ↔ %)</div>
+          <strong>−10 dB = 31.6%</strong> (QPSK limit) · <strong>−16 dB = 15.8%</strong> (16-QAM) · <strong>−25 dB = 5.6%</strong> (64-QAM) · <strong>−32 dB = 2.5%</strong> (256-QAM) · <strong>−35 dB = 1.78%</strong> (1024-QAM) · <strong>−38 dB = 1.26%</strong> (Wi-Fi 7 4096-QAM — every dart must land within 1.26% of its bullseye!).
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ Offline Interactive Lab ②: QAM Constellation, EVM &amp; CPE Rotation Playground</span>
+            <div class="btn-group">
+              <button class="pill-btn" type="button" data-qam-mod="4">QPSK</button>
+              <button class="pill-btn active" type="button" data-qam-mod="16">16-QAM</button>
+              <button class="pill-btn" type="button" data-qam-mod="64">64-QAM</button>
+            </div>
+          </div>
+          <div class="widget-controls">
+            <label>SNR (dB): <input id="qamSnr" type="range" min="10" max="40" step="0.5" value="24"></label>
+            <label>Uncorrected CPE (°): <input id="qamCpe" type="range" min="-20" max="20" step="0.5" value="0"></label>
+          </div>
+          <canvas id="qamCanvas" class="widget-canvas" width="900" height="288"></canvas>
+          <div id="qamReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="wifi-fec">1.6 End-to-End Bit Decoding: BCC Viterbi, Layered QC-LDPC &amp; FCS-32</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Why Decode Bits All the Way to FCS-32?</div>
+          <p>
+            A tight constellation alone doesn&rsquo;t guarantee the bits are right (a swapped spatial stream or wrong interleaver still looks clean!). Running full deinterleaving → stream deparsing → FEC (<strong>Viterbi</strong> finding the lowest-cost route through 64 states <a class="cite" href="#ref-11">[11]</a>, or <strong>Layered Normalized Min-Sum LDPC</strong> iteratively passing LLR confidence scores like solving a Sudoku <a class="cite" href="#ref-12">[12]</a><a class="cite" href="#ref-13">[13]</a>) → scrambler seed recovery → <code>FCS-32</code> proves bit-exact end-to-end integrity.
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 248" width="920" height="248" role="img" aria-label="Figure 1-7: Complete RX Bit Decoding Chain (BCC Viterbi vs. QC-LDPC LLR Pinning → Scrambler Seed → A-MPDU FCS-32)">
+    
+    <!-- Top flow -->
+    <rect class="box-brand" x="10" y="22" width="120" height="58"/>
+    <text class="lbl" x="70" y="47">QAM Demap</text>
+    <text class="sub" x="70" y="65">demap_qam_bits</text>
+
+    <path class="arrow" d="M130 51 H160" marker-end="url(#arr)"/>
+
+    <rect class="box" x="165" y="22" width="145" height="58"/>
+    <text class="lbl" x="237" y="46">Deintl / Tone Unmap</text>
+    <text class="sub" x="237" y="64">BCC 或 LDPC D_TM</text>
+
+    <path class="arrow" d="M310 51 H340" marker-end="url(#arr)"/>
+
+    <rect class="box" x="345" y="22" width="124" height="58"/>
+    <text class="lbl" x="407" y="46">Stream Deparse</text>
+    <text class="sub" x="407" y="64">s = max(1, N_BPSC/2)</text>
+
+    <!-- Split to BCC and LDPC -->
+    <path class="arrow" d="M469 40 H494 V26 H512" marker-end="url(#arr)"/>
+    <path class="arrow" d="M469 62 H494 V92 H512" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="516" y="8" width="160" height="44"/>
+    <text class="lbl" x="596" y="27">BCC 64-State Viterbi</text>
+    <text class="sub" x="596" y="43">Depuncture {−1, 0, +1}</text>
+
+    <rect class="box-purple" x="516" y="66" width="160" height="48"/>
+    <text class="lbl" x="596" y="86">Layered Min-Sum LDPC</text>
+    <text class="sub" x="596" y="103">648/1296/1944 · α=0.75</text>
+
+    <path class="arrow" d="M676 30 H698 V56 H716" marker-end="url(#arr)"/>
+    <path class="arrow" d="M676 90 H698 V64 H716" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="720" y="22" width="190" height="72"/>
+    <text class="lbl" x="815" y="44">Descramble + FCS-32</text>
+    <text class="sub" x="815" y="62">7-zero SERVICE → seed</text>
+    <text class="sub" x="815" y="79">MPDU / A-MPDU 'N' walk</text>
+
+    <!-- Bottom: LDPC LLR Buffer Anatomy -->
+    <rect class="box" x="10" y="132" width="900" height="106"/>
+    <text class="lbl-l" x="28" y="154">QC-LDPC Rate-Match Recovery: Full Codeword LLR Buffer (LLR > 0 ⇒ bit 0, LLR < 0 ⇒ bit 1, 0 ⇒ erasure)</text>
+
+    <rect class="box-blue" x="28" y="168" width="260" height="38"/>
+    <text class="lbl" x="158" y="186">Systematic Info [0 .. k_cw−1]</text>
+    <text class="sub" x="158" y="200">Rx bits ±4.0f (+repeated sum)</text>
+
+    <rect class="box-ok" x="292" y="168" width="170" height="38"/>
+    <text class="lbl" x="377" y="186">Shortened Zeros</text>
+    <text class="sub" x="377" y="200">Pinned +50.0f (known 0)</text>
+
+    <rect class="box-purple" x="466" y="168" width="250" height="38"/>
+    <text class="lbl" x="591" y="186">Unpunctured Parity [k₀ .. k₀+m_cw−1]</text>
+    <text class="sub" x="591" y="200">Rx bits ±4.0f (+repeated sum)</text>
+
+    <rect class="box-warn" x="720" y="168" width="172" height="38"/>
+    <text class="lbl" x="806" y="186">Punctured Parity</text>
+    <text class="sub" x="806" y="200">Held at 0.0f (erasure)</text>
+
+    <text class="sub" x="460" y="226" style="fill:var(--ink-2)">Early exit as soon as syndrome H·cᵀ == 0 passes after any layer iteration (max 15 iters)</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-7: Complete RX Bit Decoding Chain (BCC Viterbi vs. QC-LDPC LLR Pinning → Scrambler Seed → A-MPDU FCS-32)</div>
+</div>
+
+        <h3 id="wifi-sem">1.7 IEEE 802.11 Spectral Emission Mask (SEM) &amp; Wideband Stitching</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: SEM Is the &ldquo;Stay Inside Your Lane&rdquo; Test</div>
+          <p>
+            Pushing a power amplifier too hard causes nonlinear distortion that spills energy into neighboring Wi-Fi channels (spectral regrowth). IEEE 802.11 draws a red fence (0 → −20 → −28 → −40 dBr at 100 kHz RBW). For 320 MHz Wi-Fi 7, the full mask spans <strong>960 MHz</strong> — wider than even a 400 MHz USRP X410 — so <code>SegmentedSpectrumStitcher</code> automatically sweeps 3 overlapping LO segments and boosts receiver gain by up to +20 dB on the quiet outer shoulders to push the noise floor down!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 282" width="915" height="282" role="img" aria-label="Figure 1-8: IEEE 802.11 Spectral Emission Mask (SEM) Piecewise Limit & 3-Segment Wideband Stitching with Outer-Shoulder Auto-Gain">
+    
+    <line class="axis" x1="56" y1="210" x2="884" y2="210"/>
+    <line class="axis" x1="470" y1="26" x2="470" y2="214"/>
+    <text class="mono-s" x="470" y="18">0 Hz (fc)</text>
+    <text class="mono-s" x="34" y="54">0 dBr</text>
+    <text class="mono-s" x="30" y="114">−20 dBr</text>
+    <text class="mono-s" x="30" y="138">−28 dBr</text>
+    <text class="mono-s" x="30" y="176">−40 dBr</text>
+    <line x1="56" y1="50" x2="884" y2="50" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+    <line x1="56" y1="110" x2="884" y2="110" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+    <line x1="56" y1="172" x2="884" y2="172" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+
+    <!-- SEM red limit line (symmetric around x=470) -->
+    <!-- f1=±85, f2=±115, f3=±215, f4=±325 -->
+    <path d="M 65 172 L 145 172 L 255 135 L 355 110 L 385 50 L 555 50 L 585 110 L 685 135 L 795 172 L 875 172" fill="none" stroke="var(--danger)" stroke-width="2.5"/>
+    <text class="sub-l" x="562" y="44" style="fill:var(--danger);font-weight:700">IEEE 802.11 SEM Limit</text>
+
+    <!-- Actual measured spectrum trace (passing inside mask) -->
+    <path d="M 65 202 L 160 198 L 265 178 L 352 146 L 388 64 L 415 56 L 470 54 L 525 58 L 552 64 L 588 144 L 675 176 L 780 198 L 875 202" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2"/>
+
+    <!-- Margin arrow -->
+    <line x1="588" y1="112" x2="588" y2="142" stroke="var(--ok)" stroke-width="2" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub-l" x="596" y="130" style="fill:var(--ok);font-weight:700">Margin > 0 dB</text>
+
+    <!-- Breakpoint labels on x-axis -->
+    <text class="mono-s" x="555" y="226">+f₁</text>
+    <text class="mono-s" x="585" y="226">+f₂</text>
+    <text class="mono-s" x="685" y="226">+B</text>
+    <text class="mono-s" x="795" y="226">+1.5B</text>
+    <text class="mono-s" x="385" y="226">−f₁</text>
+    <text class="mono-s" x="255" y="226">−B</text>
+    <text class="mono-s" x="145" y="226">−1.5B</text>
+
+    <!-- 3 stitched segments below -->
+    <rect class="box-blue" x="65" y="238" width="265" height="32"/>
+    <text class="sub" x="197" y="258" style="fill:var(--blue);font-weight:600">Left Shoulder (+20 dB Auto-Gain)</text>
+
+    <rect class="box-brand" x="336" y="238" width="268" height="32"/>
+    <text class="sub" x="470" y="258" style="fill:var(--brand);font-weight:600">Center Channel (Nominal Gain)</text>
+
+    <rect class="box-blue" x="610" y="238" width="265" height="32"/>
+    <text class="sub" x="742" y="258" style="fill:var(--blue);font-weight:600">Right Shoulder (+20 dB Auto-Gain)</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-8: IEEE 802.11 Spectral Emission Mask (SEM) Piecewise Limit & 3-Segment Wideband Stitching with Outer-Shoulder Auto-Gain</div>
+</div>
+
+        <h3 id="wifi-11b">1.8 IEEE 802.11b DSSS/CCK &amp; 4th-Power Stripping Magic</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Why Raising Chips to the 4th Power (c⁴) Reveals Pure CFO</div>
+          <p>
+            Every 802.11b chip points strictly East, North, West, or South (0°, 90°, 180°, 270°). Raising any complex number to the 4th power multiplies its angle by 4: 0°→0°, 90°→360°, 180°→720°, 270°→1080° — <strong>all four directions collapse onto +1</strong>! Modulation vanishes, leaving only 4× the carrier frequency offset <a class="cite" href="#ref-10">[10]</a>!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 196" width="920" height="196" role="img" aria-label="Figure 1-9: 802.11b Viterbi-Viterbi 4th-Power Stripping — all 4 QPSK/CCK compass angles collapse to +1 under c⁴, exposing pure 4× CFO">
+    
+    <!-- Left circle: Before c^4 -->
+    <rect class="box" x="10" y="12" width="190" height="172"/>
+    <text class="lbl" x="105" y="32">Raw Chips c[k]</text>
+    <circle cx="105" cy="108" r="52" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="42" y1="108" x2="168" y2="108"/><line class="axis" x1="105" y1="48" x2="105" y2="168"/>
+    <circle cx="155" cy="96" r="5" fill="var(--brand)"/>
+    <circle cx="93" cy="58" r="5" fill="var(--blue)"/>
+    <circle cx="55" cy="120" r="5" fill="var(--ok)"/>
+    <circle cx="117" cy="158" r="5" fill="var(--purple)"/>
+    <text class="sub" x="105" y="176">4 angles + small Δθ</text>
+
+    <path class="arrow-brand" d="M204 98 H248" marker-end="url(#arrB)"/>
+    <text class="mono-s" x="226" y="88" style="fill:var(--brand);font-weight:700">c⁴</text>
+
+    <!-- Middle circle: After c^4 -->
+    <rect class="box-ok" x="252" y="12" width="190" height="172"/>
+    <text class="lbl" x="347" y="32">After 4th Power (c[k])⁴</text>
+    <circle cx="347" cy="108" r="52" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="284" y1="108" x2="410" y2="108"/><line class="axis" x1="347" y1="48" x2="347" y2="168"/>
+    <line class="arrow-ok" x1="347" y1="108" x2="386" y2="74" marker-end="url(#arrG)"/>
+    <circle cx="388" cy="72" r="6" fill="var(--ok)"/>
+    <text class="sub" x="347" y="176">All 4 merge → angle = 4Δθ!</text>
+
+    <!-- Right: 11b Pipeline -->
+    <rect class="box" x="462" y="12" width="448" height="172"/>
+    <text class="lbl" x="686" y="34">802.11b Chip-Level Pipeline (wifi_11b.cpp)</text>
+
+    <rect class="box-brand" x="478" y="52" width="128" height="46"/><text class="lbl" x="542" y="72">Burst + RRC MF</text><text class="sub" x="542" y="89">α=0.35 · 12 chips</text>
+    <path class="arrow" d="M606 75 H626" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="630" y="52" width="132" height="46"/><text class="lbl" x="696" y="72">Phase + Blk c⁴</text><text class="sub" x="696" y="89">Blk ≤ 256 (no alias)</text>
+    <path class="arrow" d="M762 75 H782" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="786" y="52" width="110" height="46"/><text class="lbl" x="841" y="72">CFO + Phase</text><text class="sub" x="841" y="89">θ₀ = ¼ arg(∑c⁴)</text>
+
+    <rect class="box-warn" x="478" y="118" width="418" height="48"/>
+    <text class="lbl" x="687" y="139">Slice onto {±1, ±j} → RMS / Peak EVM (≤35%) · Phase Error · 11b SEM Mask</text>
+    <text class="sub" x="687" y="156">Note: kMaxBlkChips = 256 prevents 4× CFO phase steps from wrapping past ±π</text>
+  </svg>
+  <div class="diagram-caption">Figure 1-9: 802.11b Viterbi-Viterbi 4th-Power Stripping — all 4 QPSK/CCK compass angles collapse to +1 under c⁴, exposing pure 4× CFO</div>
+</div>
+
+        <h3 id="wifi-metrics">1.9 Wi-Fi 18-Metric Troubleshooting Cheat Sheet</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Metric Name</th><th>Unit</th><th>Plain-English Meaning</th><th>Typical Root Cause When Failing</th><th>Computed In</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>POWER_RMS</code> / <code>POWER_PEAK</code></td><td>dBm</td><td>Burst average &amp; peak DUT output power</td><td>Bad TX gain table, PA compression, wrong fixture cable loss</td><td><code>wifi_ofdm_rx_sync.cpp</code></td></tr>
+              <tr><td><code>EVM_RMS_DB</code> / <code>EVM_RMS_PCT</code></td><td>dB / %</td><td>RMS distance between received &amp; ideal QAM points</td><td>PA nonlinearity, phase noise, low SNR, TX IQ imbalance</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>EVM_STREAM0..3_DB</code></td><td>dB</td><td>Per-spatial-stream MIMO EVM</td><td>Faulty RF chain, poor antenna isolation, ill-conditioned channel</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>EVM_PEAK_DB</code></td><td>dB</td><td>Worst single constellation point in the burst</td><td>Power-supply glitch, transient clipping, narrowband spur</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>FREQ_ERROR</code></td><td>Hz</td><td>Total carrier frequency offset (coarse + fine)</td><td>DUT crystal frequency offset (typically must stay within ±20 ppm)</td><td><code>wifi_ofdm_rx_sync.cpp</code></td></tr>
+              <tr><td><code>CLK_ERROR_PPM</code></td><td>ppm</td><td>TX/RX sampling clock rate mismatch</td><td>Baseband clock reference error (usually tracks <code>FREQ_ERROR</code>)</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>PHASE_ERROR_RMS</code> / <code>PEAK</code></td><td>deg</td><td>Pure angular constellation error</td><td>Excessive PLL phase noise or VCO pulling</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>LO_LEAKAGE</code></td><td>dB</td><td>Residual DC carrier power vs. average active tone power</td><td>Uncalibrated TX mixer DC offset / carrier feedthrough</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>SPECTRAL_FLATNESS</code></td><td>dB</td><td>Max-to-min channel gain ripple across active tones</td><td>Analog filter passband ripple or RF impedance mismatch</td><td><code>wifi_ofdm_eq.cpp</code></td></tr>
+              <tr><td><code>MASK_PASS</code> / <code>MASK_MARGIN</code></td><td>bool / dB</td><td>SEM compliance &amp; narrowest margin below red line (&gt;0 = pass)</td><td>Overdriven PA causing out-of-band spectral regrowth</td><td><code>wifi_mask.cpp</code></td></tr>
+              <tr><td><code>DETECTED_BW_MHZ</code> / <code>MCS</code> / <code>NSS</code></td><td>MHz / idx</td><td>Auto-decoded bandwidth, MCS, and stream count from SIG</td><td>Verifies DUT actually transmitted the requested PHY mode</td><td><code>wifi_ofdm_rx_sig.cpp</code></td></tr>
+              <tr><td><code>SIG_CRC_PASS</code> / <code>PAYLOAD_CRC_PASS</code></td><td>0 / 1</td><td>SIG parity/CRC &amp; full FEC + descramble + FCS-32 verdict</td><td>0 signals bit errors or framing mismatch even if EVM looks okay</td><td><code>wifi_ofdm_rx_sig.cpp</code><br><code>wifi_ldpc_ratematch.cpp</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== PART 2: WIFI CODE ==================== -->
+        <h2 id="sec-wifi-code">2. Wi-Fi C++23 Walkthrough &amp; Engineering Gotchas</h2>
+
+        <h3 id="wifi-func-map">2.1 Source File &amp; Function Map</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Source File</th><th>Key Functions / Classes</th><th>Responsibility &amp; Theory Section</th></tr></thead>
+            <tbody>
+              <tr><td><code>src/standards/wifi/wifi_module.cpp</code></td><td><code>WifiDemodulator::analyze</code><br><code>WifiModule::evaluate_stitched_mask</code></td><td>Top-level entry: routes <code>mode/std</code> and sample-rate grid to 11b or OFDM; evaluates stitched SEM &amp; dynamic-range guardrails.</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_sync.cpp</code></td><td><code>detect_ofdm_packet_bounds</code><br><code>find_lltf_start_fft_xcorr</code><br><code>solve_complex_linear_4x4</code></td><td>1.6 μs envelope bounds; <i>O</i>(<i>N</i> log <i>N</i>) FFT L-LTF timing sync (§1.2); 4×4 complex Gauss-Jordan solver (§1.4).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx_sync.cpp</code></td><td><code>synchronize_and_estimate_legacy_channel</code></td><td>Power stats, L-STF coarse CFO, L-LTF fine timing, Moose fine CFO, full-burst shift &amp; <code>h_leg</code> (§1.2).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx_sig.cpp</code></td><td><code>detect_and_decode_sig_headers</code></td><td>MRC L-SIG decode, blind 11a–11be ID, ±27/±28 edge-tone estimation, <code>xltf_start</code> &amp; <code>expected_data_syms</code> (§1.3).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_sig_codec.cpp</code><br><code>wifi_he_sig.cpp</code> / <code>wifi_eht_sig.cpp</code></td><td><code>decode_lsig_bits</code>, <code>decode_htsig_bits</code>, <code>decode_vhtsiga_bits</code>, <code>decode_hesiga_bits</code>, <code>decode_hesigb_coded_bits</code>, <code>decode_usig_bits</code>, <code>decode_ehtsig_coded_bits</code></td><td>Bit-exact IEEE SIG codecs, CRC-8/4 checks, 20 MHz OFDMA RU subblock tables, and <code>L_LENGTH</code> symbol recovery (§1.3).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_eq.cpp</code></td><td><code>estimate_mimo_channel_and_weights</code><br><code>polar_midpoint</code> / <code>polar_step_extrapolate</code></td><td>1×/2×/4× LTF tiling + FFT, P-matrix separation, polar interpolation, flatness &amp; regularized ZF/MMSE weights (§1.4).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx.cpp</code></td><td><code>demodulate_ofdm_burst</code></td><td>Main OFDM loop: scaled FFT, LO leakage, CPE/SCO &amp; <code>CLK_ERROR_PPM</code>, QAM slicing &amp; EVM, FEC/FCS &amp; SEM (§1.5–1.7).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_symbols.cpp</code><br><code>wifi_tables.cpp</code> / <code>wifi_qam.cpp</code></td><td><code>fft_ofdm_symbol</code>, <code>ieee_data_pilot_sign</code>, <code>get_ofdm_layout</code>, <code>slice_qam_symbol</code>, <code>demap_qam_bits</code></td><td>FFT scaling, cyclic pilot polarity Ψ, full-BW &amp; Partial-RU layouts, Gray-coded BPSK–4096-QAM slicer.</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_coding.cpp</code><br><code>wifi_ldpc.cpp</code> / <code>wifi_ldpc_ratematch.cpp</code></td><td><code>bcc_deinterleave_symbol</code>, <code>bcc_viterbi_decode</code>, <code>ldpc_tone_map_symbol</code>, <code>ldpc_decode_llr_block</code>, <code>verify_ofdm_payload_fcs</code></td><td>BCC deinterleave + Viterbi, HE/EHT LDPC inverse tone map, Annex F Layered Min-Sum BP, scrambler seed &amp; A-MPDU FCS-32 (§1.6).</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_mask.cpp</code><br><code>src/standards/wifi/wifi_11b.cpp</code></td><td><code>evaluate_wifi_spectral_mask</code><br><code>demodulate_11b_burst</code></td><td>Piecewise IEEE SEM margin evaluator (§1.7); 802.11b RRC matched filter, block-capped <i>c</i><sup>4</sup> CFO &amp; chip EVM (§1.8).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="wifi-walkthrough">2.2 Annotated Theory-to-Code Snippets</h3>
+        <div class="step-grid">
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">1</span>Auto-Mode Sample-Rate Grid Dispatch</span>
+              <span class="step-file">wifi_module.cpp → WifiDemodulator::analyze()</span>
+            </div>
+            <p>In <code>AUTO</code> mode, checks whether <code>fs</code> sits on an integer multiple of 11 MHz (11b) or a power-of-2 multiple of 312.5 kHz (OFDM). Pure 11 MHz grids dispatch straight to <code>demodulate_11b_burst()</code>; OFDM grids try <code>demodulate_ofdm_burst()</code> first with 11b fallback if applicable.</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">2</span>Coarse CFO + FFT Timing + Zero-Extra-Pass Moose Fine CFO (Eqs. 1.1–1.3)</span>
+              <span class="step-file">wifi_ofdm_rx_sync.cpp:58–112</span>
+            </div>
+            <p>Notice the clever optimization on lines 97–103: instead of rotating the entire burst twice, Moose fine CFO correlates raw L-LTF1/2 and rotates the single complex accumulator by <code>exp(j * dphi_coarse * n_fft)</code> — mathematically identical, zero extra memory pass!</p>
+<pre><code><span class="c-cmt">// 1. Schmidl-Cox L-STF coarse CFO (Eq. 1.1): lag d_stf = N_FFT / 4 (0.8 us) across all RX chains</span>
+<span class="c-kw">const</span> std::size_t d_stf = n_fft / 4;
+<span class="c-kw">for</span> (std::size_t r = 0; r &lt; n_rx; ++r)
+    <span class="c-kw">for</span> (std::size_t i = d_stf; i &lt; d_stf + stf_corr_len; ++i)
+        stf_corr += v[i + d_stf] * std::conj(v[i]);
+<span class="c-kw">const double</span> coarse_cfo_hz = std::atan2(stf_corr.imag(), stf_corr.real()) * fs / (2.0 * pi * d_stf);
+
+<span class="c-cmt">// 2. Derotate only the 6*n_fft preamble prefix, then run O(N log N) FFT dual-symbol xcorr (Eq. 1.2)</span>
+dsp::<span class="c-fn">frequency_shift_inplace</span>(v0_pre, dphi_coarse);
+st.lltf1_start = <span class="c-fn">find_lltf_start_fft_xcorr</span>(v0_pre, *lltf_ref, search_lo, search_hi, fft);
+
+<span class="c-cmt">// 3. Moose L-LTF fine CFO (Eq. 1.3): fold coarse phase shift directly into the scalar accumulator</span>
+<span class="c-kw">const double</span> coarse_delta_ang = dphi_coarse * <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(n_fft);
+<span class="c-kw">const auto</span> lltf_cfo_acc = raw_lltf_acc * std::complex&lt;<span class="c-kw">double</span>&gt;(std::cos(coarse_delta_ang), std::sin(coarse_delta_ang));
+<span class="c-kw">const double</span> fine_cfo_hz = std::atan2(lltf_cfo_acc.imag(), lltf_cfo_acc.real()) * fs / (2.0 * pi * n_fft);
+st.total_cfo_hz = coarse_cfo_hz + fine_cfo_hz;</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">3</span>Polar Midpoint &amp; 4×4 Regularized MIMO Equalizer (Eq. 1.4 &amp; Fig. 1-5)</span>
+              <span class="step-file">wifi_ofdm_eq.cpp:18–34 &amp; 202–238</span>
+            </div>
+<pre><code><span class="c-cmt">// Polar midpoint: averages magnitudes and bisects unit phasors along the arc (0% droop!)</span>
+ComplexF <span class="c-fn">polar_midpoint</span>(ComplexF h_lo, ComplexF h_hi) <span class="c-kw">noexcept</span> {
+    <span class="c-kw">const float</span> mag = 0.5f * (std::abs(h_lo) + std::abs(h_hi));
+    <span class="c-kw">const</span> ComplexF u_sum = <span class="c-fn">unit_phasor</span>(h_lo) + <span class="c-fn">unit_phasor</span>(h_hi);
+    <span class="c-kw">return</span> <span class="c-fn">unit_phasor</span>(u_sum) * mag;
+}
+
+<span class="c-cmt">// Tiny Tikhonov diagonal λ = 1e-9 * h_pow_avg guards inversion without biasing 4096-QAM</span>
+<span class="c-kw">const double</span> reg_diag = 1e-9 * std::max(1e-6, h_pow_avg);
+g[i][i] += reg_diag;
+<span class="c-kw">const auto</span> col = <span class="c-fn">solve_complex_linear_4x4</span>(g, rhs, n_sts);</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">4</span>Per-Symbol Pilot CPE/SCO Tracking &amp; QAM EVM Accumulation (Eqs. 1.5–1.6)</span>
+              <span class="step-file">wifi_ofdm_rx.cpp:185–240 &amp; 276–289</span>
+            </div>
+<pre><code><span class="c-cmt">// Pilot CPE (mean rotation) + SCO (linear phase slope vs subcarrier index k)</span>
+cpe[s] = std::atan2(cpe_acc.imag(), cpe_acc.real());
+<span class="c-kw">for</span> (std::size_t p = 0; p &lt; p_k.size(); ++p) {
+    <span class="c-kw">const double</span> res_ang = <span class="c-fn">wrap_pi</span>(p_ang[p] - cpe[s]);
+    num += p_k[p] * res_ang;
+    den += p_k[p] * p_k[p];
+}
+sco[s] = (den &gt; 1e-12) ? (num / den) : 0.0;
+
+<span class="c-cmt">// Derotate data tone k → slice ideal QAM point → accumulate EVM</span>
+<span class="c-kw">const double</span> ph_corr = -(cpe[s] + sco[s] * <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(k));
+<span class="c-kw">const</span> ComplexF z = eq_d[s] * ComplexF(std::cos(ph_corr), std::sin(ph_corr));
+<span class="c-kw">const</span> ComplexF ideal = <span class="c-fn">slice_qam_symbol</span>(mcs_spec.mod, z);
+total_err_sq += std::norm(z - ideal);
+total_ref_sq += std::norm(ideal);</code></pre>
+          </div>
+        </div>
+
+        <h3 id="wifi-gotchas">2.3 Six Subtle Wi-Fi Engineering Gotchas</h3>
+        <div class="callout warn"><div class="callout-title">⚠ Gotcha 1: Exact TX/RX FFT Normalization Pairing</div>
+          <p>TX <code>build_ofdm_symbol()</code> scales by <code>N_FFT / sqrt(N_active)</code>; RX <code>fft_ofdm_symbol()</code> applies the exact inverse <code>sqrt(N_active) / N_FFT</code> (52×<i>n</i><sub>sb</sub> for L-LTF/L-SIG, 56×<i>n</i><sub>sb</sub> for 52-tone HE/EHT SIG, <code>layout.active_indices.size()</code> for data). Mismatching this constant skews <code>LO_LEAKAGE</code> and flatness.</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ Gotcha 2: Polar (Never Cartesian) 1×/2× LTF Interpolation &amp; Guard Barriers</div>
+          <p><code>polar_midpoint()</code> and <code>polar_step_extrapolate()</code> prevent CSD amplitude droop, while <code>same_segment(a, b)</code> blocks interpolation across DC (<i>k</i>=0) or gaps &gt; 8 tones on 160/320 MHz channels.</p></div>
+        <div class="callout info"><div class="callout-title">ℹ Gotcha 3: L-LTF Ends at ±26, but HE-SIG-A / U-SIG Reach ±28</div>
+          <p>Once RL-SIG is found, <code>detect_and_decode_sig_headers()</code> estimates <code>h_leg</code> directly on <code>{-28, -27, +27, +28}</code> using fixed L-SIG/RL-SIG edge values <code>{-1, -1, -1, +1}</code> before equalizing 52-tone SIG symbols.</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ Gotcha 4: Cyclic Pilot Shift (11n–11be) vs. Static 11a/g Pilots &amp; <code>pilot_sym_offset</code></div>
+          <p><code>ieee_data_pilot_sign()</code> shifts <code>kPsi[(data_sym_idx + pilot_idx) % N_SP]</code> for 11n–11be (static for 11a/g), and <code>pilot_sym_offset</code> must count preceding SIG symbols accurately (1 / 3 / 4 / <code>4 + extra_sig_syms</code>) or CPE flips 180°.</p></div>
+        <div class="callout info"><div class="callout-title">ℹ Gotcha 5: QC-LDPC LLR Pinning &amp; Float-Domain Clamp (UB Prevention)</div>
+          <p>Shortened systematic bits pin to <code>+50.0f</code>, punctured parity bits stay at <code>0.0f</code>, repeated bits add onto original LLRs; <code>pam_to_gray()</code> validates <code>std::isfinite</code> and clamps in <code>float</code> before <code>static_cast&lt;int&gt;</code> for zero UBSan warnings.</p></div>
+        <div class="callout info"><div class="callout-title">ℹ Gotcha 6: 802.11b 4th-Power Block-Length Cap (<code>kMaxBlkChips = 256</code>)</div>
+          <p>Because <i>c</i><sup>4</sup> quadruples CFO angular speed, capping block length at 256 chips ensures inter-block phase steps remain below ±π up to ±5.3 kHz without unwrapping aliasing.</p></div>
+
+        <!-- ==================== PART 3: BT THEORY ==================== -->
+        <h2 id="sec-bt-theory">3. Bluetooth (BR / EDR / BLE) Demodulation Principles</h2>
+
+        <h3 id="bt-phy">3.1 The Bluetooth PHY Family &amp; On-Air Packet Anatomy</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Bluetooth&rsquo;s Three &ldquo;Speaking Styles&rdquo;</div>
+          <p>
+            All Bluetooth modes live in the 2.4 GHz ISM band <a class="cite" href="#ref-4">[4]</a>, using three distinct modulations:
+            (1) <strong>BR / BLE 1M &amp; 2M (GFSK &ldquo;smooth whistling&rdquo;)</strong>: constant volume, whistling slightly higher for <code>1</code> and lower for <code>0</code>, smoothed by a Gaussian brush so transitions stay spectrally compact <a class="cite" href="#ref-14">[14]</a>;
+            (2) <strong>BLE Coded (S=2 / S=8 &ldquo;long-range megaphone&rdquo;)</strong>: still GFSK, but adds <i>K</i>=4 FEC and (for S=8) stretches each coded bit into 4 chips (<code>0→0011</code>, <code>1→1100</code>) for extra sensitivity;
+            (3) <strong>Classic EDR (2M / 3M &ldquo;two-gear sports car&rdquo;)</strong>: opens with a 126 μs legacy GFSK header so older radios understand the slot length, pauses silently for <strong>5 μs (Guard Time)</strong> to switch modulators, then rockets through payload data using differential phase jumps (π/4-DQPSK or 8DPSK)!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 880 254" width="880" height="254" role="img" aria-label="Figure 3-1: Bluetooth On-Air Packet Structures — note EDR's 5 μs zero-amplitude guard time and BLE Coded's always-S=8 FEC Block 1">
+    
+    <!-- Row 1: BLE 1M / 2M -->
+    <text class="lbl-l" x="10" y="42">BLE 1M / 2M</text>
+    <rect class="box-warn" x="132" y="20" width="90" height="32"/><text class="mono-s" x="177" y="40">Pre 8/16b</text>
+    <rect class="box-blue" x="224" y="20" width="146" height="32"/><text class="mono-s" x="297" y="40">Access Addr 32b</text>
+    <rect class="box-ok" x="372" y="20" width="380" height="32"/><text class="lbl" x="562" y="40">PDU (2B Header + 1..255B Payload · GFSK h=0.50)</text>
+    <rect class="box-purple" x="754" y="20" width="96" height="32"/><text class="mono-s" x="802" y="40">CRC-24</text>
+
+    <!-- Row 2: BLE Coded -->
+    <text class="lbl-l" x="10" y="92">BLE Coded</text>
+    <rect class="box-warn" x="132" y="70" width="120" height="32"/><text class="mono-s" x="192" y="90">80 sym (00111100×10)</text>
+    <rect class="box-purple" x="254" y="70" width="256" height="32"/><text class="lbl" x="382" y="90">FEC Block 1 (Always S=8: AA+CI+TERM1 = 296 sym)</text>
+    <rect class="box-ok" x="512" y="70" width="338" height="32"/><text class="lbl" x="681" y="90">FEC Block 2 (S=2 or S=8: PDU + CRC24 + TERM2)</text>
+
+    <!-- Row 3: Classic BR -->
+    <text class="lbl-l" x="10" y="142">Classic BR</text>
+    <rect class="box-blue" x="132" y="120" width="140" height="32"/><text class="mono-s" x="202" y="140">Access Code 72b</text>
+    <rect class="box-warn" x="274" y="120" width="110" height="32"/><text class="mono-s" x="329" y="140">Header 54b</text>
+    <rect class="box-ok" x="386" y="120" width="464" height="32"/><text class="lbl" x="618" y="140">Payload + CRC-16 (1 MSym/s GFSK · BT=0.5 · h=0.32)</text>
+
+    <!-- Row 4: Classic EDR -->
+    <text class="lbl-l" x="10" y="196">Classic EDR</text>
+    <rect class="box-blue" x="132" y="174" width="218" height="34"/><text class="lbl" x="241" y="195">GFSK Header (126 μs · ω_i)</text>
+    <rect class="box-danger" x="352" y="174" width="70" height="34"/><text class="mono-s" x="387" y="195" style="fill:var(--danger);font-weight:700">5μs Gap!</text>
+    <rect class="box-warn" x="424" y="174" width="90" height="34"/><text class="mono-s" x="469" y="195">Sync 11sym</text>
+    <rect class="box-brand" x="516" y="174" width="276" height="34"/><text class="lbl" x="654" y="195">π/4-DQPSK / 8DPSK Payload (RRC α=0.4)</text>
+    <rect class="box" x="794" y="174" width="56" height="34"/><text class="mono-s" x="822" y="195">Tail 2</text>
+
+    <path class="arrow-danger" d="M387 228 V212" marker-end="url(#arrD)"/>
+    <text class="sub" x="387" y="242" style="fill:var(--danger);font-weight:600">↑ Because of this 5 μs zero guard, detect_active_burst() allows a 12 μs internal gap!</text>
+  </svg>
+  <div class="diagram-caption">Figure 3-1: Bluetooth On-Air Packet Structures — note EDR's 5 μs zero-amplitude guard time and BLE Coded's always-S=8 FEC Block 1</div>
+</div>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Mode</th><th>Sym Rate</th><th>Modulation &amp; Filter</th><th>Parameters</th><th>Normative Limits (RF.TS / RF-PHY.TS <a class="cite" href="#ref-5">[5]</a>)</th></tr></thead>
+            <tbody>
+              <tr><td><strong>BR</strong> (DH1/5)</td><td>1 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.32 (±160 kHz)</td><td>|ICFT|≤75k · |Drift|≤40k · Δ<i>f</i><sub>1</sub>∈[140,175]k · Δ<i>f</i><sub>2</sub>≥115k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE 1M</strong></td><td>1 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.50 (±250 kHz)</td><td>|ICFT|≤150k · |Drift|≤50k · Δ<i>f</i><sub>1</sub>∈[225,275]k · Δ<i>f</i><sub>2</sub>≥185k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE 2M</strong></td><td>2 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.50 (±500 kHz)</td><td>|ICFT|≤150k · |Drift|≤50k · Δ<i>f</i><sub>1</sub>∈[450,550]k · Δ<i>f</i><sub>2</sub>≥370k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE Coded</strong></td><td>1 MSym/s</td><td>GFSK + <i>K</i>=4 FEC</td><td>Block 1 always S=8</td><td>BLE 1M RF limits + valid AA (<code>0x71764129</code>) &amp; 2-bit CI (S=2/S=8)</td></tr>
+              <tr><td><strong>EDR 2M</strong></td><td>1 MSym/s (2M)</td><td>GFSK + π/4-DQPSK (RRC 0.4)</td><td>Δ<i>φ</i>∈{±45°, ±135°}</td><td>Rel Pwr∈[−4,+1]dB · |<i>ω</i><sub>i</sub>|≤75k · |<i>ω</i><sub>0</sub>|≤10k · DEVM RMS≤20%/Pk≤35%/99%≤30%</td></tr>
+              <tr><td><strong>EDR 3M</strong></td><td>1 MSym/s (3M)</td><td>GFSK + 8DPSK (RRC 0.4)</td><td>Δ<i>φ</i>∈{0,±45°,±90°,±135°,180°}</td><td>Rel Pwr∈[−4,+1]dB · |<i>ω</i><sub>i</sub>|≤75k · |<i>ω</i><sub>0</sub>|≤10k · DEVM RMS≤13%/Pk≤25%/99%≤20%</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 940 270" width="940" height="270" role="img" aria-label="Figure 3-2: Bluetooth Dual-Path Pipeline — power & spectrum run on raw rate before cubic resampling into GFSK or EDR engines">
+    
+    <rect class="box-brand" x="10" y="94" width="132" height="78"/>
+    <text class="lbl" x="76" y="120">1. Burst Bounds</text>
+    <text class="sub" x="76" y="138">16-pt env · −15 dB</text>
+    <text class="sub" x="76" y="155">12 μs gap tolerance</text>
+    <path class="arrow" d="M142 133 H172" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="177" y="94" width="142" height="78"/>
+    <text class="lbl" x="248" y="120">2. Power &amp; Spectrum</text>
+    <text class="sub" x="248" y="138">Middle 60% avg pwr</text>
+    <text class="sub" x="248" y="155">Welch PSD / 20dB / ACP</text>
+    <path class="arrow" d="M319 133 H349" marker-end="url(#arr)"/>
+
+    <rect class="box" x="354" y="94" width="132" height="78"/>
+    <text class="lbl" x="420" y="120">3. Cubic Resample</text>
+    <text class="sub" x="420" y="138">Catmull-Rom</text>
+    <text class="sub" x="420" y="155">Integer SPS ≥ 8</text>
+
+    <path class="arrow" d="M486 115 H512 V54 H532" marker-end="url(#arr)"/>
+    <path class="arrow" d="M486 151 H512 V214 H532" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="537" y="12" width="182" height="82"/>
+    <text class="lbl" x="628" y="36">GFSK Path (BR / BLE)</text>
+    <text class="sub" x="628" y="54">Blackman LPF → FM Discrim</text>
+    <text class="sub" x="628" y="70">5%/95% CFO · Eye Timing</text>
+    <text class="sub" x="628" y="85">Balanced-Preamble ICFT</text>
+    <path class="arrow" d="M719 53 H745" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="750" y="12" width="180" height="82"/>
+    <text class="lbl" x="840" y="36">GFSK Metrics &amp; FEC</text>
+    <text class="sub" x="840" y="54">Δf1 / Δf2 / f2/f1</text>
+    <text class="sub" x="840" y="70">ISI-Subtracted Drift</text>
+    <text class="sub" x="840" y="85">Coded Viterbi CI</text>
+
+    <rect class="box-blue" x="537" y="172" width="182" height="84"/>
+    <text class="lbl" x="628" y="196">EDR Path (2M / 3M)</text>
+    <text class="sub" x="628" y="214">GFSK Hdr Pwr &amp; ω_i</text>
+    <text class="sub" x="628" y="230">Skip 5 μs · −ω_i Shift</text>
+    <text class="sub" x="628" y="246">RRC (α=0.4) MF</text>
+    <path class="arrow" d="M719 214 H745" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="750" y="172" width="180" height="84"/>
+    <text class="lbl" x="840" y="196">EDR Diff Const &amp; DEVM</text>
+    <text class="sub" x="840" y="214">Joint Timing + ω_0</text>
+    <text class="sub" x="840" y="230">Unit-Conj Diff Norm</text>
+    <text class="sub" x="840" y="246">RMS / Peak / 99% DEVM</text>
+  </svg>
+  <div class="diagram-caption">Figure 3-2: Bluetooth Dual-Path Pipeline — power & spectrum run on raw rate before cubic resampling into GFSK or EDR engines</div>
+</div>
+
+        <h3 id="bt-spec">3.2 Burst Detection, 20 dB BW, ACP &amp; Fractional Resampling</h3>
+        <p>
+          A 16-sample sliding power envelope isolates the burst (with a 12 μs internal silence tolerance to bridge EDR&rsquo;s 5 μs guard). On the <strong>original unresampled IQ</strong>: (1) middle 60% yields <code>POWER_AVG</code> and full burst yields <code>POWER_PEAK</code>; (2) 100 kHz Welch PSD computes <code>POWER_DENSITY</code>, outermost −20 dB crossings yield <code>BW_20DB</code>, and 1 MHz integrals at ±2 / ±3 MHz divide each bin by Hann ENBW <strong>1.5</strong> to produce <code>ACP_ADJ1/2</code>; (3) fractional SDR sample rates (e.g., 15.36 / 30.72 / 61.44 MSps) are resampled via <strong>4-point Catmull-Rom cubic Hermite splines</strong> <a class="cite" href="#ref-17">[17]</a> onto an exact integer-SPS grid (SPS ≥ 8) before symbol slicing.
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 250" width="905" height="250" role="img" aria-label="Figure 3-4: Bluetooth Spectral Metrics — Peak Power Density, −20 dB Bandwidth, and ±2 / ±3 MHz Adjacent Channel Power (ACP)">
+    
+    <!-- ACP shaded bands -->
+    <rect x="86" y="34" width="110" height="166" fill="var(--purple-soft)" stroke="var(--purple)" stroke-dasharray="3 3"/>
+    <rect x="206" y="34" width="110" height="166" fill="var(--blue-soft)" stroke="var(--blue)" stroke-dasharray="3 3"/>
+    <rect x="594" y="34" width="110" height="166" fill="var(--blue-soft)" stroke="var(--blue)" stroke-dasharray="3 3"/>
+    <rect x="714" y="34" width="110" height="166" fill="var(--purple-soft)" stroke="var(--purple)" stroke-dasharray="3 3"/>
+
+    <line class="axis" x1="50" y1="200" x2="866" y2="200"/>
+    <line class="axis" x1="455" y1="24" x2="455" y2="204"/>
+
+    <!-- PSD Curve -->
+    <path d="M 60 190 L 180 188 L 280 180 L 365 154 L 398 112 L 424 52 L 455 44 L 486 52 L 512 112 L 545 154 L 630 180 L 730 188 L 850 190" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2.4"/>
+
+    <!-- Peak marker -->
+    <circle cx="455" cy="44" r="4.5" fill="var(--brand)"/>
+    <text class="sub-l" x="466" y="42" style="fill:var(--brand);font-weight:700">Peak POWER_DENSITY</text>
+
+    <!-- -20 dB line & BW_20DB -->
+    <line x1="360" y1="112" x2="550" y2="112" stroke="var(--ok)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="400" y1="112" x2="510" y2="112" stroke="var(--ok)" stroke-width="2.4" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub" x="455" y="104" style="fill:var(--ok);font-weight:700">BW_20DB (−20 dB crossings)</text>
+
+    <!-- Band labels -->
+    <text class="sub" x="141" y="54" style="fill:var(--purple);font-weight:600">−3 MHz (1M)</text>
+    <text class="sub" x="261" y="54" style="fill:var(--blue);font-weight:600">−2 MHz (1M)</text>
+    <text class="sub" x="649" y="54" style="fill:var(--blue);font-weight:600">+2 MHz (1M)</text>
+    <text class="sub" x="769" y="54" style="fill:var(--purple);font-weight:600">+3 MHz (1M)</text>
+
+    <text class="mono-s" x="141" y="218">ACP_ADJ2</text>
+    <text class="mono-s" x="261" y="218">ACP_ADJ1</text>
+    <text class="mono-s" x="455" y="218">0 MHz</text>
+    <text class="mono-s" x="649" y="218">ACP_ADJ1</text>
+    <text class="mono-s" x="769" y="218">ACP_ADJ2</text>
+    <text class="sub" x="455" y="238" style="fill:var(--ink-2)">Every 1 MHz ACP integral divides bin power by Hann ENBW = 1.5 to avoid +1.76 dB inflation!</text>
+  </svg>
+  <div class="diagram-caption">Figure 3-4: Bluetooth Spectral Metrics — Peak Power Density, −20 dB Bandwidth, and ±2 / ±3 MHz Adjacent Channel Power (ACP)</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            ACP(<i>f</i><sub>off</sub>) = 10 log<sub>10</sub>
+            ( ∑<sub>|<i>f<sub>i</sub></i> − <i>f</i><sub>off</sub>| ≤ 0.5 MHz</sub>
+            <span class="frac"><span class="num">10<sup><i>P</i>[<i>i</i>]/10</sup></span><span class="den">1.5</span></span> )
+          </div>
+          <span class="eq-num">(3.1)</span>
+        </div>
+
+        <h3 id="bt-gfsk">3.3 GFSK FM Discriminator, Δf1/Δf2, ISI-Subtracted Drift &amp; Interactive Lab</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: A Digital Speedometer for Frequency</div>
+          <p>
+            Multiplying sample <code>x[n]</code> by <code>conj(x[n−1])</code> yields the exact angle spun during one sample period; multiplying by <code>fs / 2π</code> gives instantaneous frequency in Hz!
+            Why test both <code>11110000</code> (<strong>Δf1</strong>) and <code>10101010</code> (<strong>Δf2</strong>)? A Gaussian filter has &ldquo;inertia&rdquo;: four identical bits reach full deviation (Δf1), while alternating bits turn around early (Δf2). Checking Δf2/Δf1 ≥ 0.80 verifies the transmitter&rsquo;s Gaussian filter isn&rsquo;t overly sluggish!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 244" width="905" height="244" role="img" aria-label="Figure 3-3: GFSK Instantaneous Frequency Anatomy — 11110000 plateau measures Δf1, 10101010 ripples measure Δf2, dashed line shows 5%/95% coarse CFO">
+    
+    <line class="axis" x1="54" y1="120" x2="884" y2="120"/>
+    <line class="axis" x1="54" y1="24" x2="54" y2="218"/>
+    <text class="mono-s" x="28" y="54">+250</text>
+    <text class="mono-s" x="32" y="124">0</text>
+    <text class="mono-s" x="28" y="194">−250</text>
+    <text class="mono-s" x="28" y="20">kHz</text>
+
+    <!-- Coarse CFO shifted slightly upward (+18 kHz => y=110) -->
+    <line x1="54" y1="108" x2="884" y2="108" stroke="var(--blue)" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text class="sub-l" x="62" y="102" style="fill:var(--blue);font-weight:600">5th/95th Percentile Midpoint (coarse_cfo_hz)</text>
+
+    <!-- Left half: 1111 0000 plateau (reaches full ±250 kHz => y=42 and y=176) -->
+    <path d="M 60 108 C 72 108, 80 42, 106 42 L 230 42 C 254 42, 266 176, 294 176 L 418 176 C 444 176, 456 64, 482 64 C 504 64, 514 152, 538 152 C 562 152, 572 64, 596 64 C 620 64, 630 152, 654 152 C 678 152, 688 64, 712 64 C 736 64, 746 152, 770 152 C 794 152, 804 64, 828 64 C 848 64, 860 110, 876 108" fill="none" stroke="var(--brand)" stroke-width="2.6"/>
+
+    <!-- Sample dots -->
+    <circle cx="106" cy="42" r="4" fill="var(--ok)"/><circle cx="148" cy="42" r="4" fill="var(--ok)"/><circle cx="190" cy="42" r="4" fill="var(--ok)"/><circle cx="230" cy="42" r="4" fill="var(--ok)"/>
+    <circle cx="294" cy="176" r="4" fill="var(--purple)"/><circle cx="336" cy="176" r="4" fill="var(--purple)"/><circle cx="378" cy="176" r="4" fill="var(--purple)"/><circle cx="418" cy="176" r="4" fill="var(--purple)"/>
+    <circle cx="482" cy="64" r="4" fill="var(--ok)"/><circle cx="538" cy="152" r="4" fill="var(--purple)"/><circle cx="596" cy="64" r="4" fill="var(--ok)"/><circle cx="654" cy="152" r="4" fill="var(--purple)"/><circle cx="712" cy="64" r="4" fill="var(--ok)"/><circle cx="770" cy="152" r="4" fill="var(--purple)"/>
+
+    <!-- Delta f1 brace -->
+    <line x1="168" y1="46" x2="168" y2="104" stroke="var(--ok)" stroke-width="2" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub-l" x="176" y="80" style="fill:var(--ok);font-weight:700">Δf₁ (11110000 plateau)</text>
+
+    <!-- Delta f2 brace -->
+    <line x1="625" y1="68" x2="625" y2="105" stroke="var(--warn)" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>
+    <text class="sub-l" x="634" y="84" style="fill:var(--warn);font-weight:700">Δf₂ (1010 damped by Gauss)</text>
+
+    <!-- Bit annotations -->
+    <text class="mono-s" x="168" y="210">1  1  1  1</text>
+    <text class="mono-s" x="356" y="210">0  0  0  0</text>
+    <text class="mono-s" x="626" y="210">1   0   1   0   1   0</text>
+    <text class="sub" x="626" y="232" style="fill:var(--ink-2)">Spec requires Δf₂ / Δf₁ ≥ 0.80, proving the Gaussian filter does not over-attenuate rapid transitions</text>
+  </svg>
+  <div class="diagram-caption">Figure 3-3: GFSK Instantaneous Frequency Anatomy — 11110000 plateau measures Δf1, 10101010 ripples measure Δf2, dashed line shows 5%/95% coarse CFO</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">f</span><sub>inst</sub>[<span class="math-var">n</span>] =
+            <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π</span></span>
+            · atan2 ( Im(<span class="math-var">x</span>[<span class="math-var">n</span>]<span class="math-var">x</span><sup>*</sup>[<span class="math-var">n</span>−1]), Re(<span class="math-var">x</span>[<span class="math-var">n</span>]<span class="math-var">x</span><sup>*</sup>[<span class="math-var">n</span>−1]) ),
+            &nbsp;&nbsp;&nbsp;
+            <span class="math-var">f̂</span><sub>coarse</sub> = ½(<span class="math-var">f</span><sub>p05</sub> + <span class="math-var">f</span><sub>p95</sub>)
+          </div>
+          <span class="eq-num">(3.2)</span>
+        </div>
+
+        <p><strong>Decision-Directed Gaussian ISI Subtraction:</strong> Reconstructing each symbol&rsquo;s 3-bit Gaussian contribution using <i>ĥ</i> = 2Δ<i>f</i><sub>1</sub>/<i>R</i><sub>s</sub> and subtracting it removes PRBS9 bit-imbalance bias before 10 μs group averaging for <code>FREQ_DRIFT</code> and <code>FREQ_DRIFT_RATE</code>:</p>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">f</span><sub>res</sub>[<span class="math-var">k</span>] = <span class="math-var">f</span><sub>sym</sub>[<span class="math-var">k</span>] − ∑<sub><span class="math-var">d</span>=−1</sub><sup>+1</sup> (2<span class="math-var">b</span>[<span class="math-var">k</span>+<span class="math-var">d</span>]−1) · ½ <span class="math-var">ĥR</span><sub>s</sub> · <span class="math-var">g</span>(<span class="math-var">d</span>),
+            &nbsp;&nbsp;
+            Drift = max(<span class="math-var">f̄</span><sub><span class="math-var">g</span></sub> − <span class="math-var">f̄</span><sub>0</sub>),
+            &nbsp;&nbsp;
+            DriftRate<sub>50μs</sub> = max(<span class="math-var">f̄</span><sub><span class="math-var">i</span>+5</sub> − <span class="math-var">f̄</span><sub><span class="math-var">i</span></sub>)
+          </div>
+          <span class="eq-num">(3.3)</span>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ Offline Interactive Lab ③: Bluetooth GFSK Eye, Δf1/Δf2 &amp; ISI-Subtracted Drift</span>
+            <div class="btn-group">
+              <button class="pill-btn active" type="button" data-gfsk-pat="f1">11110000 (Δf1)</button>
+              <button class="pill-btn" type="button" data-gfsk-pat="f2">10101010 (Δf2)</button>
+              <button class="pill-btn" type="button" data-gfsk-pat="prbs">PRBS9 (Random)</button>
+            </div>
+          </div>
+          <div class="widget-controls">
+            <label>Initial CFO (kHz): <input id="gfskCfo" type="range" min="-80" max="80" step="5" value="20"></label>
+            <label>Linear Drift (kHz): <input id="gfskDrift" type="range" min="-50" max="50" step="5" value="30"></label>
+            <label><input id="gfskSubIsi" type="checkbox" checked> Overlay ISI-subtracted true drift line</label>
+          </div>
+          <canvas id="gfskCanvas" class="widget-canvas" width="900" height="256"></canvas>
+          <div id="gfskReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="bt-coded">3.4 BLE Coded PHY (S=2 / S=8) Soft Despreading &amp; 8-State Viterbi CI Decode</h3>
+        <p>
+          Per Bluetooth Core v5.4 Vol 6 Part B §3.3.1 <a class="cite" href="#ref-4">[4]</a>, Coded bursts open with 80 preamble symbols (<code>00111100</code>×10) and an always-S=8 FEC Block 1 (32b AA + 2b CI + 3b TERM1 <code>000</code> = 37 bits → rate-1/2 <i>K</i>=4 code (17<sub>8</sub>, 15<sub>8</sub>) → 74 bits → S=8 pattern <code>0→0011, 1→1100</code> = 296 symbols). The receiver correlates a 304-symbol template (threshold ≥ 0.65 rejects uncoded BLE 1M), soft-despreads 4-chip groups (<code>f0 + f1 − f2 − f3</code>), runs an 8-state Viterbi decoder terminating at state 0, verifies AA = <code>0x71764129</code> and zero TERM1, and extracts CI (<code>00</code>→S=8, LSB-first <code>10</code>→S=2).
+        </p>
+
+        <h3 id="bt-edr">3.5 Classic EDR (π/4-DQPSK / 8DPSK) Differential Constellations &amp; DEVM</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Beginner Intuition: Why &ldquo;Differential&rdquo; Phase &amp; What Is DEVM?</div>
+          <p>
+            Instead of absolute angle, <strong>DPSK</strong> encodes bits in the <em>angle jump</em> between consecutive symbols (e.g., ±45° or ±135° for EDR 2M). <strong>DEVM (Differential Error Vector Magnitude)</strong> measures how tightly each normalized differential step hits its ideal target — Bluetooth&rsquo;s counterpart to Wi-Fi EVM <a class="cite" href="#ref-5">[5]</a>!
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 244" width="920" height="244" role="img" aria-label="Figure 3-5: Classic EDR2 (π/4-DQPSK) & EDR3 (8DPSK) Differential Constellations and Unit-Conjugate DEVM Geometry">
+    
+    <!-- Left: EDR2 pi/4-DQPSK -->
+    <rect class="box" x="10" y="12" width="276" height="220"/>
+    <text class="lbl" x="148" y="34">EDR2: π/4-DQPSK (4 差分角)</text>
+    <circle cx="148" cy="128" r="68" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="66" y1="128" x2="230" y2="128"/><line class="axis" x1="148" y1="48" x2="148" y2="208"/>
+    <!-- 4 points at ±45, ±135 (r=68 => dx=dy=48) -->
+    <circle cx="196" cy="80" r="5.5" fill="var(--blue)"/>
+    <circle cx="100" cy="80" r="5.5" fill="var(--blue)"/>
+    <circle cx="100" cy="176" r="5.5" fill="var(--blue)"/>
+    <circle cx="196" cy="176" r="5.5" fill="var(--blue)"/>
+    <text class="mono-s" x="218" y="74">+45° (00)</text>
+    <text class="mono-s" x="76" y="74">+135° (01)</text>
+    <text class="mono-s" x="74" y="192">−135° (11)</text>
+    <text class="mono-s" x="218" y="192">−45° (10)</text>
+    <text class="sub" x="148" y="220">RMS≤20% · Peak≤35% · 99%≤30%</text>
+
+    <!-- Middle: EDR3 8DPSK -->
+    <rect class="box" x="302" y="12" width="276" height="220"/>
+    <text class="lbl" x="440" y="34">EDR3: 8DPSK (8 差分角)</text>
+    <circle cx="440" cy="128" r="68" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="358" y1="128" x2="522" y2="128"/><line class="axis" x1="440" y1="48" x2="440" y2="208"/>
+    <circle cx="508" cy="128" r="5" fill="var(--brand)"/>
+    <circle cx="488" cy="80" r="5" fill="var(--brand)"/>
+    <circle cx="440" cy="60" r="5" fill="var(--brand)"/>
+    <circle cx="392" cy="80" r="5" fill="var(--brand)"/>
+    <circle cx="372" cy="128" r="5" fill="var(--brand)"/>
+    <circle cx="392" cy="176" r="5" fill="var(--brand)"/>
+    <circle cx="440" cy="196" r="5" fill="var(--brand)"/>
+    <circle cx="488" cy="176" r="5" fill="var(--brand)"/>
+    <text class="sub" x="440" y="220">RMS≤13% · Peak≤25% · 99%≤20%</text>
+
+    <!-- Right: Unit-conj DEVM zoom -->
+    <rect class="box-ok" x="594" y="12" width="316" height="220"/>
+    <text class="lbl" x="752" y="34">Why Unit Conjugate s*[k−1]/|s[k−1]|?</text>
+    <text class="sub-l" x="612" y="64" style="fill:var(--ink);font-weight:600">1. Differential phase = angle(k) − angle(k−1):</text>
+    <text class="mono-s" x="752" y="84">z_k = s[k] · (s*[k−1] / |s[k−1]|) · e^(−jΔφ̄) / A_RMS</text>
+
+    <text class="sub-l" x="612" y="114" style="fill:var(--ok);font-weight:600">✓ Takes ONLY previous phase (magnitude = 1)</text>
+    <text class="sub-l" x="612" y="132">   Prevents s[k−1] amplitude noise from doubling</text>
+
+    <text class="sub-l" x="612" y="160" style="fill:var(--danger);font-weight:600">✗ Naive s[k] / s[k−1]:</text>
+    <text class="sub-l" x="612" y="178">   Dips in |s[k−1]| spike DEVM artificially!</text>
+    <text class="sub" x="752" y="216" style="fill:var(--ink-2)">Code: bt_rx_edr.cpp lines 108–111</text>
+  </svg>
+  <div class="diagram-caption">Figure 3-5: Classic EDR2 (π/4-DQPSK) & EDR3 (8DPSK) Differential Constellations and Unit-Conjugate DEVM Geometry</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">ω</span><sub>0</sub> =
+            <span class="frac"><span class="num">Δ<span class="math-var">φ̄</span><sub>err</sub> · <span class="math-var">R</span><sub>s</sub></span><span class="den">2π</span></span>,
+            &nbsp;&nbsp;
+            <span class="math-var">z</span><sub><span class="math-var">k</span></sub> =
+            <span class="frac"><span class="num"><span class="math-var">s</span>[<span class="math-var">k</span>] · (<span class="math-var">s</span><sup>*</sup>[<span class="math-var">k</span>−1] / |<span class="math-var">s</span>[<span class="math-var">k</span>−1]|) · <span class="math-var">e</span><sup>−<span class="math-var">j</span>Δ<span class="math-var">φ̄</span><sub>err</sub></sup></span><span class="den"><span class="math-var">A</span><sub>RMS</sub></span></span>,
+            &nbsp;&nbsp;
+            DEVM<sub>RMS</sub> = √( <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span></span></span> ∑ |<span class="math-var">z</span><sub><span class="math-var">k</span></sub> − <span class="math-var">e</span><sup><span class="math-var">jθ̂</span><sub>ideal</sub></sup>|<sup>2</sup> )
+          </div>
+          <span class="eq-num">(3.4)</span>
+        </div>
+
+        <h3 id="bt-metrics">3.6 Bluetooth Metric Troubleshooting Cheat Sheet</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Modes</th><th>Unit</th><th>Plain-English Meaning &amp; Failure Cause</th><th>Computed In</th></tr></thead>
+            <tbody>
+              <tr><td><code>POWER_AVG</code> / <code>POWER_PEAK</code></td><td>All</td><td>dBm</td><td>Middle-60% burst average &amp; full-burst peak (TX gain / fixture loss error)</td><td><code>bt_module.cpp</code></td></tr>
+              <tr><td><code>POWER_DENSITY</code> / <code>BW_20DB</code></td><td>GFSK</td><td>dBm/100kHz · Hz</td><td>Peak PSD &amp; −20 dB occupied width (excess deviation or bad TX filter)</td><td><code>bt_burst_dsp.cpp</code></td></tr>
+              <tr><td><code>ACP_ADJ1</code> / <code>ACP_ADJ2</code></td><td>All</td><td>dBm</td><td>±2 / ±3 MHz adjacent-channel leakage (PA saturation or pulse distortion)</td><td><code>bt_burst_dsp.cpp</code></td></tr>
+              <tr><td><code>FREQ_OFFSET</code> (ICFT)</td><td>GFSK</td><td>Hz</td><td>Initial preamble carrier offset (crystal trim cap off-spec)</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>FREQ_DRIFT</code> / <code>FREQ_DRIFT_RATE</code></td><td>GFSK</td><td>Hz · Hz/50μs</td><td>Total &amp; per-50 μs in-packet frequency slide (PA thermal VCO pulling / rail droop)</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>DELTA_F1_AVG</code> / <code>DELTA_F2_AVG</code> / <code>RATIO</code></td><td>GFSK</td><td>Hz / ratio</td><td>Full-swing vs. alternating deviation &amp; ratio (checks <i>h</i> and Gaussian <i>BT</i>)</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>CODING_SCHEME</code></td><td>BLE Coded</td><td>2 or 8</td><td>Viterbi-decoded FEC Block 1 scheme (0 = sync/AA failure)</td><td><code>bt_framing.cpp</code></td></tr>
+              <tr><td><code>GFSK_POWER</code> / <code>DPSK_POWER</code> / <code>EDR_REL_POWER</code></td><td>EDR</td><td>dBm / dB</td><td>Header vs. payload power &amp; delta (must be in [−4, +1] dB; catches PA mode step)</td><td><code>bt_rx_edr.cpp</code></td></tr>
+              <tr><td><code>OMEGA_I</code> / <code>OMEGA_0</code> / <code>OMEGA_TOTAL</code></td><td>EDR</td><td>Hz</td><td>Header offset <i>ω</i><sub>i</sub>, payload block residual <i>ω</i><sub>0</sub>, and sum</td><td><code>bt_rx_edr.cpp</code></td></tr>
+              <tr><td><code>DEVM_RMS_PCT</code> / <code>PEAK_PCT</code> / <code>99_PCT</code></td><td>EDR</td><td>%</td><td>Differential EVM RMS, peak, and 99th percentile (linear PA backoff / IQ distortion)</td><td><code>bt_rx_edr.cpp</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== PART 4: BT CODE ==================== -->
+        <h2 id="sec-bt-code">4. Bluetooth C++23 Walkthrough &amp; Engineering Gotchas</h2>
+
+        <h3 id="bt-func-map">4.1 Source File &amp; Function Map</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Source File</th><th>Key Functions</th><th>Responsibility</th></tr></thead>
+            <tbody>
+              <tr><td><code>src/standards/bluetooth/bt_module.cpp</code></td><td><code>BtDemodulator::analyze</code></td><td>Validation, burst bounds, gated/peak power, pre-resample spectrum, fractional cubic resample, GFSK/EDR dispatch.</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_burst_dsp.cpp</code></td><td><code>detect_active_burst</code>, <code>compute_bt_spectral_metrics</code>, <code>snap_edr2_dphase</code>, <code>snap_edr3_dphase</code></td><td>12 μs gap-tolerant burst bounds; Welch PSD + ENBW-corrected ACP; EDR differential angle snappers.</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_framing.cpp</code></td><td><code>resample_iq_cubic</code>, <code>build_gfsk_gaussian_pulse</code>, <code>decode_ble_coded_ci</code></td><td>Anti-aliased Catmull-Rom resampler; <i>BT</i>=0.5 <code>erf</code> Gaussian pulse; BLE Coded 8-state Viterbi CI decoder.</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_rx_gfsk.cpp</code></td><td><code>analyze_bt_gfsk</code></td><td>Full BR / BLE 1M / 2M / Coded GFSK demodulation &amp; ISI-subtracted drift analysis.</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_rx_edr.cpp</code></td><td><code>analyze_bt_edr</code></td><td>Full EDR 2M / 3M demodulation, RRC matched filter, joint timing/<i>ω</i><sub>0</sub> search &amp; unit-conjugate DEVM.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="bt-walkthrough">4.2 Annotated Theory-to-Code Snippets</h3>
+        <div class="step-grid">
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">1</span>Burst Bounds with 12 μs Internal Silence Tolerance</span>
+              <span class="step-file">bt_burst_dsp.cpp:88–106</span>
+            </div>
+<pre><code><span class="c-cmt">// −15 dB threshold (10^-1.5 ≈ 0.03162); 12 us gap tolerance safely bridges EDR's 5 us guard!</span>
+<span class="c-kw">const float</span> thresh = max_env * 0.03162f;
+<span class="c-kw">const auto</span> max_internal_gap = <span class="c-kw">static_cast</span>&lt;std::size_t&gt;(std::max(16.0, std::round(12e-6 * sample_rate_hz)));
+<span class="c-kw">for</span> (std::size_t i = start; i &lt; n; ++i) {
+    <span class="c-kw">if</span> (env[i] &gt;= thresh) { last_active = i + 1; gap_run = 0; }
+    <span class="c-kw">else if</span> (++gap_run &gt; max_internal_gap) <span class="c-kw">break</span>;
+}</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">2</span>GFSK FM Discriminator, Percentile CFO &amp; Gaussian ISI Subtraction (Eqs. 3.2–3.3)</span>
+              <span class="step-file">bt_rx_gfsk.cpp:31–44 &amp; 165–181</span>
+            </div>
+<pre><code><span class="c-cmt">// Conjugate-product FM discriminator + 5%/95% midpoint resists unbalanced bit payloads</span>
+<span class="c-kw">for</span> (std::size_t n = 1; n &lt; clean.size(); ++n) {
+    <span class="c-kw">const</span> ComplexF prod = clean[n] * std::conj(clean[n - 1]);
+    f_inst[n - 1] = freq_scale * std::atan2(prod.imag(), prod.real());
+}
+<span class="c-kw">const double</span> coarse_cfo_hz = 0.5 * (sorted_f[N / 20] + sorted_f[(N * 19) / 20]);
+
+<span class="c-cmt">// Subtract 3-symbol Gaussian modulation model so PRBS9 drift matches alternating patterns!</span>
+<span class="c-kw">for</span> (<span class="c-kw">int</span> d = -1; d &lt;= 1; ++d) {
+    <span class="c-kw">const double</span> s = bits[nb] ? 1.0 : -1.0;
+    mod_est += s * peak_dev_est * pulse[p_half - d * sps] * sps;
+}
+residual_f[k] = sym_freq[k] - mod_est;</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">3</span>EDR Unit-Conjugate Differential Constellation &amp; DEVM (Eq. 3.4 &amp; Fig. 3-5)</span>
+              <span class="step-file">bt_rx_edr.cpp:88–126</span>
+            </div>
+<pre><code><span class="c-cmt">// 1. Estimate payload block residual frequency offset omega_0</span>
+<span class="c-kw">const double</span> avg_dphi_err = phase_err_sum / <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(payload_syms - 1);
+<span class="c-kw">const double</span> omega_0_hz = avg_dphi_err * sym_rate / (2.0 * pi);
+
+<span class="c-cmt">// 2. Unit-magnitude previous conjugate extracts pure phase without doubling amplitude noise</span>
+<span class="c-kw">const</span> ComplexF unit_prev_conj = (prev_mag &gt; 1e-12f) ? (std::conj(syms[k - 1]) / prev_mag) : ComplexF{1.0f, 0.0f};
+<span class="c-kw">const</span> ComplexF z = (syms[k] * unit_prev_conj * fine_derot) / <span class="c-kw">static_cast</span>&lt;<span class="c-kw">float</span>&gt;(rms_amp);
+<span class="c-kw">const double</span> err = std::abs(z - ideal_pt);</code></pre>
+          </div>
+        </div>
+
+        <h3 id="bt-gotchas">4.3 Five Subtle Bluetooth Engineering Gotchas</h3>
+        <div class="callout danger"><div class="callout-title">🔥 Gotcha 1: Without the 12 μs Gap Tolerance, Every EDR Payload Gets Chopped Off</div>
+          <p>EDR inserts a 5 μs zero-amplitude guard interval between its 126 μs GFSK header and DPSK payload; <code>max_internal_gap = 12 μs</code> bridges it reliably while cleanly separating packets across 150 μs idle gaps.</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ Gotcha 2: The <code>/ 1.5</code> Hann ENBW Divisor &amp; Pre-Resample Spectrum Ordering</div>
+          <p>Dividing each Hann PSD bin by <code>1.5</code> prevents +1.76 dB ACP over-counting; running <code>compute_bt_spectral_metrics()</code> <em>before</em> <code>resample_iq_cubic()</code> prevents cubic roll-off from biasing ±2/±3 MHz channels.</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ Gotcha 3: Balanced-Preamble Guard for ICFT</div>
+          <p><code>analyze_bt_gfsk()</code> requires <code>ones * 2 == pre_syms</code> before replacing <code>coarse_cfo_hz</code> with the preamble mean, preventing burst-edge clipping from biasing ICFT by tens of kHz.</p></div>
+        <div class="callout info"><div class="callout-title">ℹ Gotcha 4: Never Compute EDR DEVM via Naive <code>syms[k] / syms[k-1]</code></div>
+          <p>Dividing by <code>syms[k-1]</code> amplifies amplitude dips on symbol <i>k</i>−1 into false DEVM spikes; normalizing by <code>|syms[k-1]|</code> and scaling globally by <code>rms_amp</code> tracks RF.TS faithfully.</p></div>
+        <div class="callout info"><div class="callout-title">ℹ Gotcha 5: BLE Coded 0.65 Correlation Gate &amp; LSB-First CI Bits</div>
+          <p>304-symbol correlation ≥ 0.65 rejects uncoded BLE 1M bursts cleanly; LSB-first ordering maps S=8 to <code>bits[32]==0, bits[33]==0</code> and S=2 to <code>bits[32]==1, bits[33]==0</code>.</p></div>
+
+        <!-- ==================== SECTION 5: REFERENCES ==================== -->
+        <h2 id="sec-refs">5. Authoritative Standards &amp; Paper References (17 Direct Links)</h2>
+        <p>Every link below resolves directly to an official IEEE SA listing, Bluetooth SIG portal, or permanent DOI record:</p>
+        <ol class="ref-list">
+          <li id="ref-1"><span class="ref-id">[1]</span><div><strong>IEEE Std 802.11-2020</strong>: <em>Wireless LAN MAC and PHY Specifications</em> — Clauses 16 (11b), 17 (11a/g), 19 (11n MIMO), 21 (11ac VHT), Annex F (QC-LDPC).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2021.9363693" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2021.9363693</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802.11-2020.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802.11-2020.html</a></div></li>
+          <li id="ref-2"><span class="ref-id">[2]</span><div><strong>IEEE Std 802.11ax-2021</strong>: <em>Amendment 1: Enhancements for High-Efficiency WLAN (Wi-Fi 6)</em> — Clause 27 (4× OFDM, HE-SIG-A/B, Partial-RU OFDMA, HE TB, 1024-QAM, LDPC Tone Mapper, SEM).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2021.9442429" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2021.9442429</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802_11ax-2021.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802_11ax-2021.html</a></div></li>
+          <li id="ref-3"><span class="ref-id">[3]</span><div><strong>IEEE Std 802.11be-2024</strong>: <em>Amendment 2: Enhancements for Extremely High Throughput (Wi-Fi 7)</em> — Clause 36 (320 MHz, 4096-QAM MCS 12–13, U-SIG + EHT-SIG, EHT-LTF, SEM).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2024.11090080" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2024.11090080</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802_11be-2024.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802_11be-2024.html</a></div></li>
+          <li id="ref-4"><span class="ref-id">[4]</span><div><strong>Bluetooth SIG Core Specification v5.4</strong>: Vol 2 Part A (BR/EDR Radio), Vol 6 Part A (LE PHY), Vol 6 Part B §3.3.1 (LE Coded PHY <i>K</i>=4 FEC &amp; Pattern Mapper).<br>Official Portal: <a href="https://www.bluetooth.com/specifications/specs/core-specification-5-4/" target="_blank" rel="noopener noreferrer">https://www.bluetooth.com/specifications/specs/core-specification-5-4/</a></div></li>
+          <li id="ref-5"><span class="ref-id">[5]</span><div><strong>Bluetooth SIG RF &amp; RF-PHY Test Suite Specifications (RF.TS / RF-PHY.TS)</strong>: Normative measurement procedures and limits for Power, Power Density, 20 dB BW, ACP, Δ<i>f</i><sub>1</sub>/Δ<i>f</i><sub>2</sub>, ICFT, Drift, EDR Relative Power, <i>ω</i><sub>i</sub>/<i>ω</i><sub>0</sub>, and DEVM.<br>Library: <a href="https://www.bluetooth.com/specifications/specs/" target="_blank" rel="noopener noreferrer">https://www.bluetooth.com/specifications/specs/</a></div></li>
+          <li id="ref-6"><span class="ref-id">[6]</span><div>T. M. Schmidl and D. C. Cox, &ldquo;<strong>Robust Frequency and Timing Synchronization for OFDM</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 45, no. 12, pp. 1613–1621, Dec. 1997.<br>DOI: <a href="https://doi.org/10.1109/26.650240" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.650240</a></div></li>
+          <li id="ref-7"><span class="ref-id">[7]</span><div>P. H. Moose, &ldquo;<strong>A Technique for Orthogonal Frequency Division Multiplexing Frequency Offset Correction</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 42, no. 10, pp. 2908–2914, Oct. 1994.<br>DOI: <a href="https://doi.org/10.1109/26.328961" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.328961</a></div></li>
+          <li id="ref-8"><span class="ref-id">[8]</span><div>M. Speth, S. A. Fechtel, G. Fock, and H. Meyr, &ldquo;<strong>Optimum Receiver Design for Wireless Broad-Band Systems Using OFDM — Part I</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 47, no. 11, pp. 1668–1677, Nov. 1999.<br>DOI: <a href="https://doi.org/10.1109/26.803501" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.803501</a></div></li>
+          <li id="ref-9"><span class="ref-id">[9]</span><div>M. Speth, S. A. Fechtel, G. Fock, and H. Meyr, &ldquo;<strong>Optimum Receiver Design for OFDM-Based Broadband Transmission — Part II: A Case Study</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 49, no. 4, pp. 571–578, Apr. 2001.<br>DOI: <a href="https://doi.org/10.1109/26.917759" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.917759</a></div></li>
+          <li id="ref-10"><span class="ref-id">[10]</span><div>A. J. Viterbi and A. M. Viterbi, &ldquo;<strong>Nonlinear Estimation of PSK-Modulated Carrier Phase with Application to Burst Digital Transmission</strong>,&rdquo; <em>IEEE Trans. Inf. Theory</em>, vol. IT-29, no. 4, pp. 543–550, Jul. 1983 (4th-power carrier recovery).<br>DOI: <a href="https://doi.org/10.1109/TIT.1983.1056713" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TIT.1983.1056713</a></div></li>
+          <li id="ref-11"><span class="ref-id">[11]</span><div>A. J. Viterbi, &ldquo;<strong>Error Bounds for Convolutional Codes and an Asymptotically Optimum Decoding Algorithm</strong>,&rdquo; <em>IEEE Trans. Inf. Theory</em>, vol. 13, no. 2, pp. 260–269, Apr. 1967.<br>DOI: <a href="https://doi.org/10.1109/TIT.1967.1054010" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TIT.1967.1054010</a></div></li>
+          <li id="ref-12"><span class="ref-id">[12]</span><div>J. Chen and M. P. C. Fossorier, &ldquo;<strong>Near Optimum Universal Belief Propagation Based Decoding of Low-Density Parity-Check Codes</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 50, no. 3, pp. 406–414, Mar. 2002 (Normalized Min-Sum LDPC).<br>DOI: <a href="https://doi.org/10.1109/26.990903" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.990903</a></div></li>
+          <li id="ref-13"><span class="ref-id">[13]</span><div>D. E. Hocevar, &ldquo;<strong>A Reduced Complexity Decoder Architecture via Layered Decoding of LDPC Codes</strong>,&rdquo; <em>IEEE SIPS 2004</em>, pp. 107–112, Oct. 2004 (Layered LDPC Scheduling).<br>DOI: <a href="https://doi.org/10.1109/SIPS.2004.1363033" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/SIPS.2004.1363033</a></div></li>
+          <li id="ref-14"><span class="ref-id">[14]</span><div>K. Murota and K. Hirade, &ldquo;<strong>GMSK Modulation for Digital Mobile Radio Telephony</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. COM-29, no. 7, pp. 1044–1050, Jul. 1981.<br>DOI: <a href="https://doi.org/10.1109/TCOM.1981.1095089" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TCOM.1981.1095089</a></div></li>
+          <li id="ref-15"><span class="ref-id">[15]</span><div>P. D. Welch, &ldquo;<strong>The Use of Fast Fourier Transform for the Estimation of Power Spectra: A Method Based on Time Averaging Over Short, Modified Periodograms</strong>,&rdquo; <em>IEEE Trans. Audio Electroacoust.</em>, vol. 15, no. 2, pp. 70–73, Jun. 1967.<br>DOI: <a href="https://doi.org/10.1109/TAU.1967.1161901" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TAU.1967.1161901</a></div></li>
+          <li id="ref-16"><span class="ref-id">[16]</span><div>F. J. Harris, &ldquo;<strong>On the Use of Windows for Harmonic Analysis with the Discrete Fourier Transform</strong>,&rdquo; <em>Proc. IEEE</em>, vol. 66, no. 1, pp. 51–83, Jan. 1978 (Hann ENBW = 1.5).<br>DOI: <a href="https://doi.org/10.1109/PROC.1978.10837" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/PROC.1978.10837</a></div></li>
+          <li id="ref-17"><span class="ref-id">[17]</span><div>E. Catmull and R. Rom, &ldquo;<strong>A Class of Local Interpolating Splines</strong>,&rdquo; in <em>Computer Aided Geometric Design</em>, Academic Press, 1974, pp. 317–326.<br>DOI: <a href="https://doi.org/10.1016/B978-0-12-079050-0.50020-5" target="_blank" rel="noopener noreferrer">https://doi.org/10.1016/B978-0-12-079050-0.50020-5</a></div></li>
+        </ol>
+
+      </article>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const LANG = "en";
+      const root = document.documentElement;
+      const btn = document.getElementById("themeToggle");
+      const saved = localStorage.getItem("astrolabe_theory_theme");
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
+
+      function themeColors() {
+        const cs = getComputedStyle(root);
+        return {
+          bg: cs.getPropertyValue("--eq-bg").trim(),
+          grid: cs.getPropertyValue("--hairline").trim(),
+          axis: cs.getPropertyValue("--hairline-strong").trim(),
+          ink: cs.getPropertyValue("--ink").trim(),
+          ink2: cs.getPropertyValue("--ink-2").trim(),
+          ink3: cs.getPropertyValue("--ink-3").trim(),
+          brand: cs.getPropertyValue("--brand").trim(),
+          ok: cs.getPropertyValue("--ok").trim(),
+          blue: cs.getPropertyValue("--blue").trim(),
+          warn: cs.getPropertyValue("--warn").trim(),
+          danger: cs.getPropertyValue("--danger").trim(),
+          purple: cs.getPropertyValue("--purple").trim()
+        };
+      }
+
+      function syncThemeBtn() {
+        const dark = root.getAttribute("data-theme") === "dark";
+        if (LANG === "zh") {
+          btn.textContent = dark ? "☀ 切换浅色" : "🌙 切换深色";
+        } else {
+          btn.textContent = dark ? "☀ Light Mode" : "🌙 Dark Mode";
+        }
+      }
+      syncThemeBtn();
+
+      // Scroll-spy for TOC
+      const tocLinks = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = tocLinks
+        .map(a => document.querySelector(a.getAttribute("href")))
+        .filter(Boolean);
+      function updateScrollSpy() {
+        let activeIdx = 0;
+        const y = window.scrollY + 110;
+        for (let i = 0; i < sections.length; i++) {
+          if (sections[i].offsetTop <= y) activeIdx = i;
+        }
+        tocLinks.forEach((a, i) => a.classList.toggle("active", i === activeIdx));
+      }
+      window.addEventListener("scroll", updateScrollSpy, { passive: true });
+      updateScrollSpy();
+
+      // Deterministic PRNG for reproducible interactive plots
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0; a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      function randn(rng) {
+        const u1 = Math.max(1e-7, rng());
+        const u2 = rng();
+        return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      }
+
+      // ================================================================
+      // Widget 1: IQ Phasor & CFO Interactive Playground
+      // ================================================================
+      const iqCanvas = document.getElementById("iqCanvas");
+      const iqPwr = document.getElementById("iqPwr");
+      const iqPhase = document.getElementById("iqPhase");
+      const iqCfo = document.getElementById("iqCfo");
+      const iqReadout = document.getElementById("iqReadout");
+
+      function drawIqWidget() {
+        if (!iqCanvas) return;
+        const ctx = iqCanvas.getContext("2d");
+        const c = themeColors();
+        const W = iqCanvas.width, H = iqCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const pDbm = parseFloat(iqPwr.value);
+        const phDeg = parseFloat(iqPhase.value);
+        const cfoKhz = parseFloat(iqCfo.value);
+        const pMw = Math.pow(10, pDbm / 10);
+        const amp = Math.sqrt(pMw); // sqrt(mW)
+        const phRad = phDeg * Math.PI / 180;
+
+        // Left: Complex IQ Circle
+        const cx = 148, cy = 128, Rmax = 88;
+        const rNorm = Math.min(1, Math.max(0.15, (pDbm + 20) / 30));
+        const rPx = rNorm * Rmax;
+
+        ctx.strokeStyle = c.grid;
+        ctx.lineWidth = 1;
+        for (let k = 1; k <= 3; k++) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, (Rmax * k) / 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = c.axis;
+        ctx.beginPath();
+        ctx.moveTo(cx - Rmax - 14, cy); ctx.lineTo(cx + Rmax + 14, cy);
+        ctx.moveTo(cx, cy - Rmax - 14); ctx.lineTo(cx, cy + Rmax + 14);
+        ctx.stroke();
+
+        // Trail of next 8 samples rotating with CFO
+        const fsKhz = 1000; // 1 MSps illustration
+        const dphi = 2 * Math.PI * (cfoKhz / fsKhz);
+        for (let n = 8; n >= 0; n--) {
+          const ang = phRad + n * dphi;
+          const px = cx + rPx * Math.cos(ang);
+          const py = cy - rPx * Math.sin(ang);
+          ctx.fillStyle = n === 0 ? c.brand : c.blue;
+          ctx.globalAlpha = n === 0 ? 1.0 : Math.max(0.18, 0.85 - n * 0.09);
+          ctx.beginPath();
+          ctx.arc(px, py, n === 0 ? 5.5 : 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
+
+        // Main vector & I/Q projections for sample n=0
+        const vx = cx + rPx * Math.cos(phRad);
+        const vy = cy - rPx * Math.sin(phRad);
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = c.ok;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(vx, vy); ctx.lineTo(vx, cy); ctx.stroke();
+        ctx.strokeStyle = c.blue;
+        ctx.beginPath(); ctx.moveTo(vx, vy); ctx.lineTo(cx, vy); ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(vx, vy); ctx.stroke();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "600 11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("I (Re)", cx + Rmax - 12, cy + 16);
+        ctx.fillText("Q (Im)", cx + 6, cy - Rmax - 4);
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "复平面旋转矢量 x[n]" : "Complex IQ Phasor x[n]", 44, 22);
+
+        // Right: Time-domain I[n] and Q[n]
+        const x0 = 310, y0 = 128, wPlot = W - x0 - 26, ampY = 80;
+        ctx.strokeStyle = c.axis;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0); ctx.lineTo(x0 + wPlot, y0);
+        ctx.moveTo(x0, y0 - ampY - 8); ctx.lineTo(x0, y0 + ampY + 8);
+        ctx.stroke();
+
+        const N = 64;
+        // I curve
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let n = 0; n < N; n++) {
+          const x = x0 + (n / (N - 1)) * wPlot;
+          const y = y0 - rNorm * ampY * Math.cos(phRad + n * dphi);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Q curve
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let n = 0; n < N; n++) {
+          const x = x0 + (n / (N - 1)) * wPlot;
+          const y = y0 - rNorm * ampY * Math.sin(phRad + n * dphi);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "时域波形 I[n] (红) & Q[n] (蓝)" : "Time-Domain I[n] (red) & Q[n] (blue)", x0 + 6, 22);
+        ctx.fillStyle = c.ink3;
+        ctx.font = "11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("n = 0 .. 63", x0 + wPlot - 72, y0 + ampY + 14);
+
+        const i0 = amp * Math.cos(phRad);
+        const q0 = amp * Math.sin(phRad);
+        if (LANG === "zh") {
+          iqReadout.innerHTML =
+            `<span>功率 = <b>${pDbm.toFixed(1)} dBm</b> (${pMw.toFixed(3)} mW)</span>` +
+            `<span>幅值 |x| = <b>${amp.toFixed(3)} √mW</b></span>` +
+            `<span>x[0] = ${i0.toFixed(3)} ${q0 >= 0 ? "+" : "−"} j${Math.abs(q0).toFixed(3)}</span>` +
+            `<span>频偏 Δf = <b>${cfoKhz >= 0 ? "+" : ""}${cfoKhz} kHz</b> (每样点转 ${(dphi * 180 / Math.PI).toFixed(1)}°)</span>`;
+        } else {
+          iqReadout.innerHTML =
+            `<span>Power = <b>${pDbm.toFixed(1)} dBm</b> (${pMw.toFixed(3)} mW)</span>` +
+            `<span>|x| = <b>${amp.toFixed(3)} √mW</b></span>` +
+            `<span>x[0] = ${i0.toFixed(3)} ${q0 >= 0 ? "+" : "−"} j${Math.abs(q0).toFixed(3)}</span>` +
+            `<span>CFO Δf = <b>${cfoKhz >= 0 ? "+" : ""}${cfoKhz} kHz</b> (${(dphi * 180 / Math.PI).toFixed(1)}°/sample)</span>`;
+        }
+      }
+
+      if (iqPwr) {
+        [iqPwr, iqPhase, iqCfo].forEach(el => el.addEventListener("input", drawIqWidget));
+        drawIqWidget();
+      }
+
+      // ================================================================
+      // Widget 2: QAM Constellation, EVM & CPE Interactive Playground
+      // ================================================================
+      const qamCanvas = document.getElementById("qamCanvas");
+      const qamSnr = document.getElementById("qamSnr");
+      const qamCpe = document.getElementById("qamCpe");
+      const qamReadout = document.getElementById("qamReadout");
+      const qamBtns = Array.from(document.querySelectorAll("[data-qam-mod]"));
+      let currentQam = 16;
+
+      function drawQamWidget() {
+        if (!qamCanvas) return;
+        const ctx = qamCanvas.getContext("2d");
+        const c = themeColors();
+        const W = qamCanvas.width, H = qamCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const snrDb = parseFloat(qamSnr.value);
+        const cpeDeg = parseFloat(qamCpe.value);
+        const cpeRad = cpeDeg * Math.PI / 180;
+        const sigma = Math.pow(10, -snrDb / 20) / Math.SQRT2;
+
+        const mSide = Math.round(Math.sqrt(currentQam));
+        const maxOdd = mSide - 1;
+        const norm = 1 / Math.sqrt((2 / 3) * (currentQam - 1));
+        const limDb = currentQam === 4 ? -10 : (currentQam === 16 ? -16 : -25);
+
+        const cx = 185, cy = 148, scale = 104;
+        // Grid & axes
+        ctx.strokeStyle = c.axis;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 140, cy); ctx.lineTo(cx + 140, cy);
+        ctx.moveTo(cx, cy - 125); ctx.lineTo(cx, cy + 125);
+        ctx.stroke();
+
+        // Ideal grid points
+        const ideals = [];
+        for (let ix = -maxOdd; ix <= maxOdd; ix += 2) {
+          for (let iy = -maxOdd; iy <= maxOdd; iy += 2) {
+            ideals.push([ix * norm, iy * norm]);
+          }
+        }
+
+        // Generate received points & compute exact EVM (against sliced nearest ideal, matching wifi_ofdm_rx.cpp!)
+        const rng = mulberry32(4242 + currentQam);
+        let errSq = 0, refSq = 0;
+        const nPts = currentQam === 4 ? 120 : (currentQam === 16 ? 240 : 384);
+        const cosC = Math.cos(cpeRad), sinC = Math.sin(cpeRad);
+        let sampleZoom = null;
+
+        for (let i = 0; i < nPts; i++) {
+          const ideal = ideals[i % ideals.length];
+          const nx = randn(rng) * sigma;
+          const ny = randn(rng) * sigma;
+          const rx0 = ideal[0] + nx;
+          const ry0 = ideal[1] + ny;
+          const rx = rx0 * cosC - ry0 * sinC;
+          const ry = rx0 * sinC + ry0 * cosC;
+
+          // Hard slicer (same PAM formula as wifi_qam.cpp!)
+          const sx = Math.max(-maxOdd, Math.min(maxOdd, 2 * Math.floor((rx / norm) * 0.5) + 1)) * norm;
+          const sy = Math.max(-maxOdd, Math.min(maxOdd, 2 * Math.floor((ry / norm) * 0.5) + 1)) * norm;
+          const dx = rx - sx, dy = ry - sy;
+          errSq += dx * dx + dy * dy;
+          refSq += sx * sx + sy * sy;
+
+          ctx.fillStyle = c.brand;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.arc(cx + rx * scale, cy - ry * scale, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (i === 0) sampleZoom = { rx, ry, sx, sy };
+        }
+        ctx.globalAlpha = 1.0;
+
+        // Draw ideal crosses on top
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 1.4;
+        for (const [ix, iy] of ideals) {
+          const px = cx + ix * scale, py = cy - iy * scale;
+          ctx.beginPath();
+          ctx.moveTo(px - 3.5, py); ctx.lineTo(px + 3.5, py);
+          ctx.moveTo(px, py - 3.5); ctx.lineTo(px, py + 3.5);
+          ctx.stroke();
+        }
+
+        const evmRms = Math.sqrt(errSq / Math.max(1e-12, refSq));
+        const evmDb = 20 * Math.log10(Math.max(1e-6, evmRms));
+        const evmPct = evmRms * 100;
+        const pass = evmDb <= limDb;
+
+        // Right panel: Zoomed error vector explanation + EVM thermometer bar
+        const rxBox = 375;
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12.5px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "EVM 直观几何 & IEEE 合格门限" : "EVM Geometry & IEEE Pass Limit", rxBox, 28);
+
+        // Bar scale from -40 dB to 0 dB
+        const bx = rxBox, by = 52, bw = W - rxBox - 28, bh = 22;
+        ctx.fillStyle = c.grid;
+        ctx.fillRect(bx, by, bw, bh);
+        const limFrac = (limDb + 40) / 40;
+        ctx.fillStyle = c.ok;
+        ctx.globalAlpha = 0.25;
+        ctx.fillRect(bx, by, bw * limFrac, bh);
+        ctx.globalAlpha = 1.0;
+
+        // Current EVM marker
+        const evmClamped = Math.max(-40, Math.min(0, evmDb));
+        const evmX = bx + ((evmClamped + 40) / 40) * bw;
+        ctx.fillStyle = pass ? c.ok : c.danger;
+        ctx.fillRect(bx, by + 4, Math.max(2, evmX - bx), bh - 8);
+
+        // Limit line
+        const limX = bx + limFrac * bw;
+        ctx.strokeStyle = c.danger;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(limX, by - 5); ctx.lineTo(limX, by + bh + 5); ctx.stroke();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("-40 dB", bx, by + bh + 18);
+        ctx.fillText(`Limit ${limDb} dB`, Math.max(bx + 42, limX - 36), by - 9);
+        ctx.fillText("0 dB", bx + bw - 28, by + bh + 18);
+
+        // Zoomed vector inset
+        const zx = rxBox + 95, zy = 188, zScale = 58;
+        ctx.strokeStyle = c.grid;
+        ctx.strokeRect(rxBox, 110, bw, 152);
+        const ix0 = 0.72, iy0 = 0.72;
+        const rot = cpeRad;
+        const errAng = 0.55;
+        const errMag = Math.min(0.45, evmRms * 1.35);
+        const pxIdeal = zx + ix0 * zScale, pyIdeal = zy - iy0 * zScale;
+        const rxDemo = (ix0 * Math.cos(rot) - iy0 * Math.sin(rot)) + errMag * Math.cos(errAng);
+        const ryDemo = (ix0 * Math.sin(rot) + iy0 * Math.cos(rot)) + errMag * Math.sin(errAng);
+        const pxRx = zx + rxDemo * zScale, pyRx = zy - ryDemo * zScale;
+
+        // Origin -> Ideal
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(zx, zy); ctx.lineTo(pxIdeal, pyIdeal); ctx.stroke();
+        // Origin -> Rx
+        ctx.strokeStyle = c.brand;
+        ctx.beginPath(); ctx.moveTo(zx, zy); ctx.lineTo(pxRx, pyRx); ctx.stroke();
+        // Error vector
+        ctx.strokeStyle = c.danger;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(pxIdeal, pyIdeal); ctx.lineTo(pxRx, pyRx); ctx.stroke();
+
+        ctx.fillStyle = c.blue; ctx.beginPath(); ctx.arc(pxIdeal, pyIdeal, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = c.brand; ctx.beginPath(); ctx.arc(pxRx, pyRx, 4, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "11.5px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "蓝点 = 理想星座 ẑ" : "Blue = Ideal ẑ", rxBox + 14, 130);
+        ctx.fillText(LANG === "zh" ? "橙点 = 实测符号 z" : "Orange = Received z", rxBox + 14, 148);
+        ctx.fillStyle = c.danger;
+        ctx.fillText(LANG === "zh" ? "红线 = 误差矢量 e = z − ẑ" : "Red = Error Vector e = z − ẑ", rxBox + 14, 166);
+        ctx.fillStyle = c.ink3;
+        ctx.fillText(LANG === "zh" ? "拖动 CPE 滑块观察整张图旋转！" : "Drag CPE slider to watch whole cloud spin!", rxBox + 14, 248);
+
+        if (LANG === "zh") {
+          qamReadout.innerHTML =
+            `<span>调制: <b>${currentQam === 4 ? "QPSK" : currentQam + "-QAM"}</b></span>` +
+            `<span>EVM_RMS_DB = <b>${evmDb.toFixed(2)} dB</b></span>` +
+            `<span>EVM_RMS_PCT = <b>${evmPct.toFixed(2)} %</b></span>` +
+            `<span>IEEE 限值 ≤ ${limDb} dB → <span class="${pass ? "badge-ok" : "badge-fail"}">${pass ? "PASS 通过" : "FAIL 超标"}</span></span>`;
+        } else {
+          qamReadout.innerHTML =
+            `<span>Mod: <b>${currentQam === 4 ? "QPSK" : currentQam + "-QAM"}</b></span>` +
+            `<span>EVM_RMS_DB = <b>${evmDb.toFixed(2)} dB</b></span>` +
+            `<span>EVM_RMS_PCT = <b>${evmPct.toFixed(2)} %</b></span>` +
+            `<span>IEEE Limit ≤ ${limDb} dB → <span class="${pass ? "badge-ok" : "badge-fail"}">${pass ? "PASS" : "FAIL"}</span></span>`;
+        }
+      }
+
+      if (qamCanvas) {
+        qamBtns.forEach(b => {
+          b.addEventListener("click", () => {
+            currentQam = parseInt(b.getAttribute("data-qam-mod"), 10);
+            qamBtns.forEach(x => x.classList.toggle("active", x === b));
+            drawQamWidget();
+          });
+        });
+        [qamSnr, qamCpe].forEach(el => el.addEventListener("input", drawQamWidget));
+        drawQamWidget();
+      }
+
+      // ================================================================
+      // Widget 3: Bluetooth GFSK Eye, Δf1/Δf2 & ISI-Subtracted Drift
+      // ================================================================
+      const gfskCanvas = document.getElementById("gfskCanvas");
+      const gfskCfo = document.getElementById("gfskCfo");
+      const gfskDrift = document.getElementById("gfskDrift");
+      const gfskSubIsi = document.getElementById("gfskSubIsi");
+      const gfskReadout = document.getElementById("gfskReadout");
+      const gfskBtns = Array.from(document.querySelectorAll("[data-gfsk-pat]"));
+      let currentPat = "f1";
+
+      function buildBits(pat) {
+        if (pat === "f1") return [1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0];
+        if (pat === "f2") return [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0];
+        // Unbalanced PRBS9-like excerpt showing why ISI subtraction matters!
+        return [1,1,1,0,1,0,0,1,1,1,1,0,0,0,1,0,0,0,0,1,1,0,1,1];
+      }
+
+      function drawGfskWidget() {
+        if (!gfskCanvas) return;
+        const ctx = gfskCanvas.getContext("2d");
+        const c = themeColors();
+        const W = gfskCanvas.width, H = gfskCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const bits = buildBits(currentPat);
+        const cfoKhz = parseFloat(gfskCfo.value);
+        const driftKhz = parseFloat(gfskDrift.value);
+        const showRes = gfskSubIsi.checked;
+
+        // Build BT=0.5 Gaussian frequency curve (BLE 1M nominal +/-250 kHz)
+        const sps = 12;
+        const peakDev = 250; // kHz (BLE 1M h=0.5)
+        const total = bits.length * sps;
+        const sigma = 0.265 * sps; // BT=0.5 equivalent Gaussian width
+        const modCurve = new Float64Array(total);
+        const totCurve = new Float64Array(total);
+
+        for (let b = 0; b < bits.length; b++) {
+          const sym = bits[b] ? 1 : -1;
+          const center = b * sps + sps / 2;
+          for (let n = Math.max(0, center - 2 * sps); n < Math.min(total, center + 2 * sps); n++) {
+            const dt = (n - center) / sps;
+            // Approximate erf-shaped pulse for BT=0.5
+            const g = Math.exp(-0.5 * Math.pow(dt / 0.36, 2));
+            modCurve[n] += sym * peakDev * g;
+          }
+        }
+        // Normalize plateau height to ~250 kHz for 1111 runs
+        for (let n = 0; n < total; n++) {
+          modCurve[n] *= 0.88;
+          const driftNow = driftKhz * (n / total);
+          totCurve[n] = modCurve[n] + cfoKhz + driftNow;
+        }
+
+        // Compute 5th/95th percentile CFO
+        const sorted = Array.from(totCurve).sort((a, b) => a - b);
+        const p05 = sorted[Math.floor(sorted.length * 0.05)];
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        const estCfo = 0.5 * (p05 + p95);
+
+        const padL = 56, padR = 22, padT = 26, padB = 34;
+        const pw = W - padL - padR, ph = H - padT - padB;
+        const fMin = -400, fMax = 400;
+        const yOf = f => padT + ((fMax - f) / (fMax - fMin)) * ph;
+        const xOf = n => padL + (n / (total - 1)) * pw;
+
+        // Grid lines
+        ctx.strokeStyle = c.grid;
+        ctx.lineWidth = 1;
+        [-300, -200, -100, 0, 100, 200, 300].forEach(f => {
+          const y = yOf(f);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+          ctx.fillStyle = c.ink3;
+          ctx.font = "10.5px ui-monospace, SF Mono, monospace";
+          ctx.fillText(`${f > 0 ? "+" : ""}${f}`, 8, y + 3.5);
+        });
+        ctx.fillStyle = c.ink2;
+        ctx.fillText("kHz", 12, 16);
+
+        // Coarse CFO midpoint line
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(padL, yOf(estCfo)); ctx.lineTo(padL + pw, yOf(estCfo)); ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Instantaneous frequency curve
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let n = 0; n < total; n++) {
+          const x = xOf(n), y = yOf(totCurve[n]);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Symbol center sampling dots + bit labels
+        let symDevs = [];
+        for (let b = 0; b < bits.length; b++) {
+          const idx = b * sps + Math.floor(sps / 2);
+          const x = xOf(idx), y = yOf(totCurve[idx]);
+          symDevs.push(Math.abs(totCurve[idx] - estCfo));
+          ctx.fillStyle = bits[b] ? c.ok : c.purple;
+          ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = c.ink2;
+          ctx.font = "600 10.5px ui-monospace, SF Mono, monospace";
+          ctx.fillText(String(bits[b]), x - 3, H - 12);
+        }
+
+        // Optional ISI-subtracted residual line (exposing pure CFO + Drift!)
+        if (showRes) {
+          ctx.strokeStyle = c.ok;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          for (let n = 0; n < total; n++) {
+            const x = xOf(n), y = yOf(totCurve[n] - modCurve[n]);
+            if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+
+        const meanDev = symDevs.reduce((a, b) => a + b, 0) / symDevs.length;
+        const patLabel = currentPat === "f1" ? "11110000 (Δf1)" : (currentPat === "f2" ? "10101010 (Δf2)" : "PRBS9");
+        if (LANG === "zh") {
+          gfskReadout.innerHTML =
+            `<span>码型: <b>${patLabel}</b></span>` +
+            `<span>5%/95% 粗 CFO 虚线 = <b>${estCfo >= 0 ? "+" : ""}${estCfo.toFixed(1)} kHz</b></span>` +
+            `<span>符号平均频偏 = <b>±${meanDev.toFixed(1)} kHz</b></span>` +
+            `<span>${showRes ? '<span class="badge-ok">绿线 = 扣除高斯 ISI 后的真实频漂斜线</span>' : '勾选“扣除高斯 ISI”可直观看见隐藏的真实频漂'}</span>`;
+        } else {
+          gfskReadout.innerHTML =
+            `<span>Pattern: <b>${patLabel}</b></span>` +
+            `<span>5%/95% Coarse CFO = <b>${estCfo >= 0 ? "+" : ""}${estCfo.toFixed(1)} kHz</b></span>` +
+            `<span>Mean |Dev| = <b>±${meanDev.toFixed(1)} kHz</b></span>` +
+            `<span>${showRes ? '<span class="badge-ok">Green = True carrier drift after Gaussian ISI subtraction</span>' : 'Toggle "Subtract Gaussian ISI" to expose true carrier drift'}</span>`;
+        }
+      }
+
+      if (gfskCanvas) {
+        gfskBtns.forEach(b => {
+          b.addEventListener("click", () => {
+            currentPat = b.getAttribute("data-gfsk-pat");
+            gfskBtns.forEach(x => x.classList.toggle("active", x === b));
+            drawGfskWidget();
+          });
+        });
+        [gfskCfo, gfskDrift, gfskSubIsi].forEach(el => el.addEventListener("input", drawGfskWidget));
+        drawGfskWidget();
+      }
+
+      btn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("astrolabe_theory_theme", next);
+        syncThemeBtn();
+        drawIqWidget();
+        drawQamWidget();
+        drawGfskWidget();
+      });
+    })();
+  </script>
+
+</body>
+</html>

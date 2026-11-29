@@ -17,23 +17,39 @@ struct PowerStats {
 
 // Vectorized computation of mean(|x|^2) and max(|x|^2) over calibrated IQ samples.
 [[nodiscard]] PowerStats compute_power_stats_mw(std::span<const ComplexF> iq) noexcept;
+[[nodiscard]] PowerStats compute_power_stats_mw_scalar(std::span<const ComplexF> iq) noexcept;
 
-// Fused single-pass RX linear calibration kernel:
+// Fused single-pass RX linear calibration kernel (NEON + AVX2 + Scalar):
 //   x_dc = x - dc_offset
 //   I_out = m00 * x_dc.I + m01 * x_dc.Q
 //   Q_out = m10 * x_dc.I + m11 * x_dc.Q
-// Eliminates redundant memory passes by fusing DC removal, 2x2 IQ imbalance correction,
-// and amplitude scaling (including hardware gain + fixture path loss) into one SIMD loop.
 void apply_rx_linear_cal_inplace(std::span<ComplexF> iq,
                                  ComplexF dc_offset,
                                  float m00,
                                  float m01,
                                  float m10,
                                  float m11) noexcept;
+void apply_rx_linear_cal_inplace_scalar(std::span<ComplexF> iq,
+                                        ComplexF dc_offset,
+                                        float m00,
+                                        float m01,
+                                        float m10,
+                                        float m11) noexcept;
 
-// Vectorized real window multiplication: out[i] = in[i] * win[i].
+// Vectorized real window multiplication (NEON + AVX2 + Scalar): out[i] = in[i] * win[i].
 void apply_real_window(std::span<const ComplexF> in,
                        std::span<const float> win,
                        std::span<ComplexF> out) noexcept;
+void apply_real_window_scalar(std::span<const ComplexF> in,
+                              std::span<const float> win,
+                              std::span<ComplexF> out) noexcept;
+
+// High-speed complex NCO frequency shift in-place:
+//   iq[n] *= exp(j * (initial_phase_rad + n * dphi_rad))
+// Uses block-reanchored complex phasor recurrence (10x faster than per-sample sin/cos
+// with < 1e-14 rad phase drift).
+void frequency_shift_inplace(std::span<ComplexF> iq,
+                             double dphi_rad,
+                             double initial_phase_rad = 0.0) noexcept;
 
 } // namespace astrolabe::dsp

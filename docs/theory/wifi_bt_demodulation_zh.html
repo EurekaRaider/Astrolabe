@@ -1,0 +1,2818 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wi-Fi 与蓝牙基带解调完全图解及 Astrolabe 源码精读</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #FAF9F5;
+      --sidebar-bg: #F3F1EA;
+      --surface: #FFFFFF;
+      --subtle: #F3F1EB;
+      --hover-bg: #EAE7DE;
+      --hairline: #E7E4DA;
+      --hairline-strong: #D5D0C3;
+      --ink: #1C1B18;
+      --ink-2: #5A574E;
+      --ink-3: #8D887D;
+      --brand: #C96442;
+      --brand-soft: rgba(201, 100, 66, 0.11);
+      --ok: #2B7A57;
+      --ok-soft: rgba(43, 122, 87, 0.10);
+      --warn: #B06D10;
+      --warn-soft: rgba(176, 109, 16, 0.12);
+      --danger: #BF3B35;
+      --danger-soft: rgba(191, 59, 53, 0.10);
+      --blue: #2F649B;
+      --blue-soft: rgba(47, 100, 155, 0.10);
+      --purple: #6F4E9C;
+      --purple-soft: rgba(111, 78, 156, 0.10);
+      --code-bg: #F4F2EC;
+      --eq-bg: #FBF9F4;
+      --shadow-card: 0 1px 2px rgba(28, 25, 20, 0.03), 0 8px 24px -16px rgba(28, 25, 20, 0.09);
+    }
+    html[data-theme="dark"] {
+      --canvas: #191816;
+      --sidebar-bg: #141311;
+      --surface: #22211E;
+      --subtle: #1B1A17;
+      --hover-bg: #2B2925;
+      --hairline: #2E2C27;
+      --hairline-strong: #403D36;
+      --ink: #EFECE5;
+      --ink-2: #B3AEA2;
+      --ink-3: #807B70;
+      --brand: #DA7756;
+      --brand-soft: rgba(218, 119, 86, 0.16);
+      --ok: #52AD82;
+      --ok-soft: rgba(82, 173, 126, 0.14);
+      --warn: #DEA03C;
+      --warn-soft: rgba(222, 160, 60, 0.15);
+      --danger: #E0635D;
+      --danger-soft: rgba(224, 99, 93, 0.15);
+      --blue: #6EA8E0;
+      --blue-soft: rgba(110, 168, 224, 0.15);
+      --purple: #B193DC;
+      --purple-soft: rgba(177, 147, 220, 0.15);
+      --code-bg: #181714;
+      --eq-bg: #1E1D1A;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px -16px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout { display: flex; min-height: 100vh; }
+
+    /* Sidebar TOC */
+    .sidebar {
+      width: 284px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--hairline);
+      padding: 20px 15px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .brand-sub { font-size: 11.5px; color: var(--ink-3); }
+
+    .toc-group-label {
+      font-size: 10.8px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin: 10px 8px 4px;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 5px 10px;
+      border-radius: 7px;
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 12.8px;
+      line-height: 1.38;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .toc-list a:hover { background: var(--hover-bg); color: var(--ink); }
+    .toc-list a.active {
+      background: var(--surface);
+      color: var(--brand);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+    .toc-list a.sub { padding-left: 22px; font-size: 12px; color: var(--ink-3); }
+    .toc-list a.sub:hover, .toc-list a.sub.active { color: var(--brand); }
+
+    /* Main Column */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 52px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--hairline);
+      background: color-mix(in srgb, var(--canvas) 90%, transparent);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .breadcrumb {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .breadcrumb a { color: var(--ink-2); text-decoration: none; }
+    .breadcrumb a:hover { color: var(--brand); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+    }
+    .pill-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .pill-btn.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFBF8;
+    }
+
+    .article {
+      width: 100%;
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 36px 40px 96px;
+    }
+
+    h1, h2, h3, h4 {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", "STSong", serif;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      scroll-margin-top: 72px;
+    }
+    h1 { font-size: 32px; line-height: 1.24; margin: 0 0 12px; font-weight: 600; }
+    h2 {
+      font-size: 24px;
+      line-height: 1.3;
+      margin: 54px 0 18px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid var(--hairline);
+      font-weight: 600;
+    }
+    h3 { font-size: 18.5px; line-height: 1.35; margin: 34px 0 12px; font-weight: 600; }
+    h4 { font-size: 15.5px; line-height: 1.4; margin: 22px 0 8px; font-weight: 600; font-family: inherit; }
+    p { margin: 0 0 14px; }
+    ul, ol { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: var(--shadow-card);
+      margin-bottom: 28px;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--brand);
+      background: var(--brand-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hero-lead { font-size: 15.5px; color: var(--ink-2); margin: 0 0 18px; }
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      border-top: 1px solid var(--hairline);
+      padding-top: 14px;
+    }
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin: 18px 0 6px;
+    }
+    .roadmap-item {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .roadmap-item strong { display: block; color: var(--brand); margin-bottom: 3px; font-size: 13.5px; }
+
+    /* Code */
+    code {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 14px 18px;
+      overflow-x: auto;
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.6px;
+      line-height: 1.56;
+      margin: 12px 0 18px;
+    }
+    pre code { background: none; border: none; padding: 0; font-size: inherit; }
+    .c-cmt { color: var(--ok); }
+    .c-kw { color: var(--brand); font-weight: 600; }
+    .c-fn { color: var(--blue); }
+
+    /* Beginner Intuition & Worked Example Boxes */
+    .intuition {
+      border-radius: 12px;
+      padding: 15px 19px;
+      margin: 14px 0 18px;
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--hairline));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in srgb, var(--ok-soft) 55%, var(--surface));
+    }
+    .intuition-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      color: var(--ok);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .example-box {
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin: 14px 0 18px;
+      border: 1px dashed color-mix(in srgb, var(--purple) 45%, var(--hairline));
+      background: color-mix(in srgb, var(--purple-soft) 45%, var(--surface));
+      font-size: 14px;
+    }
+    .example-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--purple);
+      margin-bottom: 6px;
+    }
+
+    /* Mathematical Formula Blocks */
+    .eq {
+      background: var(--eq-bg);
+      border: 1px solid var(--hairline);
+      border-left: 3.5px solid var(--brand);
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin: 14px 0 18px;
+      overflow-x: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-family: "Cambria Math", "STIX Two Math", "Iowan Old Style", "Times New Roman", serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    .eq-body { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .eq-num { font-family: "SF Mono", ui-monospace, monospace; font-size: 12px; color: var(--ink-3); flex-shrink: 0; }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 3px;
+      line-height: 1.15;
+    }
+    .frac .num { border-bottom: 1px solid currentColor; padding: 0 4px 2px; font-size: 0.92em; }
+    .frac .den { padding: 2px 4px 0; font-size: 0.92em; }
+    .math-var { font-style: italic; }
+
+    /* Citations */
+    a.cite {
+      display: inline-block;
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      padding: 2px 5px;
+      margin: 0 1px;
+      border-radius: 4px;
+      background: var(--blue-soft);
+      color: var(--blue);
+      text-decoration: none;
+      vertical-align: super;
+    }
+    a.cite:hover { background: var(--blue); color: #fff; }
+
+    /* Callouts */
+    .callout {
+      border-radius: 12px;
+      padding: 15px 18px;
+      margin: 16px 0 20px;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout.info { border-left: 3.5px solid var(--blue); background: color-mix(in srgb, var(--blue-soft) 45%, var(--surface)); }
+    .callout.info .callout-title { color: var(--blue); }
+    .callout.warn { border-left: 3.5px solid var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.danger { border-left: 3.5px solid var(--danger); background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface)); }
+    .callout.danger .callout-title { color: var(--danger); }
+
+    /* Interactive Playground Widgets */
+    .widget-card {
+      background: var(--surface);
+      border: 1.5px solid color-mix(in srgb, var(--brand) 38%, var(--hairline));
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 20px 0 26px;
+      box-shadow: var(--shadow-card);
+    }
+    .widget-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .widget-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--brand);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .widget-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      margin-bottom: 14px;
+      font-size: 12.8px;
+      color: var(--ink-2);
+    }
+    .widget-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .widget-controls input[type="range"] {
+      accent-color: var(--brand);
+      width: 120px;
+      cursor: pointer;
+    }
+    .btn-group { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .widget-canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+      border: 1px solid var(--hairline);
+      background: var(--eq-bg);
+    }
+    .widget-readout {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--subtle);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 12.2px;
+      color: var(--ink);
+    }
+    .badge-ok { color: var(--ok); font-weight: 700; }
+    .badge-fail { color: var(--danger); font-weight: 700; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 22px;
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.3px; line-height: 1.5; }
+    th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+    th { background: var(--subtle); font-weight: 600; font-size: 12.3px; color: var(--ink-2); white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+
+    /* SVG Diagrams */
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 18px 20px 14px;
+      margin: 18px 0 26px;
+      box-shadow: var(--shadow-card);
+      overflow-x: auto;
+    }
+    .diagram-caption { font-size: 12.6px; color: var(--ink-3); text-align: center; margin-top: 10px; }
+    svg.flow {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+    }
+    svg.flow .box { fill: var(--subtle); stroke: var(--hairline-strong); stroke-width: 1.25; rx: 8; }
+    svg.flow .box-brand { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-blue { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-danger { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-purple { fill: var(--purple-soft); stroke: var(--purple); stroke-width: 1.5; rx: 8; }
+    svg.flow .lbl { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: middle; }
+    svg.flow .lbl-l { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: start; }
+    svg.flow .sub { fill: var(--ink-2); font-size: 10.4px; text-anchor: middle; }
+    svg.flow .sub-l { fill: var(--ink-2); font-size: 10.4px; text-anchor: start; }
+    svg.flow .mono-s { fill: var(--ink); font-family: "SF Mono", ui-monospace, monospace; font-size: 10.5px; text-anchor: middle; }
+    svg.flow .arrow { stroke: var(--ink-3); stroke-width: 1.5; fill: none; }
+    svg.flow .arrow-brand { stroke: var(--brand); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-ok { stroke: var(--ok); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-blue { stroke: var(--blue); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-danger { stroke: var(--danger); stroke-width: 1.8; fill: none; }
+    svg.flow .dash { stroke-dasharray: 4 3; }
+    svg.flow .axis { stroke: var(--hairline-strong); stroke-width: 1.2; fill: none; }
+
+    /* Step Cards */
+    .step-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin: 16px 0 26px; }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .step-tag { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14.8px; }
+    .step-num {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--brand);
+      color: #fff;
+      font-size: 12px;
+      font-family: "SF Mono", ui-monospace, monospace;
+    }
+    .step-file { font-family: "SF Mono", ui-monospace, monospace; font-size: 11.8px; color: var(--ink-3); }
+
+    /* Collapsible Details */
+    details.deep-dive {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 10px 15px;
+      margin: 12px 0 18px;
+    }
+    details.deep-dive summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--blue);
+      user-select: none;
+    }
+    details.deep-dive[open] summary { margin-bottom: 10px; }
+
+    /* References */
+    .ref-list { list-style: none; padding: 0; margin: 16px 0 0; display: flex; flex-direction: column; gap: 10px; }
+    .ref-list li {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 13.4px;
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+    }
+    .ref-id { font-family: "SF Mono", ui-monospace, monospace; font-size: 12px; font-weight: 600; color: var(--blue); flex-shrink: 0; min-width: 34px; }
+    .ref-list a { color: var(--brand); text-decoration: none; word-break: break-all; }
+    .ref-list a:hover { text-decoration: underline; }
+
+    @media (max-width: 980px) {
+      .layout { flex-direction: column; }
+      .sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--hairline); }
+      .article { padding: 24px 18px 64px; }
+      .topbar { padding: 0 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-bar">
+        <div class="brand-badge">A</div>
+        <div>
+          <div class="brand-title">Astrolabe Theory</div>
+          <div class="brand-sub">Wi-Fi &amp; Bluetooth 解调完全图解</div>
+        </div>
+      </div>
+      <nav aria-label="文档目录">
+
+        <div class="toc-group-label">零基础入门与公共底座</div>
+        <ul class="toc-list">
+          <li><a href="#sec-contract">0. 从零看懂 IQ 数据与公共底座</a></li>
+          <li><a class="sub" href="#iq-basics">0.1 什么是 IQ？旋转指针直觉</a></li>
+          <li><a class="sub" href="#iq-playground">0.2 交互实验室：拖动看 IQ 旋转</a></li>
+          <li><a class="sub" href="#baseband-contract">0.3 神圣基带契约 (√mW) 与公共 DSP</a></li>
+        </ul>
+
+        <div class="toc-group-label">第一部分 · Wi-Fi 解调原理</div>
+        <ul class="toc-list">
+          <li><a href="#sec-wifi-theory">1. Wi-Fi 解调原理（由浅入深）</a></li>
+          <li><a class="sub" href="#wifi-frames">1.1 什么是 OFDM？历代 Wi-Fi 帧结构</a></li>
+          <li><a class="sub" href="#wifi-sync">1.2 找包头、粗/细频偏与精定时</a></li>
+          <li><a class="sub" href="#wifi-sig">1.3 对暗号：盲识别 11a–11be</a></li>
+          <li><a class="sub" href="#wifi-mimo">1.4 MIMO 解混与极坐标插值魔法</a></li>
+          <li><a class="sub" href="#wifi-evm">1.5 导频 CPE/SCO、EVM 与交互实验室</a></li>
+          <li><a class="sub" href="#wifi-fec">1.6 比特纠错：Viterbi 与 LDPC 译码</a></li>
+          <li><a class="sub" href="#wifi-sem">1.7 频谱模板 (SEM) 与多段拼接</a></li>
+          <li><a class="sub" href="#wifi-11b">1.8 802.11b 四次方剥离魔法</a></li>
+          <li><a class="sub" href="#wifi-metrics">1.9 Wi-Fi 18 项指标速查与排障指南</a></li>
+        </ul>
+
+        <div class="toc-group-label">第二部分 · Wi-Fi 源码精读</div>
+        <ul class="toc-list">
+          <li><a href="#sec-wifi-code">2. Wi-Fi 代码逐函数精读</a></li>
+          <li><a class="sub" href="#wifi-func-map">2.1 源码文件与函数地图</a></li>
+          <li><a class="sub" href="#wifi-walkthrough">2.2 原理 → 源码逐行对照</a></li>
+          <li><a class="sub" href="#wifi-gotchas">2.3 工程师最易踩的 6 个坑</a></li>
+        </ul>
+
+        <div class="toc-group-label">第三部分 · 蓝牙解调原理</div>
+        <ul class="toc-list">
+          <li><a href="#sec-bt-theory">3. 蓝牙 BR / EDR / BLE 原理</a></li>
+          <li><a class="sub" href="#bt-phy">3.1 蓝牙家族与空中包结构</a></li>
+          <li><a class="sub" href="#bt-spec">3.2 突发检测、20 dB 带宽与 ACP</a></li>
+          <li><a class="sub" href="#bt-gfsk">3.3 GFSK 鉴频、Δf1/Δf2、频漂与交互实验室</a></li>
+          <li><a class="sub" href="#bt-coded">3.4 BLE Coded (S=2/S=8) 远距编码解码</a></li>
+          <li><a class="sub" href="#bt-edr">3.5 经典 EDR 差分星座与 DEVM</a></li>
+          <li><a class="sub" href="#bt-metrics">3.6 蓝牙全指标速查与排障指南</a></li>
+        </ul>
+
+        <div class="toc-group-label">第四部分 · 蓝牙源码精读</div>
+        <ul class="toc-list">
+          <li><a href="#sec-bt-code">4. 蓝牙代码逐函数精读</a></li>
+          <li><a class="sub" href="#bt-func-map">4.1 源码文件与函数地图</a></li>
+          <li><a class="sub" href="#bt-walkthrough">4.2 原理 → 源码逐行对照</a></li>
+          <li><a class="sub" href="#bt-gotchas">4.3 工程师最易踩的 5 个坑</a></li>
+        </ul>
+
+        <div class="toc-group-label">权威出处</div>
+        <ul class="toc-list">
+          <li><a href="#sec-refs">5. 17 篇 IEEE / 蓝牙标准与论文链接</a></li>
+        </ul>
+
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <a href="../../README.md">Astrolabe</a>
+          <span>/</span>
+          <a href="../architecture/README.md">Docs</a>
+          <span>/</span>
+          <span>Theory (中文图解版)</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="pill-btn" href="wifi_bt_demodulation_en.html">English Version →</a>
+          <button class="pill-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+        </div>
+      </header>
+
+      <article class="article">
+
+        <section class="hero">
+          <span class="hero-kicker">Zero-to-Pro Visual Guide · DSP Theory &amp; C++23 Walkthrough</span>
+          <h1>Wi-Fi 与蓝牙基带解调完全图解：从零基础直觉到 Astrolabe 源码精读</h1>
+          <p class="hero-lead">
+            这份文档专为<strong>既想彻底听懂通信原理的初学者</strong>、又想<strong>逐行吃透工业级 C++23 解调源码的射频/DSP 工程师</strong>编写。
+            每一章都按<strong>「生活直觉 → 图解与交互实验 → 数学公式与算例 → 真实源码对照 → 工程避坑」</strong>五步展开，覆盖 Wi-Fi 1–7（802.11b/a/g/n/ac/ax/be）与蓝牙（BR / EDR / BLE 1M &amp; 2M &amp; Coded）全套解调链路。
+          </p>
+          <div class="roadmap-grid">
+            <div class="roadmap-item"><strong>16 张高清矢量图解</strong>IQ 旋转、帧结构、决策树、极坐标插值、LDPC 缓冲、SEM、GFSK、DEVM 一图看懂。</div>
+            <div class="roadmap-item"><strong>3 个离线交互实验室</strong>亲手拖动滑块玩转 IQ 旋转、QAM/EVM/CPE 星座图、GFSK Δf1/Δf2 与频漂。</div>
+            <div class="roadmap-item"><strong>逐行注释 C++23 源码</strong>把每个公式精确映射到 Astrolabe 真实函数，连浮点防 UB 细节都不放过。</div>
+            <div class="roadmap-item"><strong>17 篇权威标准与论文</strong>全部配备真实可点击的 IEEE / Bluetooth SIG / DOI 永久链接。</div>
+          </div>
+          <div class="hero-meta">
+            <span><strong>代码基线：</strong><code>astrolabe_std_wifi</code> · <code>astrolabe_std_bt</code> · <code>astrolabe_dsp</code></span>
+            <span><strong>核心契约：</strong><code>CalibratedIqBurst</code>（单位：√mW）</span>
+            <span><strong>离线可用：</strong>零外网依赖 · 明暗主题自适应</span>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 0 ==================== -->
+        <h2 id="sec-contract">0. 从零看懂 IQ 数据与公共数学底座</h2>
+
+        <h3 id="iq-basics">0.1 什么是 IQ 数据？用“旋转时钟指针”一分钟看懂</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：为什么无线电接收机吐出来的是“复数” I + jQ？</div>
+          <p>
+            想象一根在圆盘上匀速逆时针旋转的<strong>时钟指针</strong>：你在右侧和下方各打一束手电筒。
+            <strong>I（同相分量 In-phase）</strong>是指针投在水平地面上的影子长度，<strong>Q（正交分量 Quadrature）</strong>是指针投在竖直墙面上的影子高度。
+            把这两个数拼成一个复数 <code>x[n] = I[n] + j·Q[n]</code>，这一瞬间无线电波的全部秘密就全装进去了：
+          </p>
+          <ul>
+            <li><strong>指针有多长（模长 |x| = √(I² + Q²)）</strong> → 代表信号有多强；它的平方 <code>I² + Q²</code> 就是瞬时功率！</li>
+            <li><strong>指针指着几点钟（相位 θ = atan2(Q, I)）</strong> → 用来携带数字信息（比如指向 4 个角就是 QPSK，指向 4096 个格子就是 Wi-Fi 7 的 4096-QAM！）。</li>
+            <li><strong>指针转得有多快（相邻两拍的角度差 Δθ）</strong> → 就是<strong>频率</strong>！顺时针转是负频率（−Δf），逆时针转是正频率（+Δf）。蓝牙 GFSK 就是靠让指针“一会儿逆时针加速代表 1，一会儿顺时针反转代表 0”来传数据的！</li>
+          </ul>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 245" width="905" height="245" role="img" aria-label="图 0-1：初学者秒懂 IQ 复数信号 —— 幅度是功率、夹角是相位、转速就是频率偏差">
+    <defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ink-3);"/>
+  </marker>
+  <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--brand);"/>
+  </marker>
+  <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ok);"/>
+  </marker>
+  <marker id="arrD" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--danger);"/>
+  </marker>
+</defs>
+    <text class="lbl" x="180" y="22">复平面上的“旋转时钟指针”</text>
+    <circle cx="170" cy="136" r="82" fill="none" stroke="var(--hairline-strong)" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <line class="axis" x1="65" y1="136" x2="285" y2="136"/>
+    <line class="axis" x1="170" y1="36" x2="170" y2="232"/>
+    <text class="mono-s" x="280" y="152">I (Re)</text>
+    <text class="mono-s" x="196" y="46">Q (Im)</text>
+    <!-- Projections -->
+    <line x1="234" y1="84" x2="234" y2="136" stroke="var(--ok)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="234" y1="84" x2="170" y2="84" stroke="var(--blue)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <!-- Vector -->
+    <line class="arrow-brand" x1="170" y1="136" x2="232" y2="86" marker-end="url(#arrB)"/>
+    <circle cx="234" cy="84" r="4.5" fill="var(--brand)"/>
+    <!-- Rotation arc -->
+    <path d="M 205 136 A 35 35 0 0 0 198 114" fill="none" stroke="var(--warn)" stroke-width="1.8"/>
+    <path d="M 244 74 A 92 92 0 0 0 212 52" fill="none" stroke="var(--purple)" stroke-width="1.6" marker-end="url(#arr)"/>
+    <text class="sub-l" x="242" y="88" style="fill:var(--brand);font-weight:600">半径 |x| = √mW</text>
+    <text class="sub-l" x="206" y="128" style="fill:var(--warn)">夹角 θ[n]</text>
+    <text class="sub-l" x="220" y="52" style="fill:var(--purple)">转速 = 2πΔf / fs</text>
+    <text class="sub" x="202" y="152" style="fill:var(--ok)">I[n]</text>
+    <text class="sub" x="148" y="88" style="fill:var(--blue)">Q[n]</text>
+
+    <!-- Right Panel: Cosine & Sine Waveforms -->
+    <text class="lbl" x="635" y="22">指针投影形成两条正交波形</text>
+    <rect class="box" x="395" y="38" width="490" height="190"/>
+    <line class="axis" x1="418" y1="132" x2="865" y2="132"/>
+    <line class="axis" x1="418" y1="54" x2="418" y2="212"/>
+    <!-- Cosine (I) -->
+    <path d="M 418 74 C 446 74, 468 190, 502 190 C 536 190, 558 74, 592 74 C 626 74, 648 190, 682 190 C 716 190, 738 74, 772 74 C 806 74, 828 190, 862 190" fill="none" stroke="var(--brand)" stroke-width="2.4"/>
+    <!-- Sine (Q) -->
+    <path d="M 418 132 C 446 74, 468 74, 502 132 C 536 190, 558 190, 592 132 C 626 74, 648 74, 682 132 C 716 190, 738 190, 772 132 C 806 74, 828 74, 862 132" fill="none" stroke="var(--blue)" stroke-width="2.4"/>
+    <text class="sub-l" x="430" y="64" style="fill:var(--brand);font-weight:600">水平影子 I = |x|cosθ</text>
+    <text class="sub-l" x="655" y="64" style="fill:var(--blue);font-weight:600">竖直影子 Q = |x|sinθ</text>
+    <text class="sub" x="640" y="216">为什么必须同时要 I 和 Q？只看 I 分辨不出顺时针(+Δf)还是逆时针(−Δf)旋转！</text>
+  </svg>
+  <div class="diagram-caption">图 0-1：初学者秒懂 IQ 复数信号 —— 幅度是功率、夹角是相位、转速就是频率偏差</div>
+</div>
+
+        <h3 id="iq-playground">0.2 交互实验室 ①：亲手拖动滑块看 IQ 旋转与功率换算</h3>
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ 离线交互实验：IQ 复平面指针 &amp; 时域波形（1 MSps 演示）</span>
+          </div>
+          <div class="widget-controls">
+            <label>功率 (dBm): <input id="iqPwr" type="range" min="-20" max="10" step="0.5" value="0"></label>
+            <label>初始相位 θ₀: <input id="iqPhase" type="range" min="-180" max="180" step="5" value="35"></label>
+            <label>频偏 Δf (kHz): <input id="iqCfo" type="range" min="-120" max="120" step="5" value="35"></label>
+          </div>
+          <canvas id="iqCanvas" class="widget-canvas" width="900" height="256"></canvas>
+          <div id="iqReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="baseband-contract">0.3 「神圣基带契约」（√mW）与公共 DSP 积木</h3>
+        <p>
+          如果每个解调器都要自己去查“这是 USRP B200 还是 X410？接了多长的射频线？ADC 满量程是几伏？”，代码很快就会变成一团乱麻。
+          Astrolabe 用一道铁律把世界劈成两半：<strong>硬件层（HAL）负责把脏数据洗干净并换算成物理单位 √mW（均方根毫瓦）</strong>；门另一边的 Wi-Fi 与蓝牙解调器永远只面对纯净的 <code>CalibratedIqBurst</code>。
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 925 118" width="925" height="118" role="img" aria-label="图 0-2：Astrolabe「神圣基带契约」—— 硬件与校准留在门外，所有制式在 √mW 纯数学域闭合">
+    
+    <rect class="box" x="10" y="20" width="160" height="76"/>
+    <text class="lbl" x="90" y="48">SDR 裸 ADC IQ</text>
+    <text class="sub" x="90" y="68">满量程归一化复数</text>
+
+    <path class="arrow" d="M170 58 H215" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="220" y="14" width="236" height="88"/>
+    <text class="lbl" x="338" y="40">HAL + IHardwareCalibrator</text>
+    <text class="sub" x="338" y="59">DC 扣除 · 2×2 IQ 矩阵 · 2D 增益</text>
+    <text class="sub" x="338" y="77">治具线损 · 晶振 PPM (无锁 RCU)</text>
+
+    <path class="arrow" d="M456 58 H500" marker-end="url(#arr)"/>
+
+    <rect class="box-brand" x="505" y="14" width="185" height="88"/>
+    <text class="lbl" x="597" y="41">CalibratedIqBurst</text>
+    <text class="sub" x="597" y="60">单位：DUT 端口 √mW</text>
+    <text class="sub" x="597" y="78">|x[n]|² = 瞬时功率 (mW)</text>
+
+    <path class="arrow" d="M690 58 H735" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="740" y="20" width="175" height="76"/>
+    <text class="lbl" x="827" y="48">Wi-Fi / BT 纯解调器</text>
+    <text class="sub" x="827" y="68">零硬件耦合 · 纯数学指标</text>
+  </svg>
+  <div class="diagram-caption">图 0-2：Astrolabe「神圣基带契约」—— 硬件与校准留在门外，所有制式在 √mW 纯数学域闭合</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">P</span><sub>RMS, dBm</sub> = 10 log<sub>10</sub>
+            ( <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span></span></span>
+            ∑<sub><span class="math-var">n</span>=0</sub><sup><span class="math-var">N</span>−1</sup> |<span class="math-var">x</span>[<span class="math-var">n</span>]|<sup>2</sup> ) ,
+            &nbsp;&nbsp;&nbsp;
+            <span class="math-var">P</span><sub>Peak, dBm</sub> = 10 log<sub>10</sub> ( max<sub><span class="math-var">n</span></sub> |<span class="math-var">x</span>[<span class="math-var">n</span>]|<sup>2</sup> )
+          </div>
+          <span class="eq-num">(0.1)</span>
+        </div>
+
+        <div class="example-box">
+          <div class="example-title">🧮 手算小例子：√mW 到底有多好用？</div>
+          假设收到的复数样本模长恒为 <code>|x[n]| = 0.1 √mW</code>：那么每个样本的功率是 <code>0.1² = 0.01 mW</code>，套进式 (0.1) 就是 <code>10 × log10(0.01) = −20 dBm</code>。不需要 50 Ω 阻抗，不需要知道接收机增益设了多少 dB！
+        </div>
+
+        <p>Wi-Fi 与蓝牙解调共同站在 <code>astrolabe_dsp</code> 的 4 块高速积木上：</p>
+        <ul>
+          <li><strong>SIMD 功率统计与锚定频移</strong>（<code>src/dsp/simd_ops.cpp</code>）：<code>compute_power_stats_mw()</code> 用 ARM64 NEON / x86 AVX2 一趟算出平均与峰值功率；<code>frequency_shift_inplace()</code> 给整个数据包做频率搬移（相当于把转歪的指针掰回静止），每 256 个点（<code>kAnchorBlock = 256</code>）用精确 <code>cos/sin</code> 重新锚定，防止几十万个样本后浮点误差漂移。</li>
+          <li><strong>SIMD 滤波与脉冲成形</strong>（<code>src/dsp/fir_filter.cpp</code>）：<code>build_rrc_taps()</code> 构建单位能量根升余弦（RRC）匹配滤波器并显式保护 <i>t</i>=0 与 |4<i>αt</i>|=1 处除零奇点；<code>build_lowpass_fir()</code> 构建 Blackman 加窗低通；<code>convolve_same_real_fir()</code> 预先翻转抽头实现严格线性卷积。</li>
+          <li><strong>Welch 加窗功率谱（PSD）</strong>（<code>src/dsp/spectrum_stitcher.cpp</code>）<a class="cite" href="#ref-15">[15]</a><a class="cite" href="#ref-16">[16]</a>：<code>compute_segment_psd_dbm()</code> 用 50% 重叠周期 Hann 窗做多帧平均。由于 Hann 窗满足 ENBW = 1.5·Δ<i>f</i> 且 1/(∑<i>w</i>)<sup>2</sup> = 1.5/(<i>N</i>∑<i>w</i><sup>2</sup>)，同一条频谱同时保证单音 CW 绝对功率（mW）和每 RBW 格噪声功率双双无偏！</li>
+          <li><strong>多后端单精度 FFT</strong>（<code>src/dsp/fft.cpp</code>）：默认链接多线程安全的 <strong>FFTW3 (<code>libfftw3f</code>)</strong>，无库时自动回退 Apple <code>vDSP</code> 或内置 Radix-2 + Bluestein。</li>
+        </ul>
+
+        <!-- ==================== PART 1: WIFI THEORY ==================== -->
+        <h2 id="sec-wifi-theory">1. Wi-Fi 解调数学原理（由浅入深）</h2>
+
+        <h3 id="wifi-frames">1.1 什么是 OFDM？为什么 Wi-Fi 1 到 Wi-Fi 7 都要共用同一段“开场白”？</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：把高速数据拆成几百个“慢声细语的音符”</div>
+          <p>
+            如果在有回音的走廊里以极快语速喊话（单载波高速传输），前一个字的回声会撞烂后一个字（码间干扰 ISI）。
+            <strong>OFDM（正交频分复用）</strong>的妙招是：把一秒要说的话拆成 <strong>52 到 3,920 个不同音高（子载波）</strong>同时慢慢唱出来！
+            每个音符持续时间很长（3.2 μs 或 12.8 μs），而且在开头额外复制一小段尾巴贴在前面叫做<strong>循环前缀（CP / Guard Interval）</strong>——回声全都被吸收在这段保护区里，接收机切掉 CP 做一次 FFT，就能把几千个音符丝毫不串味地分拣出来！
+          </p>
+        </div>
+
+        <p>
+          为了不让老设备（如 Wi-Fi 4 路由器）把 Wi-Fi 7 信号当成噪声撞车，IEEE 802.11 规定所有 OFDM 帧最开头都必须发一段完全相同的 <strong>20 μs 传统前导码（L-STF 8 μs + L-LTF 8 μs + L-SIG 4 μs）</strong>，然后再按世代追加新信令与 MIMO 训练序列<a class="cite" href="#ref-1">[1]</a><a class="cite" href="#ref-2">[2]</a><a class="cite" href="#ref-3">[3]</a>：
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 262" width="915" height="262" role="img" aria-label="图 1-1：Wi-Fi 11a/g 到 Wi-Fi 7 (11be) 物理层帧结构时间轴对比 —— 前 20 μs 传统前导码完全兼容，后接各代信令与训练序列">
+    
+    <!-- Highlight legacy shared band -->
+    <rect x="112" y="12" width="234" height="236" rx="8" fill="var(--brand-soft)" stroke="var(--brand)" stroke-dasharray="4 3" stroke-width="1"/>
+    <text class="sub" x="229" y="26" style="fill:var(--brand);font-weight:600">后向兼容传统前导 (20 μs)</text>
+
+    <!-- Row 1: 11a/g -->
+    <text class="lbl-l" x="10" y="59">11a/g Non-HT</text>
+    <rect class="box-brand" x="118" y="38" width="76" height="32"/><text class="mono-s" x="156" y="58">L-STF 8μs</text>
+    <rect class="box-brand" x="196" y="38" width="76" height="32"/><text class="mono-s" x="234" y="58">L-LTF 8μs</text>
+    <rect class="box-warn" x="274" y="38" width="66" height="32"/><text class="mono-s" x="307" y="58">L-SIG 4μs</text>
+    <rect class="box-ok" x="342" y="38" width="560" height="32"/><text class="lbl" x="622" y="58">Non-HT Data (Δf=312.5 kHz · 4 μs/符号 · BPSK–64-QAM)</text>
+
+    <!-- Row 2: 11n -->
+    <text class="lbl-l" x="10" y="103">11n HT-MF</text>
+    <rect class="box-brand" x="118" y="82" width="76" height="32"/><text class="mono-s" x="156" y="102">L-STF</text>
+    <rect class="box-brand" x="196" y="82" width="76" height="32"/><text class="mono-s" x="234" y="102">L-LTF</text>
+    <rect class="box-warn" x="274" y="82" width="66" height="32"/><text class="mono-s" x="307" y="102">L-SIG</text>
+    <rect class="box-purple" x="342" y="82" width="106" height="32"/><text class="mono-s" x="395" y="102">HT-SIG1/2(QBPSK)</text>
+    <rect class="box-blue" x="450" y="82" width="64" height="32"/><text class="mono-s" x="482" y="102">HT-STF</text>
+    <rect class="box-blue" x="516" y="82" width="96" height="32"/><text class="mono-s" x="564" y="102">HT-LTF ×N</text>
+    <rect class="box-ok" x="614" y="82" width="288" height="32"/><text class="lbl" x="758" y="102">HT Data (20/40M · 1–4 流)</text>
+
+    <!-- Row 3: 11ac -->
+    <text class="lbl-l" x="10" y="147">11ac VHT</text>
+    <rect class="box-brand" x="118" y="126" width="76" height="32"/><text class="mono-s" x="156" y="146">L-STF</text>
+    <rect class="box-brand" x="196" y="126" width="76" height="32"/><text class="mono-s" x="234" y="146">L-LTF</text>
+    <rect class="box-warn" x="274" y="126" width="66" height="32"/><text class="mono-s" x="307" y="146">L-SIG</text>
+    <rect class="box-purple" x="342" y="126" width="114" height="32"/><text class="mono-s" x="399" y="146">VHT-SIG-A(B+Q)</text>
+    <rect class="box-blue" x="458" y="126" width="58" height="32"/><text class="mono-s" x="487" y="146">VHT-STF</text>
+    <rect class="box-blue" x="518" y="126" width="84" height="32"/><text class="mono-s" x="560" y="146">VHT-LTF×N</text>
+    <rect class="box-purple" x="604" y="126" width="64" height="32"/><text class="mono-s" x="636" y="146">VHT-SIGB</text>
+    <rect class="box-ok" x="670" y="126" width="232" height="32"/><text class="lbl" x="786" y="146">VHT Data (≤160M · 256QAM)</text>
+
+    <!-- Row 4: 11ax -->
+    <text class="lbl-l" x="10" y="191">11ax HE</text>
+    <rect class="box-brand" x="118" y="170" width="76" height="32"/><text class="mono-s" x="156" y="190">L-STF</text>
+    <rect class="box-brand" x="196" y="170" width="76" height="32"/><text class="mono-s" x="234" y="190">L-LTF</text>
+    <rect class="box-warn" x="274" y="170" width="66" height="32"/><text class="mono-s" x="307" y="190">L-SIG</text>
+    <rect class="box-warn" x="342" y="170" width="56" height="32"/><text class="mono-s" x="370" y="190">RL-SIG</text>
+    <rect class="box-purple" x="400" y="170" width="110" height="32"/><text class="mono-s" x="455" y="190">HE-SIG-A(+B)</text>
+    <rect class="box-blue" x="512" y="170" width="54" height="32"/><text class="mono-s" x="539" y="190">HE-STF</text>
+    <rect class="box-blue" x="568" y="170" width="102" height="32"/><text class="mono-s" x="619" y="190">1x/2x/4x HE-LTF</text>
+    <rect class="box-ok" x="672" y="170" width="230" height="32"/><text class="lbl" x="787" y="190">4× OFDM (12.8μs · 1024QAM)</text>
+
+    <!-- Row 5: 11be -->
+    <text class="lbl-l" x="10" y="235">11be EHT</text>
+    <rect class="box-brand" x="118" y="214" width="76" height="32"/><text class="mono-s" x="156" y="234">L-STF</text>
+    <rect class="box-brand" x="196" y="214" width="76" height="32"/><text class="mono-s" x="234" y="234">L-LTF</text>
+    <rect class="box-warn" x="274" y="214" width="66" height="32"/><text class="mono-s" x="307" y="234">L-SIG</text>
+    <rect class="box-warn" x="342" y="214" width="56" height="32"/><text class="mono-s" x="370" y="234">RL-SIG</text>
+    <rect class="box-purple" x="400" y="214" width="116" height="32"/><text class="mono-s" x="458" y="234">U-SIG + EHT-SIG</text>
+    <rect class="box-blue" x="518" y="214" width="58" height="32"/><text class="mono-s" x="547" y="234">EHT-STF</text>
+    <rect class="box-blue" x="578" y="214" width="96" height="32"/><text class="mono-s" x="626" y="234">2x/4x EHT-LTF</text>
+    <rect class="box-ok" x="676" y="214" width="226" height="32"/><text class="lbl" x="789" y="234">320MHz · 4096-QAM (MCS13)</text>
+  </svg>
+  <div class="diagram-caption">图 1-1：Wi-Fi 11a/g 到 Wi-Fi 7 (11be) 物理层帧结构时间轴对比 —— 前 20 μs 传统前导码完全兼容，后接各代信令与训练序列</div>
+</div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>标准 / 世代</th>
+                <th>带宽 (MHz)</th>
+                <th>调制与最高阶</th>
+                <th>FFT 大小 / 子载波间隔 Δ<i>f</i></th>
+                <th>循环前缀 GI</th>
+                <th>纠错编码 FEC</th>
+                <th>权威条款</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>802.11b</strong> (Wi-Fi 1)</td>
+                <td>22 (11 Mchips/s)</td>
+                <td>Barker-11 DBPSK/DQPSK, CCK (1–11 Mbps)</td>
+                <td>单载波 RRC (<i>α</i>=0.35)</td>
+                <td>—</td>
+                <td>Barker / CCK</td>
+                <td>802.11-2020 §16 <a class="cite" href="#ref-1">[1]</a></td>
+              </tr>
+              <tr>
+                <td><strong>802.11a/g</strong> (Wi-Fi 2/3)</td>
+                <td>20</td>
+                <td>BPSK–64-QAM (MCS 0–7)</td>
+                <td>64 / 312.5 kHz (3.2 μs)</td>
+                <td>0.8 μs</td>
+                <td>BCC (<i>K</i>=7)</td>
+                <td>802.11-2020 §17 <a class="cite" href="#ref-1">[1]</a></td>
+              </tr>
+              <tr>
+                <td><strong>802.11n</strong> (Wi-Fi 4)</td>
+                <td>20, 40</td>
+                <td>BPSK–64-QAM (MCS 0–31, 1–4 流)</td>
+                <td>64–128 / 312.5 kHz</td>
+                <td>0.8 / 0.4 μs</td>
+                <td>BCC / QC-LDPC</td>
+                <td>802.11-2020 §19 <a class="cite" href="#ref-1">[1]</a></td>
+              </tr>
+              <tr>
+                <td><strong>802.11ac</strong> (Wi-Fi 5)</td>
+                <td>20, 40, 80, 160</td>
+                <td>BPSK–256-QAM (MCS 0–9, 1–4 流)</td>
+                <td>64–512 / 312.5 kHz</td>
+                <td>0.8 / 0.4 μs</td>
+                <td>BCC / QC-LDPC</td>
+                <td>802.11-2020 §21 <a class="cite" href="#ref-1">[1]</a></td>
+              </tr>
+              <tr>
+                <td><strong>802.11ax</strong> (Wi-Fi 6)</td>
+                <td>20–160 + RU (26–996)</td>
+                <td>BPSK–1024-QAM (MCS 0–11, 1–4 流)</td>
+                <td>256–2048 / 78.125 kHz (12.8 μs)</td>
+                <td>0.8 / 1.6 / 3.2 μs</td>
+                <td>BCC / QC-LDPC + Tone Map</td>
+                <td>802.11ax-2021 §27 <a class="cite" href="#ref-2">[2]</a></td>
+              </tr>
+              <tr>
+                <td><strong>802.11be</strong> (Wi-Fi 7)</td>
+                <td>20–320 + RU</td>
+                <td>BPSK–<strong>4096-QAM</strong> (MCS 0–13, 1–4 流)</td>
+                <td>256–4096 / 78.125 kHz (12.8 μs)</td>
+                <td>0.8 / 1.6 / 3.2 μs</td>
+                <td>BCC / QC-LDPC + Tone Map</td>
+                <td>802.11be-2024 §36 <a class="cite" href="#ref-3">[3]</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>整个 Wi-Fi OFDM 接收机就像一条 10 道工序的精密装配线，每一道工序都在为下一道铺路：</p>
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 940 236" width="940" height="236" role="img" aria-label="图 1-2：Wi-Fi OFDM（11a/g/n/ac/ax/be）从校准多通道 IQ 到全部指标的 10 步解调流水线">
+    
+    <rect class="box-brand" x="10" y="16" width="135" height="66"/>
+    <text class="lbl" x="77" y="43">① 包边界检测</text><text class="sub" x="77" y="62">1.6 μs 滑窗包络</text>
+    <path class="arrow" d="M145 49 H175" marker-end="url(#arr)"/>
+
+    <rect class="box" x="180" y="16" width="160" height="66"/>
+    <text class="lbl" x="260" y="43">② 粗频偏估计</text><text class="sub" x="260" y="62">L-STF Schmidl-Cox</text>
+    <path class="arrow" d="M340 49 H370" marker-end="url(#arr)"/>
+
+    <rect class="box" x="375" y="16" width="165" height="66"/>
+    <text class="lbl" x="457" y="43">③ 精符号定时</text><text class="sub" x="457" y="62">L-LTF 双符号 FFT 互相关</text>
+    <path class="arrow" d="M540 49 H570" marker-end="url(#arr)"/>
+
+    <rect class="box" x="575" y="16" width="165" height="66"/>
+    <text class="lbl" x="657" y="43">④ 细频偏与全包纠偏</text><text class="sub" x="657" y="62">L-LTF Moose MLE</text>
+    <path class="arrow" d="M740 49 H770" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="775" y="16" width="155" height="66"/>
+    <text class="lbl" x="852" y="43">⑤ 传统信道 + SIG</text><text class="sub" x="852" y="62">盲识别 11a/n/ac/ax/be</text>
+
+    <path class="arrow" d="M852 82 V116 H97 V138" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="10" y="142" width="175" height="76"/>
+    <text class="lbl" x="97" y="168">⑥ MIMO 信道估计</text><text class="sub" x="97" y="186">P 矩阵 · 1x/2x 极坐标插值</text><text class="sub" x="97" y="203">正则 ZF/MMSE · 平坦度</text>
+    <path class="arrow" d="M185 180 H215" marker-end="url(#arr)"/>
+
+    <rect class="box" x="220" y="142" width="180" height="76"/>
+    <text class="lbl" x="310" y="168">⑦ 逐符号 FFT 与均衡</text><text class="sub" x="310" y="186">LO 泄漏 (DC 载波)</text><text class="sub" x="310" y="203">导频 CPE + SCO 跟踪</text>
+    <path class="arrow" d="M400 180 H430" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="435" y="142" width="165" height="76"/>
+    <text class="lbl" x="517" y="168">⑧ QAM 判决与 EVM</text><text class="sub" x="517" y="186">整体/分流/峰值 EVM</text><text class="sub" x="517" y="203">相位误差 · CLK PPM</text>
+    <path class="arrow" d="M600 180 H630" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="635" y="142" width="145" height="76"/>
+    <text class="lbl" x="707" y="168">⑨ FEC 与 FCS-32</text><text class="sub" x="707" y="186">Viterbi / 分层 LDPC</text><text class="sub" x="707" y="203">种子恢复 · A-MPDU</text>
+    <path class="arrow" d="M780 180 H810" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="815" y="142" width="115" height="76"/>
+    <text class="lbl" x="872" y="168">⑩ SEM 模板</text><text class="sub" x="872" y="186">Welch 100kHz</text><text class="sub" x="872" y="203">单段 / 多段拼接</text>
+  </svg>
+  <div class="diagram-caption">图 1-2：Wi-Fi OFDM（11a/g/n/ac/ax/be）从校准多通道 IQ 到全部指标的 10 步解调流水线</div>
+</div>
+
+        <h3 id="wifi-sync">1.2 包检测、两级载波频偏（CFO）与精定时同步</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：为什么要分“粗频偏”和“细频偏”两步测？</div>
+          <p>
+            发端和收端的晶振永远不可能绝对同频，差几十 kHz 就足以让所有子载波互相串台（载波间干扰 ICI）。
+            测频偏就像用秒表测旋转的钟表指针：<strong>间隔短（L-STF 每 0.8 μs 重复一次）</strong>，就算指针转得飞快也不会转过半圈发生“套圈误判”（测得宽，±625 kHz），但噪声影响稍大；
+            <strong>间隔长（L-LTF 每 3.2 μs 重复一次）</strong>，指针转的角度放大了 4 倍，读数精度暴增（测得准），但只能测 ±156.25 kHz 以内。
+            所以先用 L-STF 粗调把频偏拽到几 kHz 内，再用 L-LTF 精调到几十赫兹以内——既宽又准！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 256" width="915" height="256" role="img" aria-label="图 1-3：两级同步几何原理 —— L-STF 0.8 μs 短重复测粗频偏 (±625 kHz)，L-LTF 3.2 μs 长重复定精时刻并测细频偏 (±156.25 kHz)">
+    
+    <!-- Preamble Strip -->
+    <text class="lbl-l" x="26" y="28">时域接收前导序列 (20 μs)</text>
+    <rect class="box-brand" x="26" y="42" width="32" height="34"/><text class="mono-s" x="42" y="63">S0</text><rect class="box-brand" x="60" y="42" width="32" height="34"/><text class="mono-s" x="76" y="63">S1</text><rect class="box-brand" x="94" y="42" width="32" height="34"/><text class="mono-s" x="110" y="63">S2</text><rect class="box-brand" x="128" y="42" width="32" height="34"/><text class="mono-s" x="144" y="63">S3</text><rect class="box-brand" x="162" y="42" width="32" height="34"/><text class="mono-s" x="178" y="63">S4</text><rect class="box-brand" x="196" y="42" width="32" height="34"/><text class="mono-s" x="212" y="63">S5</text><rect class="box-brand" x="230" y="42" width="32" height="34"/><text class="mono-s" x="246" y="63">S6</text><rect class="box-brand" x="264" y="42" width="32" height="34"/><text class="mono-s" x="280" y="63">S7</text><rect class="box-brand" x="298" y="42" width="32" height="34"/><text class="mono-s" x="314" y="63">S8</text><rect class="box-brand" x="332" y="42" width="32" height="34"/><text class="mono-s" x="348" y="63">S9</text>
+    <rect class="box" x="370" y="42" width="66" height="34"/><text class="mono-s" x="403" y="63">GI2 1.6μs</text>
+    <rect class="box-blue" x="438" y="42" width="136" height="34"/><text class="lbl" x="506" y="63">L-LTF 1 (3.2 μs)</text>
+    <rect class="box-blue" x="576" y="42" width="136" height="34"/><text class="lbl" x="644" y="63">L-LTF 2 (3.2 μs)</text>
+    <rect class="box-warn" x="716" y="42" width="174" height="34"/><text class="lbl" x="803" y="63">L-SIG (4.0 μs)</text>
+
+    <!-- Lag D bracket under L-STF -->
+    <path class="arrow-brand" d="M 76 80 V 98 H 110 V 82" marker-end="url(#arrB)"/>
+    <text class="sub" x="195" y="114" style="fill:var(--brand);font-weight:600">① 粗 CFO：滞后 D = N_FFT/4 (0.8 μs) 自相关 → ±625 kHz</text>
+
+    <!-- Lag N_FFT bracket under L-LTF -->
+    <path class="arrow-blue" d="M 506 80 V 104 H 644 V 82" marker-end="url(#arr)"/>
+    <text class="sub" x="575" y="122" style="fill:var(--blue);font-weight:600">③ 细 CFO (Moose)：滞后 N_FFT (3.2 μs) 相位差 → ±156.25 kHz</text>
+
+    <!-- Correlation peak plot below -->
+    <rect class="box" x="26" y="138" width="864" height="106"/>
+    <text class="lbl-l" x="42" y="158">② 精定时互相关曲线 |c[m]| + |c[m + N_FFT]|（FFT 加速 O(N log N)）</text>
+    <line class="axis" x1="42" y1="224" x2="872" y2="224"/>
+    <!-- Noise floor + double spike + global peak right at x=438 (L-LTF1 start!) -->
+    <path d="M 42 220 L 290 219 L 302 204 L 314 219 L 424 218 L 438 164 L 452 218 L 564 218 L 576 196 L 590 218 L 870 220" fill="none" stroke="var(--ok)" stroke-width="2.4"/>
+    <line x1="438" y1="76" x2="438" y2="164" stroke="var(--ok)" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <circle cx="438" cy="164" r="4.5" fill="var(--ok)"/>
+    <text class="sub-l" x="448" y="176" style="fill:var(--ok);font-weight:600">精确锁定 lltf1_start！</text>
+    <text class="sub-l" x="594" y="198" style="fill:var(--ink-3)">次峰 (L-LTF2)</text>
+  </svg>
+  <div class="diagram-caption">图 1-3：两级同步几何原理 —— L-STF 0.8 μs 短重复测粗频偏 (±625 kHz)，L-LTF 3.2 μs 长重复定精时刻并测细频偏 (±156.25 kHz)</div>
+</div>
+
+        <ol>
+          <li><strong>滑窗能量包检测：</strong>计算 1.6 μs 滑动平均功率包络，找到超过峰值 −20 dB 的点后向前回溯到 −27 dB 的真实起跳沿，避免切伤 L-STF 头部。</li>
+          <li><strong>粗 CFO（Schmidl-Cox L-STF 自相关）<a class="cite" href="#ref-6">[6]</a>：</strong>L-STF 每隔 <i>D</i> = <i>N</i><sub>FFT</sub>/4（0.8 μs）完全重复一次。把样点 <i>y</i>[<i>i</i>+<i>D</i>] 乘上 <i>y</i><sup>*</sup>[<i>i</i>]，波形本身的调制相角正好抵消，只剩下固定频偏旋转角 2πΔ<i>f</i>·<i>D</i>/<i>f</i><sub>s</sub>。跨全部 <i>N</i><sub>RX</sub> 天线相干累加进一步压低噪声：
+            <div class="eq">
+              <div class="eq-body">
+                <span class="math-var">R</span><sub>STF</sub> = ∑<sub><span class="math-var">r</span>=0</sub><sup><span class="math-var">N</span><sub>RX</sub>−1</sup> ∑<sub><span class="math-var">i</span></sub> <span class="math-var">y</span><sub><span class="math-var">r</span></sub>[<span class="math-var">i</span> + <span class="math-var">D</span>] · <span class="math-var">y</span><sub><span class="math-var">r</span></sub><sup>*</sup>[<span class="math-var">i</span>],
+                &nbsp;&nbsp;&nbsp;
+                Δ<span class="math-var">f̂</span><sub>coarse</sub> =
+                <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π<span class="math-var">D</span></span></span>
+                · arg(<span class="math-var">R</span><sub>STF</sub>)
+              </div>
+              <span class="eq-num">(1.1)</span>
+            </div>
+          </li>
+          <li><strong>精符号定时（双符号 FFT 互相关）：</strong>先用粗频偏把前导段短暂掰正，再把已知的 3.2 μs L-LTF 模板 <i>r</i>[<i>k</i>] 沿时间轴滑动比对。因为 L-LTF 连续发了两遍（L-LTF1 和 L-LTF2），把相隔 <i>N</i><sub>FFT</sub> 的两个相关幅值相加，就会在 L-LTF1 的精确起点竖起一根鹤立鸡群的尖峰：
+            <div class="eq">
+              <div class="eq-body">
+                <span class="math-var">c</span>[<span class="math-var">m</span>] = IFFT( FFT(<span class="math-var">ỹ</span><sub>0</sub>) · FFT(<span class="math-var">r</span>)<sup>*</sup> ),
+                &nbsp;&nbsp;&nbsp;
+                <span class="math-var">m̂</span><sub>L-LTF1</sub> = arg max<sub><span class="math-var">m</span></sub> ( |<span class="math-var">c</span>[<span class="math-var">m</span>]| + |<span class="math-var">c</span>[<span class="math-var">m</span> + <span class="math-var">N</span><sub>FFT</sub>]| )
+              </div>
+              <span class="eq-num">(1.2)</span>
+            </div>
+          </li>
+          <li><strong>细 CFO（Moose L-LTF 最大似然估计）<a class="cite" href="#ref-7">[7]</a>：</strong>精确找到 L-LTF1 后，比较 L-LTF2 与 L-LTF1 相隔 3.2 μs 的相位差，提取残余细频偏并合并为 <code>FREQ_ERROR</code> = Δ<i>f̂</i><sub>coarse</sub> + Δ<i>f̂</i><sub>fine</sub>，一次性对全部天线全包去频偏：
+            <div class="eq">
+              <div class="eq-body">
+                Δ<span class="math-var">f̂</span><sub>fine</sub> =
+                <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π<span class="math-var">N</span><sub>FFT</sub></span></span>
+                · arg ( <span class="math-var">e</span><sup>−<span class="math-var">j</span> 2π Δ<span class="math-var">f̂</span><sub>coarse</sub> <span class="math-var">N</span><sub>FFT</sub>/<span class="math-var">f</span><sub>s</sub></sup> · ∑<sub><span class="math-var">r</span></sub> ∑<sub><span class="math-var">k</span>=0</sub><sup><span class="math-var">N</span><sub>FFT</sub>−1</sup> <span class="math-var">y</span><sub><span class="math-var">r</span></sub>[<span class="math-var">m̂</span> + <span class="math-var">N</span><sub>FFT</sub> + <span class="math-var">k</span>] <span class="math-var">y</span><sub><span class="math-var">r</span></sub><sup>*</sup>[<span class="math-var">m̂</span> + <span class="math-var">k</span>] )
+              </div>
+              <span class="eq-num">(1.3)</span>
+            </div>
+          </li>
+        </ol>
+
+        <h3 id="wifi-sig">1.3 对暗号：盲识别 Wi-Fi 世代与 SIG 信令解码</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：测试仪怎么在没人告诉它的情况下，一眼认出这是 Wi-Fi 4、5、6 还是 7？</div>
+          <p>
+            每一代新 Wi-Fi 都在 L-SIG 之后藏了一个巧妙的“无冲突暗号”：
+            Wi-Fi 4 (11n) 把后面两个符号都<strong>竖着发</strong>（旋转 90° 变成 QBPSK）；
+            Wi-Fi 5 (11ac) 先<strong>横着发一个</strong>再<strong>竖着发一个</strong>；
+            Wi-Fi 6/7 (11ax/11be) 则干脆把 L-SIG <strong>一字不差地再复读一遍</strong>（RL-SIG），并且故意把长度字段 <code>L_LENGTH</code> 除以 3 的余数定死——余 0 是 Wi-Fi 7，余 1 是 Wi-Fi 6 SU/TB，余 2 是 Wi-Fi 6 MU！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 312" width="920" height="312" role="img" aria-label="图 1-4：Wi-Fi 盲格式自动识别决策树 —— 像对暗号一样逐层分辨 11a/g、11n、11ac、11ax (SU/MU/TB) 与 11be">
+    
+    <!-- Root -->
+    <rect class="box-brand" x="345" y="12" width="230" height="48"/>
+    <text class="lbl" x="460" y="33">解码 L-SIG (48 音 BPSK)</text>
+    <text class="sub" x="460" y="50">校验偶校验位 · 提取 L_LENGTH</text>
+
+    <!-- Branch 1: RL-SIG corr > 0.85? -->
+    <path class="arrow" d="M460 60 V86" marker-end="url(#arr)"/>
+    <rect class="box-warn" x="305" y="90" width="310" height="44"/>
+    <text class="lbl" x="460" y="110">sym1 与 L-SIG 实部相关 > 0.85？(是否存在 RL-SIG)</text>
+    <text class="sub" x="460" y="126">同时补估边缘子载波 k = {−28, −27, +27, +28}</text>
+
+    <!-- YES -> Left (HE / EHT) -->
+    <path class="arrow-ok" d="M305 112 H185 V154" marker-end="url(#arrG)"/>
+    <text class="sub" x="242" y="106" style="fill:var(--ok);font-weight:700">是 (11ax / 11be)</text>
+
+    <rect class="box-purple" x="65" y="158" width="240" height="40"/>
+    <text class="lbl" x="185" y="182">检查 L_LENGTH % 3 暗号</text>
+
+    <path class="arrow" d="M110 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M185 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M260 198 V230" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="12" y="234" width="112" height="66"/>
+    <text class="mono-s" x="68" y="252">mod 3 == 0</text>
+    <text class="lbl" x="68" y="270">Wi-Fi 7 (11be)</text>
+    <text class="sub" x="68" y="287">U-SIG + EHT-SIG</text>
+
+    <rect class="box-ok" x="132" y="234" width="112" height="66"/>
+    <text class="mono-s" x="188" y="252">mod 3 == 2</text>
+    <text class="lbl" x="188" y="270">11ax HE MU</text>
+    <text class="sub" x="188" y="287">HE-SIG-A + B</text>
+
+    <rect class="box-ok" x="252" y="234" width="128" height="66"/>
+    <text class="mono-s" x="316" y="252">mod 3 == 1</text>
+    <text class="lbl" x="316" y="270">11ax HE SU/TB</text>
+    <text class="sub" x="316" y="287">B0=1 SU · B0=0 TB</text>
+
+    <!-- NO -> Right (QBPSK checks) -->
+    <path class="arrow-blue" d="M615 112 H715 V154" marker-end="url(#arr)"/>
+    <text class="sub" x="668" y="106" style="fill:var(--blue);font-weight:700">否 (测 QBPSK)</text>
+
+    <rect class="box-blue" x="550" y="158" width="330" height="40"/>
+    <text class="lbl" x="715" y="182">测量 sym1 / sym2 虚实能量比 (∑Im²/∑Re² > 1.5)</text>
+
+    <path class="arrow" d="M600 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M715 198 V230" marker-end="url(#arr)"/>
+    <path class="arrow" d="M830 198 V230" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="536" y="234" width="126" height="66"/>
+    <text class="mono-s" x="599" y="252">Q + Q</text>
+    <text class="lbl" x="599" y="270">Wi-Fi 4 (11n)</text>
+    <text class="sub" x="599" y="287">HT-SIG1/2 (CRC-8)</text>
+
+    <rect class="box-ok" x="668" y="234" width="126" height="66"/>
+    <text class="mono-s" x="731" y="252">B + Q</text>
+    <text class="lbl" x="731" y="270">Wi-Fi 5 (11ac)</text>
+    <text class="sub" x="731" y="287">VHT-SIG-A (CRC-8)</text>
+
+    <rect class="box" x="800" y="234" width="108" height="66"/>
+    <text class="mono-s" x="854" y="252">其他</text>
+    <text class="lbl" x="854" y="270">11a/g Non-HT</text>
+    <text class="sub" x="854" y="287">直接解 Data</text>
+
+    <!-- Mini BPSK vs QBPSK legend at bottom center -->
+    <rect class="box" x="394" y="216" width="128" height="84"/>
+    <text class="sub" x="458" y="232" style="font-weight:600">BPSK vs QBPSK</text>
+    <line class="axis" x1="406" y1="264" x2="450" y2="264"/><line class="axis" x1="428" y1="242" x2="428" y2="286"/>
+    <circle cx="414" cy="264" r="3.5" fill="var(--brand)"/><circle cx="442" cy="264" r="3.5" fill="var(--brand)"/>
+    <text class="sub" x="428" y="295">BPSK</text>
+    <line class="axis" x1="468" y1="264" x2="512" y2="264"/><line class="axis" x1="490" y1="242" x2="490" y2="286"/>
+    <circle cx="490" cy="250" r="3.5" fill="var(--purple)"/><circle cx="490" cy="278" r="3.5" fill="var(--purple)"/>
+    <text class="sub" x="490" y="295">QBPSK</text>
+  </svg>
+  <div class="diagram-caption">图 1-4：Wi-Fi 盲格式自动识别决策树 —— 像对暗号一样逐层分辨 11a/g、11n、11ac、11ax (SU/MU/TB) 与 11be</div>
+</div>
+
+        <p>
+          解码 L-SIG 与增强 SIG 前，接收机先平均 L-LTF1 与 L-LTF2 的 FFT，除以已知 BPSK 参考值并消除 20 MHz 子带相位旋转（40 MHz 为 {1, <i>j</i>}，80/160/320 MHz 为 {1, −1, −1, −1, …}），获得传统信道估计 <code>h_leg</code>。随后对所有 RX 天线与全部 20 MHz 子带做最大比合并（MRC）均衡，解交织后送入 64 状态 Viterbi 译码器校验偶校验位或 CRC-8 / CRC-4，读出精确的带宽、MCS、空间流数 <i>N</i><sub>STS</sub>、保护间隔 GI、LTF 压缩倍数（1×/2×/4×）、是否使用 LDPC 以及 OFDMA 资源单元（RU）位置。
+        </p>
+
+        <h3 id="wifi-mimo">1.4 MIMO 信道估计、1×/2× LTF 极坐标插值与正则化均衡</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：多根天线同时说话怎么分清谁是谁？为什么插值要走“圆弧”而不是“直线”？</div>
+          <p>
+            <strong>① MIMO 解混：</strong>想象两位歌手（流 0、流 1）同时对着两个麦克风（天线 0、天线 1）唱歌，录下来全混在一起了。
+            怎么分离？开唱前先做两秒彩排（LTF0 与 LTF1）：第一拍两人齐声唱 <code>[+1, +1]</code>，第二拍流 0 唱反调 <code>[−1, +1]</code>。
+            把两拍录音相加就消掉了流 0 只剩流 1，相减就消掉了流 1 只剩流 0——这就是 <strong>IEEE 正交 P 矩阵</strong>！测出每个麦克风对每位歌手的音量与延迟（信道矩阵 <strong>H</strong>），后面正式唱歌时把矩阵求逆（<strong>W</strong> = <strong>H</strong><sup>−1</sup>），就能把两位歌手的声音彻底分轨！<br>
+            <strong>② 极坐标插值：</strong>Wi-Fi 6/7 为了省时间，允许压缩训练序列（1×/2× LTF 只在偶数或 4 的倍数子载波上发导频），空着的频点需要靠左右邻居猜出来。
+            但 4×4 MIMO 有高达 −600 ns 的循环移位（CSD），信道相量在复平面圆周上转得飞快——如果直接把左右两个复数取平均（笛卡尔直线插值），中点会抄近路切进圆心内部导致<strong>幅度严重缩水</strong>，4096-QAM 的 EVM 会直接爆炸！而<strong>极坐标插值</strong>沿着圆弧取中点，幅度零塌陷、相位零误差。
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 256" width="920" height="256" role="img" aria-label="图 1-5：左：2×2 MIMO 正交 P 矩阵解耦出完整信道矩阵 H；右：为什么 1×/2× LTF 必须用极坐标沿弧插值（避免笛卡尔弦长塌陷）">
+    
+    <!-- Left panel: 2x2 MIMO -->
+    <rect class="box" x="10" y="10" width="445" height="236"/>
+    <text class="lbl" x="232" y="32">2×2 MIMO 训练与 P 矩阵正交分离</text>
+
+    <rect class="box-brand" x="30" y="54" width="84" height="36"/><text class="lbl" x="72" y="76">TX 流 0</text>
+    <rect class="box-blue" x="30" y="138" width="84" height="36"/><text class="lbl" x="72" y="160">TX 流 1</text>
+
+    <rect class="box-ok" x="234" y="54" width="84" height="36"/><text class="lbl" x="276" y="76">RX 天线 0</text>
+    <rect class="box-ok" x="234" y="138" width="84" height="36"/><text class="lbl" x="276" y="160">RX 天线 1</text>
+
+    <!-- 4 channel paths -->
+    <path class="arrow-brand" d="M114 72 L230 72" marker-end="url(#arrB)"/>
+    <path class="arrow-brand dash" d="M114 78 L230 150" marker-end="url(#arrB)"/>
+    <path class="arrow-blue dash" d="M114 150 L230 78" marker-end="url(#arr)"/>
+    <path class="arrow-blue" d="M114 156 L230 156" marker-end="url(#arr)"/>
+    <text class="mono-s" x="172" y="64">h₀₀</text>
+    <text class="mono-s" x="150" y="100">h₁₀</text>
+    <text class="mono-s" x="195" y="100">h₀₁</text>
+    <text class="mono-s" x="172" y="172">h₁₁</text>
+
+    <!-- P-matrix box -->
+    <rect class="box-purple" x="334" y="56" width="106" height="118"/>
+    <text class="lbl" x="387" y="78">正交 P 矩阵</text>
+    <text class="mono-s" x="387" y="100">LTF0: [+1, +1]</text>
+    <text class="mono-s" x="387" y="118">LTF1: [−1, +1]</text>
+    <text class="sub" x="387" y="142">相加→流1</text>
+    <text class="sub" x="387" y="158">相减→流0</text>
+
+    <text class="sub" x="232" y="206">解出 2×2 矩阵 H[k] 后，求 W = (HᴴH + λI)⁻¹Hᴴ 即可解混双流数据！</text>
+    <text class="sub" x="232" y="226" style="fill:var(--ink-3)">λ = 10⁻⁹ P̄_H 既防止求逆溢出，又不拉低 4096-QAM 的高信噪比精度</text>
+
+    <!-- Right panel: Polar vs Cartesian interpolation -->
+    <rect class="box" x="470" y="10" width="440" height="236"/>
+    <text class="lbl" x="690" y="32">1×/2× LTF 空缺子载波插值：极坐标 vs 笛卡尔</text>
+
+    <circle cx="620" cy="148" r="82" fill="none" stroke="var(--hairline-strong)" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <line class="axis" x1="524" y1="148" x2="716" y2="148"/>
+    <line class="axis" x1="620" y1="54" x2="620" y2="236"/>
+
+    <!-- Two populated tones H[k-1] at 20 deg and H[k+1] at 120 deg -->
+    <!-- r=82: 20 deg -> (620+77, 148-28) = (697, 120); 120 deg -> (620-41, 148-71) = (579, 77) -->
+    <!-- Midpoint Cartesian: ((697+579)/2, (120+77)/2) = (638, 98.5) (inside circle!) -->
+    <!-- Midpoint Polar at 70 deg: (620+28, 148-77) = (648, 71) (ON circle!) -->
+    <line x1="620" y1="148" x2="697" y2="120" stroke="var(--blue)" stroke-width="2"/>
+    <line x1="620" y1="148" x2="579" y2="77" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="697" cy="120" r="4.5" fill="var(--blue)"/>
+    <circle cx="579" cy="77" r="4.5" fill="var(--blue)"/>
+    <text class="mono-s" x="716" y="118">H[k−1]</text>
+    <text class="mono-s" x="556" y="72">H[k+1]</text>
+
+    <!-- Chord (Cartesian) -->
+    <line x1="697" y1="120" x2="579" y2="77" stroke="var(--danger)" stroke-width="1.8" stroke-dasharray="4 3"/>
+    <circle cx="638" cy="98" r="4.8" fill="var(--danger)"/>
+
+    <!-- Arc & Polar midpoint -->
+    <path d="M 697 120 A 82 82 0 0 0 579 77" fill="none" stroke="var(--ok)" stroke-width="2.6"/>
+    <line x1="620" y1="148" x2="648" y2="71" stroke="var(--ok)" stroke-width="2"/>
+    <circle cx="648" cy="71" r="5" fill="var(--ok)"/>
+
+    <!-- Explanations on right -->
+    <rect class="box-ok" x="734" y="56" width="164" height="66"/>
+    <text class="lbl" x="816" y="78" style="fill:var(--ok)">极坐标中点 (Astrolabe)</text>
+    <text class="sub" x="816" y="96">沿圆弧走，幅度 100% 精确</text>
+    <text class="sub" x="816" y="112">无惧 −600 ns CSD 陡斜率</text>
+
+    <rect class="box-danger" x="734" y="138" width="164" height="72"/>
+    <text class="lbl" x="816" y="160" style="fill:var(--danger)">笛卡尔平均 (错误)</text>
+    <text class="sub" x="816" y="178">切弦抄近路 → 半径塌陷</text>
+    <text class="sub" x="816" y="195">幅度乘 cos(Δφ/2) 毁 EVM!</text>
+  </svg>
+  <div class="diagram-caption">图 1-5：左：2×2 MIMO 正交 P 矩阵解耦出完整信道矩阵 H；右：为什么 1×/2× LTF 必须用极坐标沿弧插值（避免笛卡尔弦长塌陷）</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">Ĥ</span><sub><span class="math-var">r</span>,<span class="math-var">s</span></sub>[<span class="math-var">k</span>] =
+            <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span><sub>LTF</sub> · <span class="math-var">L</span><sub>xLTF</sub>[<span class="math-var">k</span>]</span></span>
+            ∑<sub><span class="math-var">m</span>=0</sub><sup><span class="math-var">N</span><sub>LTF</sub>−1</sup>
+            <span class="math-var">Y</span><sub><span class="math-var">r</span>,<span class="math-var">m</span></sub>[<span class="math-var">k</span>] · <span class="math-var">P</span><sub><span class="math-var">s</span>,<span class="math-var">m</span></sub> ,
+            &nbsp;&nbsp;&nbsp;
+            <strong>W</strong>[<span class="math-var">k</span>] = ( <strong>Ĥ</strong><sup>H</sup>[<span class="math-var">k</span>]<strong>Ĥ</strong>[<span class="math-var">k</span>] + <span class="math-var">λ</span><strong>I</strong> )<sup>−1</sup> <strong>Ĥ</strong><sup>H</sup>[<span class="math-var">k</span>]
+          </div>
+          <span class="eq-num">(1.4)</span>
+        </div>
+
+        <p>同时，跨所有激活子载波求信道总功率最大值与最小值之比，即得<strong>频谱平坦度</strong>：<code>Flatness_dB = 10 log10(max ‖Ĥ[k]‖² / min ‖Ĥ[k]‖²)</code>。</p>
+
+        <h3 id="wifi-evm">1.5 导频 CPE / SCO 联合跟踪、时钟 ppm、EVM 与交互实验室</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：导频就是每行数据里埋着的“校准灯塔”</div>
+          <p>
+            就算包头已经纠过频偏，射频本振的相位噪声仍会让每个 OFDM 符号发生微小的随机扭转（<strong>CPE</strong>，像整体转动方向盘）；
+            同时发/收两端的 ADC 采样时钟哪怕只差 20 ppm（百万分之二十），到了第 50 个符号，采样点也会慢慢滑偏——表现在频域里就是高频子载波比低频子载波转得更多，画成“相位 vs 子载波序号”是一条越来越陡的斜线（<strong>SCO</strong>）<a class="cite" href="#ref-8">[8]</a><a class="cite" href="#ref-9">[9]</a>！
+            于是每个符号里都插着 4 到 64 根已知内容（+1 或 −1）的<strong>导频子载波</strong>：看它们整体转了多少度就知道 CPE，看它们斜了多陡就知道 SCO，把所有符号的 SCO 斜率串起来做直线拟合，就能精确量出对端晶振快慢了几 ppm！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 242" width="920" height="242" role="img" aria-label="图 1-6：导频跟踪与星座判决解剖 —— (a) CPE 整体旋转；(b) SCO 随子载波线性倾斜且随符号累加测出 CLK_ERROR_PPM；(c) QAM 误差矢量 EVM 几何">
+    
+    <!-- Panel A: CPE -->
+    <rect class="box" x="10" y="12" width="278" height="218"/>
+    <text class="lbl" x="149" y="34">(a) 公共相位误差 CPE</text>
+    <line class="axis" x1="48" y1="126" x2="250" y2="126"/>
+    <line class="axis" x1="149" y1="48" x2="149" y2="200"/>
+    <!-- Ideal QPSK -->
+    <circle cx="195" cy="80" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="103" cy="80" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="103" cy="172" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <circle cx="195" cy="172" r="4.5" fill="none" stroke="var(--blue)" stroke-width="2"/>
+    <!-- Rotated QPSK (+18 deg) -->
+    <circle cx="179" cy="68" r="4.5" fill="var(--brand)"/>
+    <circle cx="91" cy="96" r="4.5" fill="var(--brand)"/>
+    <circle cx="119" cy="184" r="4.5" fill="var(--brand)"/>
+    <circle cx="207" cy="156" r="4.5" fill="var(--brand)"/>
+    <path d="M 195 80 A 65 65 0 0 0 182 70" fill="none" stroke="var(--warn)" stroke-width="2" marker-end="url(#arr)"/>
+    <text class="sub" x="149" y="216">所有子载波整体转同一角度 φ_CPE</text>
+
+    <!-- Panel B: SCO -->
+    <rect class="box" x="304" y="12" width="312" height="218"/>
+    <text class="lbl" x="460" y="34">(b) 采样时钟偏差 SCO → CLK_ERROR_PPM</text>
+    <line class="axis" x1="336" y1="126" x2="594" y2="126"/>
+    <line class="axis" x1="465" y1="54" x2="465" y2="196"/>
+    <text class="mono-s" x="582" y="140">+k</text>
+    <text class="mono-s" x="348" y="140">−k</text>
+    <text class="mono-s" x="484" y="62">Δθ</text>
+    <!-- Symbol 1 slope (gentle) -->
+    <line x1="348" y1="142" x2="582" y2="110" stroke="var(--blue)" stroke-width="2"/>
+    <!-- Symbol L slope (steeper) -->
+    <line x1="348" y1="176" x2="582" y2="76" stroke="var(--brand)" stroke-width="2.4"/>
+    <!-- Pilot dots on Symbol L -->
+    <circle cx="380" cy="162" r="4" fill="var(--brand)"/>
+    <circle cx="430" cy="141" r="4" fill="var(--brand)"/>
+    <circle cx="500" cy="111" r="4" fill="var(--brand)"/>
+    <circle cx="550" cy="90" r="4" fill="var(--brand)"/>
+    <text class="sub-l" x="520" y="118" style="fill:var(--blue)">符号 l=0</text>
+    <text class="sub-l" x="524" y="76" style="fill:var(--brand);font-weight:600">符号 l=L (斜率变陡!)</text>
+    <text class="sub" x="460" y="216">斜率随符号的增速 = 时钟快慢 ppm</text>
+
+    <!-- Panel C: EVM geometry -->
+    <rect class="box" x="632" y="12" width="278" height="218"/>
+    <text class="lbl" x="771" y="34">(c) 误差矢量 EVM 与相位误差</text>
+    <line class="axis" x1="658" y1="184" x2="884" y2="184"/>
+    <line class="axis" x1="678" y1="54" x2="678" y2="196"/>
+    <!-- Ideal vector -->
+    <line class="arrow-blue" x1="678" y1="184" x2="812" y2="86" marker-end="url(#arr)"/>
+    <!-- Rx vector -->
+    <line class="arrow-brand" x1="678" y1="184" x2="848" y2="114" marker-end="url(#arrB)"/>
+    <!-- Error vector -->
+    <line class="arrow-danger" x1="814" y1="84" x2="847" y2="112" marker-end="url(#arrD)"/>
+    <circle cx="814" cy="84" r="4.5" fill="var(--blue)"/>
+    <circle cx="850" cy="115" r="4.5" fill="var(--brand)"/>
+    <text class="sub-l" x="760" y="78" style="fill:var(--blue);font-weight:600">理想点 ẑ</text>
+    <text class="sub-l" x="854" y="124" style="fill:var(--brand);font-weight:600">实测 z</text>
+    <text class="sub-l" x="836" y="92" style="fill:var(--danger);font-weight:700">e = z − ẑ</text>
+    <!-- Phase angle arc -->
+    <path d="M 738 140 A 74 74 0 0 1 747 156" fill="none" stroke="var(--ok)" stroke-width="2"/>
+    <text class="sub-l" x="752" y="156" style="fill:var(--ok)">Δθ_err</text>
+    <text class="sub" x="771" y="216">EVM = √(∑|e|² / ∑|ẑ|²)</text>
+  </svg>
+  <div class="diagram-caption">图 1-6：导频跟踪与星座判决解剖 —— (a) CPE 整体旋转；(b) SCO 随子载波线性倾斜且随符号累加测出 CLK_ERROR_PPM；(c) QAM 误差矢量 EVM 几何</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">φ̂</span><sub>CPE,<span class="math-var">s</span></sub>(<span class="math-var">l</span>) = arg ( ∑<sub><span class="math-var">p</span></sub> <span class="math-var">Z</span><sub><span class="math-var">s</span></sub>[<span class="math-var">l</span>, <span class="math-var">k</span><sub><span class="math-var">p</span></sub>] · <span class="math-var">r</span><sub><span class="math-var">p</span></sub>(<span class="math-var">l</span>) ),
+            &nbsp;&nbsp;
+            <span class="math-var">α̂</span><sub>SCO,<span class="math-var">s</span></sub>(<span class="math-var">l</span>) =
+            <span class="frac"><span class="num">∑<sub><span class="math-var">p</span></sub> <span class="math-var">k</span><sub><span class="math-var">p</span></sub> · wrap(<span class="math-var">θ</span><sub><span class="math-var">p</span></sub> − <span class="math-var">φ̂</span><sub>CPE,<span class="math-var">s</span></sub>)</span><span class="den">∑<sub><span class="math-var">p</span></sub> <span class="math-var">k</span><sub><span class="math-var">p</span></sub><sup>2</sup></span></span>,
+            &nbsp;&nbsp;
+            CLK<sub>ppm</sub> = <span class="frac"><span class="num">d<span class="math-var">α̂</span><sub>SCO</sub>/d<span class="math-var">l</span></span><span class="den">2π Δ<span class="math-var">f</span> <span class="math-var">T</span><sub>sym</sub></span></span> × 10<sup>6</sup>
+          </div>
+          <span class="eq-num">(1.5)</span>
+        </div>
+
+        <p>把每个数据载波乘以 <i>e</i><sup>−<i>j</i>(<i>φ̂</i><sub>CPE,<i>s</i></sub> + <i>α̂</i><sub>SCO,<i>s</i></sub>·<i>k</i>)</sup> 掰正后，投到格雷编码 QAM 靶盘上找最近的理想点 <i>ẑ</i>，即可算出衡量射频发射质量的黄金指标 <strong>EVM（误差矢量幅度）</strong>、<strong>相位误差</strong>与<strong>本振泄漏（LO Leakage）</strong>：</p>
+
+        <div class="eq">
+          <div class="eq-body">
+            EVM<sub>RMS, dB</sub> = 20 log<sub>10</sub>
+            √( <span class="frac"><span class="num">∑ |<span class="math-var">z</span> − <span class="math-var">ẑ</span>|<sup>2</sup></span><span class="den">∑ |<span class="math-var">ẑ</span>|<sup>2</sup></span></span> ),
+            &nbsp;&nbsp;&nbsp;
+            LO_Leakage<sub>dB</sub> = 10 log<sub>10</sub>
+            ( <span class="frac"><span class="num">mean(|<span class="math-var">Y</span>[0]|<sup>2</sup>)</span><span class="den">mean<sub><span class="math-var">k</span>∈Data</sub>(|<span class="math-var">Y</span>[<span class="math-var">k</span>]|<sup>2</sup>)</span></span> )
+          </div>
+          <span class="eq-num">(1.6)</span>
+        </div>
+
+        <div class="example-box">
+          <div class="example-title">🧮 直观感受 EVM 的 dB 与百分比对照（记住这几个数字就秒懂产线报表）</div>
+          <strong>−10 dB = 31.6%</strong>（QPSK 底线） · <strong>−16 dB = 15.8%</strong>（16-QAM 底线） · <strong>−25 dB = 5.6%</strong>（64-QAM 底线） · <strong>−32 dB = 2.5%</strong>（256-QAM） · <strong>−35 dB = 1.78%</strong>（1024-QAM） · <strong>−38 dB = 1.26%</strong>（Wi-Fi 7 4096-QAM，每个点只允许歪 1.2%！）。
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ 离线交互实验 ②：QAM 星座图、EVM 与 CPE 旋转模拟器</span>
+            <div class="btn-group">
+              <button class="pill-btn" type="button" data-qam-mod="4">QPSK</button>
+              <button class="pill-btn active" type="button" data-qam-mod="16">16-QAM</button>
+              <button class="pill-btn" type="button" data-qam-mod="64">64-QAM</button>
+            </div>
+          </div>
+          <div class="widget-controls">
+            <label>信噪比 SNR (dB): <input id="qamSnr" type="range" min="10" max="40" step="0.5" value="24"></label>
+            <label>未补偿 CPE 旋转 (°): <input id="qamCpe" type="range" min="-20" max="20" step="0.5" value="0"></label>
+          </div>
+          <canvas id="qamCanvas" class="widget-canvas" width="900" height="288"></canvas>
+          <div id="qamReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="wifi-fec">1.6 端到端比特译码：BCC Viterbi、QC-LDPC 分层最小和与 FCS-32</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：为什么要大费周章把比特解出来校验 CRC？</div>
+          <p>
+            仅凭星座图“看起来像 64-QAM”并不足以证明链路完全正确（比如某个空间流顺序错了、交织参数错了或者导频转反了，星座点依然紧凑但全是错码！）。
+            把接收比特走完完整的逆交织 → 逆流解析 → 纠错译码（BCC 像在 64 座城市地图上找最短路径的 <strong>Viterbi 寻路</strong><a class="cite" href="#ref-11">[11]</a>；LDPC 像做巨型数独，校验方程之间互相传递“有多确信这个比特是 0 还是 1”的置信分数 <strong>LLR</strong><a class="cite" href="#ref-12">[12]</a><a class="cite" href="#ref-13">[13]</a>）→ 解扰 → 核对 32 位校验和 <code>FCS-32</code>，才能给出 100% 铁证如山的 <code>PAYLOAD_CRC_PASS = 1</code>！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 248" width="920" height="248" role="img" aria-label="图 1-7：从 QAM 硬判决比特到 FCS-32 完整校验链，以及 QC-LDPC 码字 LLR 钉死缓冲区布局">
+    
+    <!-- Top flow -->
+    <rect class="box-brand" x="10" y="22" width="120" height="58"/>
+    <text class="lbl" x="70" y="47">QAM 反映射</text>
+    <text class="sub" x="70" y="65">demap_qam_bits</text>
+
+    <path class="arrow" d="M130 51 H160" marker-end="url(#arr)"/>
+
+    <rect class="box" x="165" y="22" width="145" height="58"/>
+    <text class="lbl" x="237" y="46">解交织 / 逆音调映射</text>
+    <text class="sub" x="237" y="64">BCC 或 LDPC D_TM</text>
+
+    <path class="arrow" d="M310 51 H340" marker-end="url(#arr)"/>
+
+    <rect class="box" x="345" y="22" width="124" height="58"/>
+    <text class="lbl" x="407" y="46">空间流逆解析</text>
+    <text class="sub" x="407" y="64">s = max(1, N_BPSC/2)</text>
+
+    <!-- Split to BCC and LDPC -->
+    <path class="arrow" d="M469 40 H494 V26 H512" marker-end="url(#arr)"/>
+    <path class="arrow" d="M469 62 H494 V92 H512" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="516" y="8" width="160" height="44"/>
+    <text class="lbl" x="596" y="27">BCC 64 状态 Viterbi</text>
+    <text class="sub" x="596" y="43">去打孔 {−1, 0, +1}</text>
+
+    <rect class="box-purple" x="516" y="66" width="160" height="48"/>
+    <text class="lbl" x="596" y="86">QC-LDPC 分层 Min-Sum</text>
+    <text class="sub" x="596" y="103">648/1296/1944 · α=0.75</text>
+
+    <path class="arrow" d="M676 30 H698 V56 H716" marker-end="url(#arr)"/>
+    <path class="arrow" d="M676 90 H698 V64 H716" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="720" y="22" width="190" height="72"/>
+    <text class="lbl" x="815" y="44">解扰种子 + FCS-32 校验</text>
+    <text class="sub" x="815" y="62">SERVICE 前 7 位反推种子</text>
+    <text class="sub" x="815" y="79">单 MPDU / A-MPDU 'N' 帧</text>
+
+    <!-- Bottom: LDPC LLR Buffer Anatomy -->
+    <rect class="box" x="10" y="132" width="900" height="106"/>
+    <text class="lbl-l" x="28" y="154">QC-LDPC 速率匹配还原：满长码字 LLR 缓冲区（正数 = 比特 0，负数 = 比特 1，0 = 擦除）</text>
+
+    <rect class="box-blue" x="28" y="168" width="260" height="38"/>
+    <text class="lbl" x="158" y="186">有效信息位 [0 .. k_cw−1]</text>
+    <text class="sub" x="158" y="200">接收比特 ±4.0f (+重复位累加)</text>
+
+    <rect class="box-ok" x="292" y="168" width="170" height="38"/>
+    <text class="lbl" x="377" y="186">缩短位 Shortened</text>
+    <text class="sub" x="377" y="200">钉死 +50.0f (已知恒 0)</text>
+
+    <rect class="box-purple" x="466" y="168" width="250" height="38"/>
+    <text class="lbl" x="591" y="186">未打孔校验位 [k₀ .. k₀+m_cw−1]</text>
+    <text class="sub" x="591" y="200">接收比特 ±4.0f (+重复位累加)</text>
+
+    <rect class="box-warn" x="720" y="168" width="172" height="38"/>
+    <text class="lbl" x="806" y="186">打孔位 Punctured</text>
+    <text class="sub" x="806" y="200">保持 0.0f (无先验擦除)</text>
+
+    <text class="sub" x="460" y="226" style="fill:var(--ink-2)">每轮分层校验更新后立查校验子 H·cᵀ == 0，全零即提前退出（最高 15 轮）</text>
+  </svg>
+  <div class="diagram-caption">图 1-7：从 QAM 硬判决比特到 FCS-32 完整校验链，以及 QC-LDPC 码字 LLR 钉死缓冲区布局</div>
+</div>
+
+        <h3 id="wifi-sem">1.7 IEEE 802.11 频谱发射模板（SEM）与宽带多段拼接</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：SEM 就像给发射机画的“车道实线”</div>
+          <p>
+            如果你的功放（PA）推得太猛开始非线性失真，信号能量就会像开出车道的汽车一样“溢到隔壁频道”（频谱再生 Spectral Regrowth），干扰邻居的 Wi-Fi。
+            IEEE 802.11 在信道两侧画了一道对称的红线（0 → −20 → −28 → −40 dBr），要求在 100 kHz 分辨率带宽下任何频点都不能越线。
+            遇到 Wi-Fi 7 320 MHz 信号时，完整模板横跨 <strong>3 × 320 = 960 MHz</strong>，连 USRP X410 单次 400 MHz 带宽也装不下——所以 Astrolabe 的 <code>SegmentedSpectrumStitcher</code> 自动把 960 MHz 切成左、中、右 3 段分别采完再拼成一条完整曲线，而且拍左右两边微弱的带外裙边时自动把接收机增益调高最多 +20 dB，把仪器底噪压下去，真正看清被测芯片的底子！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 915 282" width="915" height="282" role="img" aria-label="图 1-8：IEEE 802.11 频谱发射模板（SEM）折线门限与 3 段自适应重叠拼接（远端自动 +20 dB 增益压低底噪）">
+    
+    <line class="axis" x1="56" y1="210" x2="884" y2="210"/>
+    <line class="axis" x1="470" y1="26" x2="470" y2="214"/>
+    <text class="mono-s" x="470" y="18">0 Hz (fc)</text>
+    <text class="mono-s" x="34" y="54">0 dBr</text>
+    <text class="mono-s" x="30" y="114">−20 dBr</text>
+    <text class="mono-s" x="30" y="138">−28 dBr</text>
+    <text class="mono-s" x="30" y="176">−40 dBr</text>
+    <line x1="56" y1="50" x2="884" y2="50" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+    <line x1="56" y1="110" x2="884" y2="110" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+    <line x1="56" y1="172" x2="884" y2="172" stroke="var(--hairline)" stroke-dasharray="3 3"/>
+
+    <!-- SEM red limit line (symmetric around x=470) -->
+    <!-- f1=±85, f2=±115, f3=±215, f4=±325 -->
+    <path d="M 65 172 L 145 172 L 255 135 L 355 110 L 385 50 L 555 50 L 585 110 L 685 135 L 795 172 L 875 172" fill="none" stroke="var(--danger)" stroke-width="2.5"/>
+    <text class="sub-l" x="562" y="44" style="fill:var(--danger);font-weight:700">IEEE 802.11 SEM 红线</text>
+
+    <!-- Actual measured spectrum trace (passing inside mask) -->
+    <path d="M 65 202 L 160 198 L 265 178 L 352 146 L 388 64 L 415 56 L 470 54 L 525 58 L 552 64 L 588 144 L 675 176 L 780 198 L 875 202" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2"/>
+
+    <!-- Margin arrow -->
+    <line x1="588" y1="112" x2="588" y2="142" stroke="var(--ok)" stroke-width="2" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub-l" x="596" y="130" style="fill:var(--ok);font-weight:700">裕量 Margin > 0</text>
+
+    <!-- Breakpoint labels on x-axis -->
+    <text class="mono-s" x="555" y="226">+f₁</text>
+    <text class="mono-s" x="585" y="226">+f₂</text>
+    <text class="mono-s" x="685" y="226">+B</text>
+    <text class="mono-s" x="795" y="226">+1.5B</text>
+    <text class="mono-s" x="385" y="226">−f₁</text>
+    <text class="mono-s" x="255" y="226">−B</text>
+    <text class="mono-s" x="145" y="226">−1.5B</text>
+
+    <!-- 3 stitched segments below -->
+    <rect class="box-blue" x="65" y="238" width="265" height="32"/>
+    <text class="sub" x="197" y="258" style="fill:var(--blue);font-weight:600">左肩段 (远端 +20 dB Auto-Gain)</text>
+
+    <rect class="box-brand" x="336" y="238" width="268" height="32"/>
+    <text class="sub" x="470" y="258" style="fill:var(--brand);font-weight:600">中心主信道段 (常规增益防削波)</text>
+
+    <rect class="box-blue" x="610" y="238" width="265" height="32"/>
+    <text class="sub" x="742" y="258" style="fill:var(--blue);font-weight:600">右肩段 (远端 +20 dB Auto-Gain)</text>
+  </svg>
+  <div class="diagram-caption">图 1-8：IEEE 802.11 频谱发射模板（SEM）折线门限与 3 段自适应重叠拼接（远端自动 +20 dB 增益压低底噪）</div>
+</div>
+
+        <h3 id="wifi-11b">1.8 IEEE 802.11b DSSS/CCK 与四次方调制剥离魔法</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：为什么把信号做四次方 (c⁴) 就能一眼看见频偏？</div>
+          <p>
+            802.11b（1/2/5.5/11 Mbps）没有子载波，是一串 11 Mchips/s 的单载波码片，每个码片只指着东、南、西、北四个方向（0°、90°、180°、270°）。
+            复数相乘时角度会相加，所以把任意码片求<strong>四次方</strong>，4 个方向的角度全部乘以 4：0°→0°、90°→360°(=0°)、180°→720°(=0°)、270°→1080°(=0°)，<strong>所有数据调制瞬间人间蒸发</strong>！
+            如果原来有小小的频偏旋转 Δθ，四次方之后就变成清清楚楚的 4Δθ，再除以 4 就精确得到频偏与初始相角<a class="cite" href="#ref-10">[10]</a>！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 196" width="920" height="196" role="img" aria-label="图 1-9：802.11b Viterbi-Viterbi 四次方调制剥离魔法 —— 四个方向 (0°/90°/180°/270°) 乘以 4 后全部叠到 +1，只留纯净 4× CFO">
+    
+    <!-- Left circle: Before c^4 -->
+    <rect class="box" x="10" y="12" width="190" height="172"/>
+    <text class="lbl" x="105" y="32">原始码片 c[k]</text>
+    <circle cx="105" cy="108" r="52" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="42" y1="108" x2="168" y2="108"/><line class="axis" x1="105" y1="48" x2="105" y2="168"/>
+    <circle cx="155" cy="96" r="5" fill="var(--brand)"/>
+    <circle cx="93" cy="58" r="5" fill="var(--blue)"/>
+    <circle cx="55" cy="120" r="5" fill="var(--ok)"/>
+    <circle cx="117" cy="158" r="5" fill="var(--purple)"/>
+    <text class="sub" x="105" y="176">4 个方向 + 旋转 Δθ</text>
+
+    <path class="arrow-brand" d="M204 98 H248" marker-end="url(#arrB)"/>
+    <text class="mono-s" x="226" y="88" style="fill:var(--brand);font-weight:700">c⁴</text>
+
+    <!-- Middle circle: After c^4 -->
+    <rect class="box-ok" x="252" y="12" width="190" height="172"/>
+    <text class="lbl" x="347" y="32">四次方后 (c[k])⁴</text>
+    <circle cx="347" cy="108" r="52" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="284" y1="108" x2="410" y2="108"/><line class="axis" x1="347" y1="48" x2="347" y2="168"/>
+    <line class="arrow-ok" x1="347" y1="108" x2="386" y2="74" marker-end="url(#arrG)"/>
+    <circle cx="388" cy="72" r="6" fill="var(--ok)"/>
+    <text class="sub" x="347" y="176">4 方向合而为一 → 角度 = 4Δθ!</text>
+
+    <!-- Right: 11b Pipeline -->
+    <rect class="box" x="462" y="12" width="448" height="172"/>
+    <text class="lbl" x="686" y="34">802.11b 码片级解调管线 (wifi_11b.cpp)</text>
+
+    <rect class="box-brand" x="478" y="52" width="128" height="46"/><text class="lbl" x="542" y="72">突发检测 + RRC</text><text class="sub" x="542" y="89">α=0.35 · 12 chips</text>
+    <path class="arrow" d="M606 75 H626" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="630" y="52" width="132" height="46"/><text class="lbl" x="696" y="72">定时搜索 + 块 c⁴</text><text class="sub" x="696" y="89">块长 ≤ 256 防混叠</text>
+    <path class="arrow" d="M762 75 H782" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="786" y="52" width="110" height="46"/><text class="lbl" x="841" y="72">去频偏 + 相锁</text><text class="sub" x="841" y="89">θ₀ = ¼ arg(∑c⁴)</text>
+
+    <rect class="box-warn" x="478" y="118" width="418" height="48"/>
+    <text class="lbl" x="687" y="139">判决到 {±1, ±j} → RMS / Peak EVM (≤35%) · 相位误差 · 11b SEM 模板</text>
+    <text class="sub" x="687" y="156">注意：块长上限 256 码片确保 4×2π·Δf·(256/11M) < π，避免频偏大时相位解缠绕出错</text>
+  </svg>
+  <div class="diagram-caption">图 1-9：802.11b Viterbi-Viterbi 四次方调制剥离魔法 —— 四个方向 (0°/90°/180°/270°) 乘以 4 后全部叠到 +1，只留纯净 4× CFO</div>
+</div>
+
+        <h3 id="wifi-metrics">1.9 Wi-Fi 全套 18 项测量指标速查与产线排障字典</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>SCPI / 结果指标名</th>
+                <th>单位</th>
+                <th>白话物理含义</th>
+                <th>不通过通常意味着什么硬件/软件问题？</th>
+                <th>源码计算位置</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>POWER_RMS</code> / <code>POWER_PEAK</code></td><td>dBm</td><td>包体平均发射功率与最高瞬时尖峰功率</td><td>功率偏低/偏高（TX 增益表不准、功放衰减、线损填错）</td><td><code>wifi_ofdm_rx_sync.cpp</code></td></tr>
+              <tr><td><code>EVM_RMS_DB</code> / <code>EVM_RMS_PCT</code></td><td>dB / %</td><td>所有数据星座点偏离理想靶心的均方根距离</td><td>PA 非线性压缩、本振相噪差、信噪比不足、IQ 失衡</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>EVM_STREAM0..3_DB</code></td><td>dB</td><td>MIMO 每路空间流各自的 EVM</td><td>某根天线通道损坏、射频隔离度差、矩阵病态</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>EVM_PEAK_DB</code></td><td>dB</td><td>整包中最歪的那一个星座点的误差</td><td>偶发电源毛刺、瞬态削波或个别干扰子载波</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>FREQ_ERROR</code></td><td>Hz</td><td>载波中心频率偏差（粗+细 CFO 总和）</td><td>DUT 晶振频偏超标（典型须在 ±20 ppm 以内）</td><td><code>wifi_ofdm_rx_sync.cpp</code></td></tr>
+              <tr><td><code>CLK_ERROR_PPM</code></td><td>ppm</td><td>发端 DAC 与收端 ADC 的采样时钟快慢差</td><td>基带时钟源偏移（通常与 <code>FREQ_ERROR</code> 同源）</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>PHASE_ERROR_RMS</code> / <code>PEAK</code></td><td>deg</td><td>星座点相对理想点的纯角度误差</td><td>锁相环（PLL）相位噪声过大、VCO 牵引</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>LO_LEAKAGE</code></td><td>dB</td><td>直流 0 Hz 处残余本振功率相对数据载波平均功率</td><td>发射机混频器 DC 偏置校准未收敛或 IQ 调制器漏载波</td><td><code>wifi_ofdm_rx.cpp</code></td></tr>
+              <tr><td><code>SPECTRAL_FLATNESS</code></td><td>dB</td><td>有效通带内最响子载波与最弱子载波的功率落差</td><td>射频前端滤波器带内纹波大、宽带阻抗失配</td><td><code>wifi_ofdm_eq.cpp</code></td></tr>
+              <tr><td><code>MASK_PASS</code> / <code>MASK_MARGIN</code></td><td>bool / dB</td><td>是否全部留在 SEM 红线下方及最窄安全裕量（正值=通过）</td><td>功放过推导致带外频谱再生（ACLR/肩部鼓包）</td><td><code>wifi_mask.cpp</code></td></tr>
+              <tr><td><code>DETECTED_BW_MHZ</code> / <code>MCS</code> / <code>NSS</code></td><td>MHz / idx</td><td>从前导 SIG 自动解出的带宽、调制阶数与空间流数</td><td>确认 DUT 真正发出了预期模式（防配置未生效）</td><td><code>wifi_ofdm_rx_sig.cpp</code></td></tr>
+              <tr><td><code>SIG_CRC_PASS</code> / <code>PAYLOAD_CRC_PASS</code></td><td>0 / 1</td><td>前导信令校验与完整 FEC+解扰+FCS-32 载荷校验</td><td>0 表示存在比特错误（即便 EVM 勉强合格也说明编码/帧格式异常）</td><td><code>wifi_ofdm_rx_sig.cpp</code><br><code>wifi_ldpc_ratematch.cpp</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== PART 2: WIFI CODE ==================== -->
+        <h2 id="sec-wifi-code">2. Wi-Fi 解调代码逐函数精读与避坑指南</h2>
+
+        <h3 id="wifi-func-map">2.1 源码文件与核心函数地图</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>源码文件</th><th>核心函数 / 类</th><th>职责与对应原理章节</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>src/standards/wifi/wifi_module.cpp</code></td><td><code>WifiDemodulator::analyze</code><br><code>WifiModule::evaluate_stitched_mask</code></td><td>顶层入口：按 <code>mode/std</code> 及采样率网格自动路由至 11b 或 OFDM；提供分段拼接 SEM 评测与动态范围守护参数。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_sync.cpp</code></td><td><code>detect_ofdm_packet_bounds</code><br><code>find_lltf_start_fft_xcorr</code><br><code>solve_complex_linear_4x4</code></td><td>1.6 μs 包界检测；<i>O</i>(<i>N</i> log <i>N</i>) FFT 双符号 L-LTF 精定时（§1.2）；4×4 部分主元高斯-若当复数方程求解器（§1.4）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx_sync.cpp</code></td><td><code>synchronize_and_estimate_legacy_channel</code></td><td>功率统计、L-STF Schmidl-Cox 粗 CFO、L-LTF 精定时、Moose 细 CFO、全包去频偏及 <code>h_leg</code>（§1.2）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx_sig.cpp</code></td><td><code>detect_and_decode_sig_headers</code></td><td>MRC 均衡 L-SIG、盲识别 11a/n/ac/ax/be、补估 ±27/±28 边缘子载波、计算 <code>xltf_start</code> 与 <code>expected_data_syms</code>（§1.3）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_sig_codec.cpp</code><br><code>wifi_he_sig.cpp</code> / <code>wifi_eht_sig.cpp</code></td><td><code>decode_lsig_bits</code>, <code>decode_htsig_bits</code>, <code>decode_vhtsiga_bits</code>, <code>decode_hesiga_bits</code>, <code>decode_hesigb_coded_bits</code>, <code>decode_usig_bits</code>, <code>decode_ehtsig_coded_bits</code></td><td>IEEE 各代 SIG 位级编解码、CRC-8/CRC-4 校验、OFDMA 20 MHz 子块 RU 表解析及 <code>L_LENGTH</code> 反推符号数（§1.3）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_eq.cpp</code></td><td><code>estimate_mimo_channel_and_weights</code><br><code>polar_midpoint</code> / <code>polar_step_extrapolate</code></td><td>1×/2×/4× LTF 平铺 FFT、P 矩阵流分离、极坐标插值/外推、频谱平坦度与正则化 ZF/MMSE 权重 <code>eq_w</code>（§1.4）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_rx.cpp</code></td><td><code>demodulate_ofdm_burst</code></td><td>OFDM 主控：逐符号 FFT、LO 泄漏、导频 CPE/SCO 与 <code>CLK_ERROR_PPM</code>、QAM 判决与 EVM、调用 FEC/FCS 及 SEM（§1.5–1.7）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_ofdm_symbols.cpp</code><br><code>wifi_tables.cpp</code> / <code>wifi_qam.cpp</code></td><td><code>fft_ofdm_symbol</code>, <code>ieee_data_pilot_sign</code>, <code>get_ofdm_layout</code>, <code>slice_qam_symbol</code>, <code>demap_qam_bits</code></td><td>符号 FFT 标定、IEEE 数据导频循环极性 Ψ、全带宽与 Partial-RU 布局表、BPSK–4096-QAM 格雷硬判决。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_coding.cpp</code><br><code>wifi_ldpc.cpp</code> / <code>wifi_ldpc_ratematch.cpp</code></td><td><code>bcc_deinterleave_symbol</code>, <code>bcc_viterbi_decode</code>, <code>ldpc_tone_map_symbol</code>, <code>ldpc_decode_llr_block</code>, <code>verify_ofdm_payload_fcs</code></td><td>BCC 解交织+打孔 Viterbi、HE/EHT LDPC 逆音调映射、Annex F 分层归一化最小和 BP、解扰种子恢复与 A-MPDU FCS-32（§1.6）。</td></tr>
+              <tr><td><code>src/standards/wifi/wifi_mask.cpp</code><br><code>src/standards/wifi/wifi_11b.cpp</code></td><td><code>evaluate_wifi_spectral_mask</code><br><code>demodulate_11b_burst</code></td><td>IEEE 802.11 SEM 分段线性门限评测（§1.7）；802.11b RRC 匹配滤波、块截断四次方 CFO/相锁与码片 EVM（§1.8）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="wifi-walkthrough">2.2 原理 → 源码逐行对照（真实代码片段拆解）</h3>
+        <div class="step-grid">
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">1</span>入口自动分发：11b 还是 OFDM？</span>
+              <span class="step-file">wifi_module.cpp → WifiDemodulator::analyze()</span>
+            </div>
+            <p>
+              <code>mode=AUTO</code> 时先检查采样率 <code>fs</code> 是否落在 11 MHz 整数倍（11b 码片率网格）还是 312.5 kHz 的 2 的幂次倍（OFDM 网格）。纯 11 MHz 网格（如 44 MSps）直达 <code>demodulate_11b_burst()</code>；OFDM 网格优先跑 <code>demodulate_ofdm_burst()</code>，失败且命中 11 MHz 网格时再兜底尝试 11b。
+            </p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">2</span>粗 CFO + FFT 精定时 + Moose 细 CFO（对应式 1.1–1.3）</span>
+              <span class="step-file">wifi_ofdm_rx_sync.cpp:58–112</span>
+            </div>
+            <p>注意看第 97–103 行的巧妙优化：为了省掉一整次全包粗去频偏，代码直接在原始 IQ 上算完 L-LTF 相关 <code>raw_lltf_acc</code>，再把整个复数累加结果乘一个相角 <code>exp(j * dphi_coarse * n_fft)</code>，数学上与先粗去频偏再做相关完全等价！</p>
+<pre><code><span class="c-cmt">// ① Schmidl-Cox L-STF 粗频偏 (式 1.1)：延迟 d_stf = N_FFT / 4 (0.8 μs)，跨全 RX 天线累加</span>
+<span class="c-kw">const</span> std::size_t d_stf = n_fft / 4;
+<span class="c-kw">for</span> (std::size_t r = 0; r &lt; n_rx; ++r)
+    <span class="c-kw">for</span> (std::size_t i = d_stf; i &lt; d_stf + stf_corr_len; ++i)
+        stf_corr += v[i + d_stf] * std::conj(v[i]);
+<span class="c-kw">const double</span> coarse_cfo_hz = std::atan2(stf_corr.imag(), stf_corr.real()) * fs / (2.0 * pi * d_stf);
+
+<span class="c-cmt">// ② 仅对前导 6*n_fft 样点粗纠偏，用 FFT 双符号互相关锁定 L-LTF1 起点 (式 1.2)</span>
+dsp::<span class="c-fn">frequency_shift_inplace</span>(v0_pre, dphi_coarse);
+st.lltf1_start = <span class="c-fn">find_lltf_start_fft_xcorr</span>(v0_pre, *lltf_ref, search_lo, search_hi, fft);
+
+<span class="c-cmt">// ③ Moose L-LTF 细频偏 (式 1.3)：在原始相关和上直接补偿粗旋转角，免去二次全包旋转！</span>
+<span class="c-kw">const double</span> coarse_delta_ang = dphi_coarse * <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(n_fft);
+<span class="c-kw">const auto</span> lltf_cfo_acc = raw_lltf_acc * std::complex&lt;<span class="c-kw">double</span>&gt;(std::cos(coarse_delta_ang), std::sin(coarse_delta_ang));
+<span class="c-kw">const double</span> fine_cfo_hz = std::atan2(lltf_cfo_acc.imag(), lltf_cfo_acc.real()) * fs / (2.0 * pi * n_fft);
+st.total_cfo_hz = coarse_cfo_hz + fine_cfo_hz;</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">3</span>极坐标插值与 4×4 MIMO 正则化均衡（对应式 1.4 &amp; 图 1-5）</span>
+              <span class="step-file">wifi_ofdm_eq.cpp:18–34 &amp; 202–238</span>
+            </div>
+            <p><code>polar_midpoint()</code> 把幅度取平均、把两个单位相量相加再归一化（求圆弧中点），对任意线性相位斜率都做到零幅度塌陷；当 <code>n_sts &gt; 1</code> 时构造正则化 Gram 矩阵 <code>HᴴH + reg_diag·I</code> 并逐列调用 <code>solve_complex_linear_4x4()</code>。</p>
+<pre><code><span class="c-cmt">// 极坐标中点：幅度取均值，相位取两单位向量之和的方向（精确沿圆弧行走！）</span>
+ComplexF <span class="c-fn">polar_midpoint</span>(ComplexF h_lo, ComplexF h_hi) <span class="c-kw">noexcept</span> {
+    <span class="c-kw">const float</span> mag = 0.5f * (std::abs(h_lo) + std::abs(h_hi));
+    <span class="c-kw">const</span> ComplexF u_sum = <span class="c-fn">unit_phasor</span>(h_lo) + <span class="c-fn">unit_phasor</span>(h_hi);
+    <span class="c-kw">return</span> <span class="c-fn">unit_phasor</span>(u_sum) * mag;
+}
+
+<span class="c-cmt">// MIMO 均衡权重：微弱 Tikhonov 正则化 λ = 1e-9 * h_pow_avg 防病态求逆</span>
+<span class="c-kw">const double</span> reg_diag = 1e-9 * std::max(1e-6, h_pow_avg);
+g[i][i] += reg_diag;
+<span class="c-kw">const auto</span> col = <span class="c-fn">solve_complex_linear_4x4</span>(g, rhs, n_sts);</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">4</span>逐数据符号 CPE/SCO 跟踪、时钟 ppm 与 EVM 累加（对应式 1.5–1.6）</span>
+              <span class="step-file">wifi_ofdm_rx.cpp:185–240 &amp; 276–289</span>
+            </div>
+<pre><code><span class="c-cmt">// 导频 CPE（整体相角）+ SCO（残余相角对子载波序号 k 的最小二乘斜率）</span>
+cpe[s] = std::atan2(cpe_acc.imag(), cpe_acc.real());
+<span class="c-kw">for</span> (std::size_t p = 0; p &lt; p_k.size(); ++p) {
+    <span class="c-kw">const double</span> res_ang = <span class="c-fn">wrap_pi</span>(p_ang[p] - cpe[s]);
+    num += p_k[p] * res_ang;
+    den += p_k[p] * p_k[p];
+}
+sco[s] = (den &gt; 1e-12) ? (num / den) : 0.0;
+
+<span class="c-cmt">// 数据载波去旋转 → 格雷解映射 + 硬判决求 EVM</span>
+<span class="c-kw">const double</span> ph_corr = -(cpe[s] + sco[s] * <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(k));
+<span class="c-kw">const</span> ComplexF z = eq_d[s] * ComplexF(std::cos(ph_corr), std::sin(ph_corr));
+<span class="c-kw">const</span> ComplexF ideal = <span class="c-fn">slice_qam_symbol</span>(mcs_spec.mod, z);
+total_err_sq += std::norm(z - ideal);
+total_ref_sq += std::norm(ideal);</code></pre>
+          </div>
+        </div>
+
+        <h3 id="wifi-gotchas">2.3 Wi-Fi 解调工程师最易踩的 6 个坑</h3>
+        <div class="callout warn"><div class="callout-title">⚠ 坑 1：FFT / IFFT 缩放常数必须严丝合缝互逆</div>
+          <p>发射端 <code>build_ofdm_symbol()</code> 乘 <code>N_FFT / sqrt(N_active)</code> 保持时域 RMS = 1；接收端 <code>fft_ofdm_symbol()</code> 与主循环必须乘以精确倒数 <code>sqrt(N_active) / N_FFT</code>（传统 L-LTF/L-SIG 为 <code>52 * n_sb</code>，HE/EHT 52 音 SIG 为 <code>56 * n_sb</code>，数据符号为 <code>layout.active_indices.size()</code>），否则 <code>LO_LEAKAGE</code> 和信道平坦度会出现系统偏差。</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ 坑 2：1×/2× HE/EHT-LTF 严禁笛卡尔插值，且严禁跨 DC / 子带保护带插值</div>
+          <p><code>wifi_ofdm_eq.cpp</code> 用极坐标插值规避 CSD 造成的幅度塌陷，并用 <code>same_segment(a, b)</code> 明确阻断跨越 <i>k</i> = 0（DC）或间距 &gt; 8 音的子带保护带插值，保护 160/320 MHz 频段边界。</p></div>
+        <div class="callout info"><div class="callout-title">ℹ 坑 3：L-LTF 只覆盖 ±26，但 HE-SIG-A / U-SIG 宽到 ±28！</div>
+          <p><code>detect_and_decode_sig_headers()</code> 在识别到 RL-SIG 后，立刻用 L-SIG + RL-SIG 在 <code>{-28, -27, +27, +28}</code> 上固定已知值 <code>{-1, -1, -1, +1}</code> 直接补估这 4 个边界信道频点，防止 52 音 SIG 边缘误码。</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ 坑 4：11a/g 导频静止 vs 11n/ac/ax/be 导频循环移位 &amp; <code>pilot_sym_offset</code></div>
+          <p><code>ieee_data_pilot_sign()</code> 中 11a/g 基础极性静止不变，而 11n/ac/ax/be 必须按符号索引循环移位 <code>kPsi[(data_sym_idx + pilot_idx) % N_SP]</code>；同时 <code>pilot_sym_offset</code> 必须精准跳过前导 SIG 消耗的 LFSR 步数（11a/g=1，11n=3，11ac=4，HE/EHT=<code>4 + extra_sig_syms</code>），错 1 步 CPE 就直接翻转 180°！</p></div>
+        <div class="callout info"><div class="callout-title">ℹ 坑 5：QC-LDPC 缩短/打孔/重复比特的 LLR 规则与 <code>pam_to_gray()</code> 防 UB</div>
+          <p><code>ldpc_decode_rate_matched()</code> 将缩短位钉死 <code>+50.0f</code>、打孔位保持 <code>0.0f</code>、重复位累加回原位 LLR；<code>pam_to_gray()</code> 先验 <code>std::isfinite</code> 并在 <code>float</code> 域执行 <code>std::clamp</code> 再转 <code>int</code>，彻底消除极端噪声下的 UBSan 告警。</p></div>
+        <div class="callout info"><div class="callout-title">ℹ 坑 6：802.11b 四次方平均块长上限 <code>kMaxBlkChips = 256</code></div>
+          <p>因为 <i>c</i><sup>4</sup> 把频偏角速度放大了 4 倍，若单块太长，几 kHz 频偏就会令块间相位跃变超过 ±π 导致解缠绕失败；锁死最大 256 码片即可将无模糊捕获窗守在 ±5.3 kHz 以上。</p></div>
+
+        <!-- ==================== PART 3: BT THEORY ==================== -->
+        <h2 id="sec-bt-theory">3. 蓝牙（BR / EDR / BLE）解调数学原理</h2>
+
+        <h3 id="bt-phy">3.1 蓝牙物理层家族与空中包结构对比</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：蓝牙的“三种说话方式”</div>
+          <p>
+            蓝牙家族虽然都在 2.4 GHz 频段工作，但用了三种不同“语调”：
+            ① <strong>BR / BLE 1M &amp; 2M（GFSK 吹口哨）</strong>：恒定音量，靠音调微微升高代表 <code>1</code>、微微降低代表 <code>0</code>，再拿高斯滤镜把急转弯抹圆润，省电又抗功放失真<a class="cite" href="#ref-4">[4]</a><a class="cite" href="#ref-14">[14]</a>；
+            ② <strong>BLE Coded（S=2 / S=8 远距大喇叭）</strong>：还是 GFSK，但把每个比特加上卷积纠错码，在 S=8 下甚至把 1 个编码比特拉长成 4 个固定图案（<code>0→0011</code>、<code>1→1100</code>），用 8 倍时间换取远距离穿墙能力；
+            ③ <strong>经典 EDR（2M / 3M 变速跑车）</strong>：先用传统 1M GFSK 念完 126 μs 开头让老蓝牙设备听懂，中间<strong>安静停顿 5 μs</strong> 切换调制器，后面马上换挡成高速相位跳跃（π/4-DQPSK 或 8DPSK）飙出 2–3 Mbps！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 880 254" width="880" height="254" role="img" aria-label="图 3-1：蓝牙全制式空中包结构对比 —— 注意 EDR 中间的 5 μs 零功率保护间隔与 BLE Coded 恒为 S=8 的 FEC Block 1">
+    
+    <!-- Row 1: BLE 1M / 2M -->
+    <text class="lbl-l" x="10" y="42">BLE 1M / 2M</text>
+    <rect class="box-warn" x="132" y="20" width="90" height="32"/><text class="mono-s" x="177" y="40">前导 8/16b</text>
+    <rect class="box-blue" x="224" y="20" width="146" height="32"/><text class="mono-s" x="297" y="40">Access Addr 32b</text>
+    <rect class="box-ok" x="372" y="20" width="380" height="32"/><text class="lbl" x="562" y="40">PDU (2B Header + 1..255B Payload · GFSK h=0.50)</text>
+    <rect class="box-purple" x="754" y="20" width="96" height="32"/><text class="mono-s" x="802" y="40">CRC-24</text>
+
+    <!-- Row 2: BLE Coded -->
+    <text class="lbl-l" x="10" y="92">BLE Coded</text>
+    <rect class="box-warn" x="132" y="70" width="120" height="32"/><text class="mono-s" x="192" y="90">80 sym (00111100×10)</text>
+    <rect class="box-purple" x="254" y="70" width="256" height="32"/><text class="lbl" x="382" y="90">FEC Block 1 (恒 S=8: AA+CI+TERM1 = 296 sym)</text>
+    <rect class="box-ok" x="512" y="70" width="338" height="32"/><text class="lbl" x="681" y="90">FEC Block 2 (S=2 或 S=8: PDU + CRC24 + TERM2)</text>
+
+    <!-- Row 3: Classic BR -->
+    <text class="lbl-l" x="10" y="142">Classic BR</text>
+    <rect class="box-blue" x="132" y="120" width="140" height="32"/><text class="mono-s" x="202" y="140">Access Code 72b</text>
+    <rect class="box-warn" x="274" y="120" width="110" height="32"/><text class="mono-s" x="329" y="140">Header 54b</text>
+    <rect class="box-ok" x="386" y="120" width="464" height="32"/><text class="lbl" x="618" y="140">Payload + CRC-16 (1 MSym/s GFSK · BT=0.5 · h=0.32)</text>
+
+    <!-- Row 4: Classic EDR -->
+    <text class="lbl-l" x="10" y="196">Classic EDR</text>
+    <rect class="box-blue" x="132" y="174" width="218" height="34"/><text class="lbl" x="241" y="195">GFSK 头部 (126 μs · 测 ω_i)</text>
+    <rect class="box-danger" x="352" y="174" width="70" height="34"/><text class="mono-s" x="387" y="195" style="fill:var(--danger);font-weight:700">5μs 静音!</text>
+    <rect class="box-warn" x="424" y="174" width="90" height="34"/><text class="mono-s" x="469" y="195">Sync 11sym</text>
+    <rect class="box-brand" x="516" y="174" width="276" height="34"/><text class="lbl" x="654" y="195">π/4-DQPSK / 8DPSK 载荷 (RRC α=0.4)</text>
+    <rect class="box" x="794" y="174" width="56" height="34"/><text class="mono-s" x="822" y="195">Tail 2</text>
+
+    <path class="arrow-danger" d="M387 228 V212" marker-end="url(#arrD)"/>
+    <text class="sub" x="387" y="242" style="fill:var(--danger);font-weight:600">↑ 正因这 5 μs 零功率保护期，突发检测器必须设置 12 μs 内部间隙容差！</text>
+  </svg>
+  <div class="diagram-caption">图 3-1：蓝牙全制式空中包结构对比 —— 注意 EDR 中间的 5 μs 零功率保护间隔与 BLE Coded 恒为 S=8 的 FEC Block 1</div>
+</div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>模式</th><th>符号率</th><th>调制与滤波</th><th>调制参数</th><th>规范合格门限（RF.TS / RF-PHY.TS <a class="cite" href="#ref-5">[5]</a>）</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>BR</strong> (DH1/5)</td><td>1 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.32 (±160 kHz)</td><td>|ICFT|≤75k · |Drift|≤40k · Δ<i>f</i><sub>1</sub>∈[140,175]k · Δ<i>f</i><sub>2</sub>≥115k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE 1M</strong></td><td>1 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.50 (±250 kHz)</td><td>|ICFT|≤150k · |Drift|≤50k · Δ<i>f</i><sub>1</sub>∈[225,275]k · Δ<i>f</i><sub>2</sub>≥185k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE 2M</strong></td><td>2 MSym/s</td><td>GFSK (<i>BT</i>=0.5)</td><td><i>h</i>=0.50 (±500 kHz)</td><td>|ICFT|≤150k · |Drift|≤50k · Δ<i>f</i><sub>1</sub>∈[450,550]k · Δ<i>f</i><sub>2</sub>≥370k · <i>f</i><sub>2</sub>/<i>f</i><sub>1</sub>≥0.80</td></tr>
+              <tr><td><strong>BLE Coded</strong></td><td>1 MSym/s</td><td>GFSK + <i>K</i>=4 FEC</td><td>Block 1 恒 S=8</td><td>BLE 1M 射频门限 + 成功解出 AA (<code>0x71764129</code>) 与 2-bit CI (S=2/S=8)</td></tr>
+              <tr><td><strong>EDR 2M</strong></td><td>1 MSym/s (2M)</td><td>GFSK头+π/4-DQPSK (RRC 0.4)</td><td>Δ<i>φ</i>∈{±45°, ±135°}</td><td>相对功率∈[−4,+1]dB · |<i>ω</i><sub>i</sub>|≤75k · |<i>ω</i><sub>0</sub>|≤10k · DEVM RMS≤20%/Pk≤35%/99%≤30%</td></tr>
+              <tr><td><strong>EDR 3M</strong></td><td>1 MSym/s (3M)</td><td>GFSK头+8DPSK (RRC 0.4)</td><td>Δ<i>φ</i>∈{0,±45°,±90°,±135°,180°}</td><td>相对功率∈[−4,+1]dB · |<i>ω</i><sub>i</sub>|≤75k · |<i>ω</i><sub>0</sub>|≤10k · DEVM RMS≤13%/Pk≤25%/99%≤20%</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 940 270" width="940" height="270" role="img" aria-label="图 3-2：蓝牙双分支解调流水线 —— 先在原始采样率完成功率与频谱，再做分数重采样进入 GFSK 或 EDR 引擎">
+    
+    <rect class="box-brand" x="10" y="94" width="132" height="78"/>
+    <text class="lbl" x="76" y="120">① 突发边界检测</text>
+    <text class="sub" x="76" y="138">16 点包络 · −15 dB</text>
+    <text class="sub" x="76" y="155">12 μs 内部间隙容差</text>
+    <path class="arrow" d="M142 133 H172" marker-end="url(#arr)"/>
+
+    <rect class="box-warn" x="177" y="94" width="142" height="78"/>
+    <text class="lbl" x="248" y="120">② 功率与频谱指标</text>
+    <text class="sub" x="248" y="138">中段 60% 平均功率</text>
+    <text class="sub" x="248" y="155">Welch PSD / 20dB / ACP</text>
+    <path class="arrow" d="M319 133 H349" marker-end="url(#arr)"/>
+
+    <rect class="box" x="354" y="94" width="132" height="78"/>
+    <text class="lbl" x="420" y="120">③ 分数重采样</text>
+    <text class="sub" x="420" y="138">Catmull-Rom</text>
+    <text class="sub" x="420" y="155">对齐整数 SPS ≥ 8</text>
+
+    <path class="arrow" d="M486 115 H512 V54 H532" marker-end="url(#arr)"/>
+    <path class="arrow" d="M486 151 H512 V214 H532" marker-end="url(#arr)"/>
+
+    <rect class="box-blue" x="537" y="12" width="182" height="82"/>
+    <text class="lbl" x="628" y="36">GFSK 分支 (BR / BLE)</text>
+    <text class="sub" x="628" y="54">Blackman LPF → 共轭鉴频</text>
+    <text class="sub" x="628" y="70">5%/95% CFO · 眼图定时</text>
+    <text class="sub" x="628" y="85">平衡前导 ICFT</text>
+    <path class="arrow" d="M719 53 H745" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="750" y="12" width="180" height="82"/>
+    <text class="lbl" x="840" y="36">GFSK 射频与编码指标</text>
+    <text class="sub" x="840" y="54">Δf1 / Δf2 / f2/f1</text>
+    <text class="sub" x="840" y="70">ISI 抵消频漂 &amp; 漂移率</text>
+    <text class="sub" x="840" y="85">Coded Viterbi CI 解码</text>
+
+    <rect class="box-blue" x="537" y="172" width="182" height="84"/>
+    <text class="lbl" x="628" y="196">EDR 分支 (2M / 3M)</text>
+    <text class="sub" x="628" y="214">GFSK 头功率 &amp; ω_i</text>
+    <text class="sub" x="628" y="230">跳 5 μs 保护 · −ω_i 频移</text>
+    <text class="sub" x="628" y="246">RRC (α=0.4) MF</text>
+    <path class="arrow" d="M719 214 H745" marker-end="url(#arr)"/>
+
+    <rect class="box-ok" x="750" y="172" width="180" height="84"/>
+    <text class="lbl" x="840" y="196">EDR 差分星座与 DEVM</text>
+    <text class="sub" x="840" y="214">联合定时 + 残余 ω_0</text>
+    <text class="sub" x="840" y="230">单位共轭差分归一化</text>
+    <text class="sub" x="840" y="246">RMS / Peak / 99% DEVM</text>
+  </svg>
+  <div class="diagram-caption">图 3-2：蓝牙双分支解调流水线 —— 先在原始采样率完成功率与频谱，再做分数重采样进入 GFSK 或 EDR 引擎</div>
+</div>
+
+        <h3 id="bt-spec">3.2 突发检测、功率门控、20 dB 带宽、ACP 与分数采样率重采样</h3>
+        <p>
+          先对完整采样做 16 点滑窗包络检测切出有效突发（允许长达 12 μs 的内部静音以跨过 EDR 5 μs 保护期）。接着在<strong>原始未重采样数据</strong>上完成三件事：
+          ① 取中段 60% 避开功放起落沿测 <code>POWER_AVG</code>、全段取峰值测 <code>POWER_PEAK</code>；
+          ② 用 100 kHz RBW Welch PSD 测得峰值功率谱密度 <code>POWER_DENSITY</code>、从左右两端向内找 −20 dB 边界得 <code>BW_20DB</code>，并在 ±2 MHz（<code>ACP_ADJ1</code>）和 ±3 MHz（<code>ACP_ADJ2</code>）各自 1 MHz 窗口内除以 Hann 窗 ENBW 因子 <strong>1.5</strong> 做积分；
+          ③ 若接收机使用 15.36 / 30.72 / 61.44 MSps 这类非整数倍过采样率，用 <strong>4 点 Catmull-Rom 三次 Hermite 样条插值</strong><a class="cite" href="#ref-17">[17]</a>（降采样先过 31 阶抗混叠低通）平滑搬到精确整数倍网格（SPS ≥ 8），彻底杜绝长包末尾定时滑移！
+        </p>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 250" width="905" height="250" role="img" aria-label="图 3-4：蓝牙频谱三项指标 —— 峰值功率谱密度 (POWER_DENSITY)、−20 dB 带宽 (BW_20DB) 与 ±2 / ±3 MHz 邻道积分功率 (ACP)">
+    
+    <!-- ACP shaded bands -->
+    <rect x="86" y="34" width="110" height="166" fill="var(--purple-soft)" stroke="var(--purple)" stroke-dasharray="3 3"/>
+    <rect x="206" y="34" width="110" height="166" fill="var(--blue-soft)" stroke="var(--blue)" stroke-dasharray="3 3"/>
+    <rect x="594" y="34" width="110" height="166" fill="var(--blue-soft)" stroke="var(--blue)" stroke-dasharray="3 3"/>
+    <rect x="714" y="34" width="110" height="166" fill="var(--purple-soft)" stroke="var(--purple)" stroke-dasharray="3 3"/>
+
+    <line class="axis" x1="50" y1="200" x2="866" y2="200"/>
+    <line class="axis" x1="455" y1="24" x2="455" y2="204"/>
+
+    <!-- PSD Curve -->
+    <path d="M 60 190 L 180 188 L 280 180 L 365 154 L 398 112 L 424 52 L 455 44 L 486 52 L 512 112 L 545 154 L 630 180 L 730 188 L 850 190" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2.4"/>
+
+    <!-- Peak marker -->
+    <circle cx="455" cy="44" r="4.5" fill="var(--brand)"/>
+    <text class="sub-l" x="466" y="42" style="fill:var(--brand);font-weight:700">POWER_DENSITY 峰值</text>
+
+    <!-- -20 dB line & BW_20DB -->
+    <line x1="360" y1="112" x2="550" y2="112" stroke="var(--ok)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="400" y1="112" x2="510" y2="112" stroke="var(--ok)" stroke-width="2.4" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub" x="455" y="104" style="fill:var(--ok);font-weight:700">BW_20DB (−20 dB 宽度)</text>
+
+    <!-- Band labels -->
+    <text class="sub" x="141" y="54" style="fill:var(--purple);font-weight:600">−3 MHz (1M)</text>
+    <text class="sub" x="261" y="54" style="fill:var(--blue);font-weight:600">−2 MHz (1M)</text>
+    <text class="sub" x="649" y="54" style="fill:var(--blue);font-weight:600">+2 MHz (1M)</text>
+    <text class="sub" x="769" y="54" style="fill:var(--purple);font-weight:600">+3 MHz (1M)</text>
+
+    <text class="mono-s" x="141" y="218">ACP_ADJ2</text>
+    <text class="mono-s" x="261" y="218">ACP_ADJ1</text>
+    <text class="mono-s" x="455" y="218">0 MHz</text>
+    <text class="mono-s" x="649" y="218">ACP_ADJ1</text>
+    <text class="mono-s" x="769" y="218">ACP_ADJ2</text>
+    <text class="sub" x="455" y="238" style="fill:var(--ink-2)">每 1 MHz 邻道积分必须除以 Hann 窗 ENBW = 1.5，否则读数偏高 +1.76 dB！</text>
+  </svg>
+  <div class="diagram-caption">图 3-4：蓝牙频谱三项指标 —— 峰值功率谱密度 (POWER_DENSITY)、−20 dB 带宽 (BW_20DB) 与 ±2 / ±3 MHz 邻道积分功率 (ACP)</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            ACP(<i>f</i><sub>off</sub>) = 10 log<sub>10</sub>
+            ( ∑<sub>|<i>f<sub>i</sub></i> − <i>f</i><sub>off</sub>| ≤ 0.5 MHz</sub>
+            <span class="frac"><span class="num">10<sup><i>P</i>[<i>i</i>]/10</sup></span><span class="den">1.5</span></span> )
+          </div>
+          <span class="eq-num">(3.1)</span>
+        </div>
+
+        <h3 id="bt-gfsk">3.3 GFSK 数字鉴频、Δf1/Δf2、ISI 抵消频漂与交互实验室</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：数字鉴频器就是给旋转指针装上“瞬时速度表”</div>
+          <p>
+            想测这一微秒口哨吹的是高音还是低音？只要把当前指针 <code>x[n]</code> 乘上前一拍指针的共轭 <code>x*[n−1]</code>，它们的夹角就是这一拍转了多少弧度，再乘以 <code>fs / 2π</code> 就立刻变成瞬时频率（Hz）！<br>
+            <strong>为什么测 Δf1 用 <code>11110000</code>，测 Δf2 用 <code>10101010</code>？</strong>
+            因为高斯滤波器有“惯性”：连续 4 个 <code>1</code> 给它充足时间爬到满格高度（<strong>Δf1</strong>），而 <code>10101010</code> 刚往上爬半截就得立刻掉头（<strong>Δf2</strong>）！如果发射机滤波器做坏了太迟钝，Δf2 就会被压得很矮（Δf2/Δf1 &lt; 0.80），接收机就分不清快速交替的比特了。
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 905 244" width="905" height="244" role="img" aria-label="图 3-3：GFSK 瞬时频率曲线解剖 —— 左侧 11110000 测最大频偏 Δf1，右侧 10101010 测交替频偏 Δf2，虚线为 5%/95% 粗频偏中线">
+    
+    <line class="axis" x1="54" y1="120" x2="884" y2="120"/>
+    <line class="axis" x1="54" y1="24" x2="54" y2="218"/>
+    <text class="mono-s" x="28" y="54">+250</text>
+    <text class="mono-s" x="32" y="124">0</text>
+    <text class="mono-s" x="28" y="194">−250</text>
+    <text class="mono-s" x="28" y="20">kHz</text>
+
+    <!-- Coarse CFO shifted slightly upward (+18 kHz => y=110) -->
+    <line x1="54" y1="108" x2="884" y2="108" stroke="var(--blue)" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text class="sub-l" x="62" y="102" style="fill:var(--blue);font-weight:600">5%/95% 分位数中点 (coarse_cfo_hz)</text>
+
+    <!-- Left half: 1111 0000 plateau (reaches full ±250 kHz => y=42 and y=176) -->
+    <path d="M 60 108 C 72 108, 80 42, 106 42 L 230 42 C 254 42, 266 176, 294 176 L 418 176 C 444 176, 456 64, 482 64 C 504 64, 514 152, 538 152 C 562 152, 572 64, 596 64 C 620 64, 630 152, 654 152 C 678 152, 688 64, 712 64 C 736 64, 746 152, 770 152 C 794 152, 804 64, 828 64 C 848 64, 860 110, 876 108" fill="none" stroke="var(--brand)" stroke-width="2.6"/>
+
+    <!-- Sample dots -->
+    <circle cx="106" cy="42" r="4" fill="var(--ok)"/><circle cx="148" cy="42" r="4" fill="var(--ok)"/><circle cx="190" cy="42" r="4" fill="var(--ok)"/><circle cx="230" cy="42" r="4" fill="var(--ok)"/>
+    <circle cx="294" cy="176" r="4" fill="var(--purple)"/><circle cx="336" cy="176" r="4" fill="var(--purple)"/><circle cx="378" cy="176" r="4" fill="var(--purple)"/><circle cx="418" cy="176" r="4" fill="var(--purple)"/>
+    <circle cx="482" cy="64" r="4" fill="var(--ok)"/><circle cx="538" cy="152" r="4" fill="var(--purple)"/><circle cx="596" cy="64" r="4" fill="var(--ok)"/><circle cx="654" cy="152" r="4" fill="var(--purple)"/><circle cx="712" cy="64" r="4" fill="var(--ok)"/><circle cx="770" cy="152" r="4" fill="var(--purple)"/>
+
+    <!-- Delta f1 brace -->
+    <line x1="168" y1="46" x2="168" y2="104" stroke="var(--ok)" stroke-width="2" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+    <text class="sub-l" x="176" y="80" style="fill:var(--ok);font-weight:700">Δf₁ (4连1/0平台)</text>
+
+    <!-- Delta f2 brace -->
+    <line x1="625" y1="68" x2="625" y2="105" stroke="var(--warn)" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>
+    <text class="sub-l" x="634" y="84" style="fill:var(--warn);font-weight:700">Δf₂ (1010 被高斯压矮)</text>
+
+    <!-- Bit annotations -->
+    <text class="mono-s" x="168" y="210">1  1  1  1</text>
+    <text class="mono-s" x="356" y="210">0  0  0  0</text>
+    <text class="mono-s" x="626" y="210">1   0   1   0   1   0</text>
+    <text class="sub" x="626" y="232" style="fill:var(--ink-2)">规范要求 Δf₂ / Δf₁ ≥ 0.80，证明高斯滤波器没有过度压扁高频翻转比特</text>
+  </svg>
+  <div class="diagram-caption">图 3-3：GFSK 瞬时频率曲线解剖 —— 左侧 11110000 测最大频偏 Δf1，右侧 10101010 测交替频偏 Δf2，虚线为 5%/95% 粗频偏中线</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">f</span><sub>inst</sub>[<span class="math-var">n</span>] =
+            <span class="frac"><span class="num"><span class="math-var">f</span><sub>s</sub></span><span class="den">2π</span></span>
+            · atan2 ( Im(<span class="math-var">x</span>[<span class="math-var">n</span>]<span class="math-var">x</span><sup>*</sup>[<span class="math-var">n</span>−1]), Re(<span class="math-var">x</span>[<span class="math-var">n</span>]<span class="math-var">x</span><sup>*</sup>[<span class="math-var">n</span>−1]) ),
+            &nbsp;&nbsp;&nbsp;
+            <span class="math-var">f̂</span><sub>coarse</sub> = ½(<span class="math-var">f</span><sub>p05</sub> + <span class="math-var">f</span><sub>p95</sub>)
+          </div>
+          <span class="eq-num">(3.2)</span>
+        </div>
+
+        <p><strong>判决引导高斯 ISI 抵消频漂：</strong>用实测调制指数 <i>ĥ</i> = 2Δ<i>f</i><sub>1</sub>/<i>R</i><sub>s</sub> 和三符号高斯脉冲重构出数据本身的频率曲线并从 <i>f</i><sub>sym</sub>[<i>k</i>] 减去，再按 10 μs（1M 为 10 符号，2M 为 20 符号）分组求均值 <i>f̄</i><sub><i>g</i></sub>，即可把隐藏在 PRBS9 随机比特背后的真实晶振温漂 <code>FREQ_DRIFT</code> 与每 50 μs 漂移率 <code>FREQ_DRIFT_RATE</code> 拎出来：</p>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">f</span><sub>res</sub>[<span class="math-var">k</span>] = <span class="math-var">f</span><sub>sym</sub>[<span class="math-var">k</span>] − ∑<sub><span class="math-var">d</span>=−1</sub><sup>+1</sup> (2<span class="math-var">b</span>[<span class="math-var">k</span>+<span class="math-var">d</span>]−1) · ½ <span class="math-var">ĥR</span><sub>s</sub> · <span class="math-var">g</span>(<span class="math-var">d</span>),
+            &nbsp;&nbsp;
+            Drift = max(<span class="math-var">f̄</span><sub><span class="math-var">g</span></sub> − <span class="math-var">f̄</span><sub>0</sub>),
+            &nbsp;&nbsp;
+            DriftRate<sub>50μs</sub> = max(<span class="math-var">f̄</span><sub><span class="math-var">i</span>+5</sub> − <span class="math-var">f̄</span><sub><span class="math-var">i</span></sub>)
+          </div>
+          <span class="eq-num">(3.3)</span>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <span class="widget-title">🎛️ 离线交互实验 ③：蓝牙 GFSK 瞬时频率、Δf1/Δf2 与高斯 ISI 抵消观察器</span>
+            <div class="btn-group">
+              <button class="pill-btn active" type="button" data-gfsk-pat="f1">11110000 (Δf1)</button>
+              <button class="pill-btn" type="button" data-gfsk-pat="f2">10101010 (Δf2)</button>
+              <button class="pill-btn" type="button" data-gfsk-pat="prbs">PRBS9 (随机码)</button>
+            </div>
+          </div>
+          <div class="widget-controls">
+            <label>初始频偏 CFO (kHz): <input id="gfskCfo" type="range" min="-80" max="80" step="5" value="20"></label>
+            <label>线性频漂 Drift (kHz): <input id="gfskDrift" type="range" min="-50" max="50" step="5" value="30"></label>
+            <label><input id="gfskSubIsi" type="checkbox" checked> 叠加显示“扣除高斯 ISI 后的真实频漂线”</label>
+          </div>
+          <canvas id="gfskCanvas" class="widget-canvas" width="900" height="256"></canvas>
+          <div id="gfskReadout" class="widget-readout"></div>
+        </div>
+
+        <h3 id="bt-coded">3.4 BLE Coded PHY（S=2 / S=8）前导相关、软解扩与 8 状态 Viterbi CI 解码</h3>
+        <p>
+          按 Bluetooth Core v5.4 Vol 6 Part B §3.3.1<a class="cite" href="#ref-4">[4]</a>，BLE Coded 帧开头是 80 个固定前导符号（10 组 <code>00111100</code>），紧接恒为 S=8 编码的 FEC Block 1（32 位 Access Address + 2 位 Coding Indicator CI + 3 位归零尾码 TERM1 = 37 比特 → <i>K</i>=4 卷积码 <i>G</i><sub>0</sub>=(17)<sub>8</sub>, <i>G</i><sub>1</sub>=(15)<sub>8</sub> 变 74 比特 → S=8 扩频 <code>0→0011, 1→1100</code> 变 296 符号）。
+          解调器先拿 48 符号前导 + 256 符号编码 AA 拼出 304 符号模板做归一化相关（相关峰 ≥ 0.65 自动滤除未编码 BLE 1M），接着把每 4 个码片软相加解扩为 <code>soft_c[i] = f0 + f1 − f2 − f3</code>，送入 8 状态 Viterbi 译码并从状态 0 回溯，核对 AA = <code>0x71764129</code> 且 3 位 TERM1 全 0 后读取 CI（<code>00</code>→S=8，LSB-first <code>10</code>→S=2）。
+        </p>
+
+        <h3 id="bt-edr">3.5 经典蓝牙 EDR（π/4-DQPSK / 8DPSK）解调与 DEVM</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 初学者直觉：EDR 为什么叫“差分”相移键控？什么是 DEVM？</div>
+          <p>
+            普通 QAM 看的是“指针现在指着几点钟”，而 <strong>DPSK（差分相移键控）</strong>看的是“这一拍比上一拍<strong>多转了多少度</strong>”！
+            比如 EDR 2M（π/4-DQPSK）每一拍只允许转 ±45° 或 ±135° 四种角度，接收机不需要绝对相位参考，只要把相邻两拍做相位差就行。
+            <strong>DEVM（差分误差矢量幅度）</strong>就是衡量每一次“角度跳跃 + 幅度落点”打得准不准的指标——就像 Wi-Fi 的 EVM，只不过算的是相邻符号之间的差分星座误差<a class="cite" href="#ref-5">[5]</a>！
+          </p>
+        </div>
+
+        <div class="diagram-card">
+  <svg class="flow" viewBox="0 0 920 244" width="920" height="244" role="img" aria-label="图 3-5：经典蓝牙 EDR2 (π/4-DQPSK) 与 EDR3 (8DPSK) 差分星座图及单位共轭归一化 DEVM 矢量几何">
+    
+    <!-- Left: EDR2 pi/4-DQPSK -->
+    <rect class="box" x="10" y="12" width="276" height="220"/>
+    <text class="lbl" x="148" y="34">EDR2: π/4-DQPSK (4 差分角)</text>
+    <circle cx="148" cy="128" r="68" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="66" y1="128" x2="230" y2="128"/><line class="axis" x1="148" y1="48" x2="148" y2="208"/>
+    <!-- 4 points at ±45, ±135 (r=68 => dx=dy=48) -->
+    <circle cx="196" cy="80" r="5.5" fill="var(--blue)"/>
+    <circle cx="100" cy="80" r="5.5" fill="var(--blue)"/>
+    <circle cx="100" cy="176" r="5.5" fill="var(--blue)"/>
+    <circle cx="196" cy="176" r="5.5" fill="var(--blue)"/>
+    <text class="mono-s" x="218" y="74">+45° (00)</text>
+    <text class="mono-s" x="76" y="74">+135° (01)</text>
+    <text class="mono-s" x="74" y="192">−135° (11)</text>
+    <text class="mono-s" x="218" y="192">−45° (10)</text>
+    <text class="sub" x="148" y="220">RMS≤20% · Peak≤35% · 99%≤30%</text>
+
+    <!-- Middle: EDR3 8DPSK -->
+    <rect class="box" x="302" y="12" width="276" height="220"/>
+    <text class="lbl" x="440" y="34">EDR3: 8DPSK (8 差分角)</text>
+    <circle cx="440" cy="128" r="68" fill="none" stroke="var(--hairline-strong)" stroke-dasharray="3 3"/>
+    <line class="axis" x1="358" y1="128" x2="522" y2="128"/><line class="axis" x1="440" y1="48" x2="440" y2="208"/>
+    <circle cx="508" cy="128" r="5" fill="var(--brand)"/>
+    <circle cx="488" cy="80" r="5" fill="var(--brand)"/>
+    <circle cx="440" cy="60" r="5" fill="var(--brand)"/>
+    <circle cx="392" cy="80" r="5" fill="var(--brand)"/>
+    <circle cx="372" cy="128" r="5" fill="var(--brand)"/>
+    <circle cx="392" cy="176" r="5" fill="var(--brand)"/>
+    <circle cx="440" cy="196" r="5" fill="var(--brand)"/>
+    <circle cx="488" cy="176" r="5" fill="var(--brand)"/>
+    <text class="sub" x="440" y="220">RMS≤13% · Peak≤25% · 99%≤20%</text>
+
+    <!-- Right: Unit-conj DEVM zoom -->
+    <rect class="box-ok" x="594" y="12" width="316" height="220"/>
+    <text class="lbl" x="752" y="34">为什么用单位共轭 s*[k−1]/|s[k−1]|？</text>
+    <text class="sub-l" x="612" y="64" style="fill:var(--ink);font-weight:600">① 差分相角来自前后两符号之差：</text>
+    <text class="mono-s" x="752" y="84">z_k = s[k] · (s*[k−1] / |s[k−1]|) · e^(−jΔφ̄) / A_RMS</text>
+
+    <text class="sub-l" x="612" y="114" style="fill:var(--ok);font-weight:600">✓ 仅取前符号相位（模长恒 = 1）</text>
+    <text class="sub-l" x="612" y="132">   当前幅度噪声不会被前一符号噪声放大</text>
+
+    <text class="sub-l" x="612" y="160" style="fill:var(--danger);font-weight:600">✗ 若直接算 s[k] / s[k−1]：</text>
+    <text class="sub-l" x="612" y="178">   前符号幅度跌落会令 DEVM 异常虚高！</text>
+    <text class="sub" x="752" y="216" style="fill:var(--ink-2)">对应代码：bt_rx_edr.cpp 第 108–111 行</text>
+  </svg>
+  <div class="diagram-caption">图 3-5：经典蓝牙 EDR2 (π/4-DQPSK) 与 EDR3 (8DPSK) 差分星座图及单位共轭归一化 DEVM 矢量几何</div>
+</div>
+
+        <div class="eq">
+          <div class="eq-body">
+            <span class="math-var">ω</span><sub>0</sub> =
+            <span class="frac"><span class="num">Δ<span class="math-var">φ̄</span><sub>err</sub> · <span class="math-var">R</span><sub>s</sub></span><span class="den">2π</span></span>,
+            &nbsp;&nbsp;
+            <span class="math-var">z</span><sub><span class="math-var">k</span></sub> =
+            <span class="frac"><span class="num"><span class="math-var">s</span>[<span class="math-var">k</span>] · (<span class="math-var">s</span><sup>*</sup>[<span class="math-var">k</span>−1] / |<span class="math-var">s</span>[<span class="math-var">k</span>−1]|) · <span class="math-var">e</span><sup>−<span class="math-var">j</span>Δ<span class="math-var">φ̄</span><sub>err</sub></sup></span><span class="den"><span class="math-var">A</span><sub>RMS</sub></span></span>,
+            &nbsp;&nbsp;
+            DEVM<sub>RMS</sub> = √( <span class="frac"><span class="num">1</span><span class="den"><span class="math-var">N</span></span></span> ∑ |<span class="math-var">z</span><sub><span class="math-var">k</span></sub> − <span class="math-var">e</span><sup><span class="math-var">jθ̂</span><sub>ideal</sub></sup>|<sup>2</sup> )
+          </div>
+          <span class="eq-num">(3.4)</span>
+        </div>
+
+        <h3 id="bt-metrics">3.6 蓝牙全指标速查与产线排障字典</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>指标名</th><th>适用模式</th><th>单位</th><th>白话含义与失效根因</th><th>源码位置</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>POWER_AVG</code> / <code>POWER_PEAK</code></td><td>全部</td><td>dBm</td><td>包体稳定中段平均功率与全包峰值（PA 输出功率/线损异常）</td><td><code>bt_module.cpp</code></td></tr>
+              <tr><td><code>POWER_DENSITY</code> / <code>BW_20DB</code></td><td>GFSK</td><td>dBm/100kHz · Hz</td><td>最尖频谱密度与 −20 dB 占用带宽（调制指数过大或滤波器失效）</td><td><code>bt_burst_dsp.cpp</code></td></tr>
+              <tr><td><code>ACP_ADJ1</code> / <code>ACP_ADJ2</code></td><td>全部</td><td>dBm</td><td>±2 MHz / ±3 MHz 邻道泄露功率（PA 饱和非线性或高斯/RRC 截断异常）</td><td><code>bt_burst_dsp.cpp</code></td></tr>
+              <tr><td><code>FREQ_OFFSET</code> (ICFT)</td><td>GFSK</td><td>Hz</td><td>前导初始载波频偏（晶振负载电容不准）</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>FREQ_DRIFT</code> / <code>FREQ_DRIFT_RATE</code></td><td>GFSK</td><td>Hz · Hz/50μs</td><td>发包期间频率慢慢滑移量与每 50 μs 滑移速度（PA 发热牵引 VCO / 供电跌落）</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>DELTA_F1_AVG</code> / <code>DELTA_F2_AVG</code> / <code>RATIO</code></td><td>GFSK</td><td>Hz / 比值</td><td><code>11110000</code> 满幅频偏、<code>10101010</code> 交替频偏及两者比值（衡量调制指数 <i>h</i> 与 <i>BT</i> 带宽）</td><td><code>bt_rx_gfsk.cpp</code></td></tr>
+              <tr><td><code>CODING_SCHEME</code></td><td>BLE Coded</td><td>2 或 8</td><td>经 8 状态 Viterbi 从 FEC Block 1 解出的编码方案（0 表示未解码成功）</td><td><code>bt_framing.cpp</code></td></tr>
+              <tr><td><code>GFSK_POWER</code> / <code>DPSK_POWER</code> / <code>EDR_REL_POWER</code></td><td>EDR</td><td>dBm / dB</td><td>EDR 头部与载荷功率及差值（必须 ∈ [−4, +1] dB，检出 GFSK→DPSK 切档功率跳变）</td><td><code>bt_rx_edr.cpp</code></td></tr>
+              <tr><td><code>OMEGA_I</code> / <code>OMEGA_0</code> / <code>OMEGA_TOTAL</code></td><td>EDR</td><td>Hz</td><td>GFSK 头初始频偏 <i>ω</i><sub>i</sub>、DPSK 载荷块频偏 <i>ω</i><sub>0</sub> 及总和</td><td><code>bt_rx_edr.cpp</code></td></tr>
+              <tr><td><code>DEVM_RMS_PCT</code> / <code>PEAK_PCT</code> / <code>99_PCT</code></td><td>EDR</td><td>%</td><td>差分误差矢量均方根、最大值与 99 分位数（检出线性功放回退不足或 IQ 调制器失真）</td><td><code>bt_rx_edr.cpp</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== PART 4: BT CODE ==================== -->
+        <h2 id="sec-bt-code">4. 蓝牙解调代码逐函数精读与避坑指南</h2>
+
+        <h3 id="bt-func-map">4.1 源码文件与核心函数地图</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>源码文件</th><th>核心函数</th><th>职责说明</th></tr></thead>
+            <tbody>
+              <tr><td><code>src/standards/bluetooth/bt_module.cpp</code></td><td><code>BtDemodulator::analyze</code></td><td>入口校验、调用突发检测、测功率与未重采样频谱、分数采样率重采样、分发 GFSK / EDR。</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_burst_dsp.cpp</code></td><td><code>detect_active_burst</code>, <code>compute_bt_spectral_metrics</code>, <code>snap_edr2_dphase</code>, <code>snap_edr3_dphase</code></td><td>12 μs 内部间隙突发检测；Welch PSD + ENBW 修正 ACP；EDR 差分相角最近邻判决。</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_framing.cpp</code></td><td><code>resample_iq_cubic</code>, <code>build_gfsk_gaussian_pulse</code>, <code>decode_ble_coded_ci</code></td><td>抗混叠 + Catmull-Rom 三次重采样；<i>BT</i>=0.5 <code>erf</code> 高斯脉冲；BLE Coded 8 状态 Viterbi CI 解码。</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_rx_gfsk.cpp</code></td><td><code>analyze_bt_gfsk</code></td><td>BR / BLE 1M / 2M / Coded 完整 GFSK 解调与 ISI 抵消频漂评估。</td></tr>
+              <tr><td><code>src/standards/bluetooth/bt_rx_edr.cpp</code></td><td><code>analyze_bt_edr</code></td><td>EDR 2M / 3M 混合包解调、RRC 匹配滤波、联合定时/<i>ω</i><sub>0</sub> 搜索与单位共轭 DEVM。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="bt-walkthrough">4.2 原理 → 源码逐行对照（真实代码片段拆解）</h3>
+        <div class="step-grid">
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">1</span>突发检测与 12 μs 静音容差（保护 EDR 5 μs Guard）</span>
+              <span class="step-file">bt_burst_dsp.cpp:88–106</span>
+            </div>
+<pre><code><span class="c-cmt">// −15 dB 门限 (10^-1.5 ≈ 0.03162)，允许长达 12 μs 静音桥接 EDR 5 μs Guard Time！</span>
+<span class="c-kw">const float</span> thresh = max_env * 0.03162f;
+<span class="c-kw">const auto</span> max_internal_gap = <span class="c-kw">static_cast</span>&lt;std::size_t&gt;(std::max(16.0, std::round(12e-6 * sample_rate_hz)));
+<span class="c-kw">for</span> (std::size_t i = start; i &lt; n; ++i) {
+    <span class="c-kw">if</span> (env[i] &gt;= thresh) { last_active = i + 1; gap_run = 0; }
+    <span class="c-kw">else if</span> (++gap_run &gt; max_internal_gap) <span class="c-kw">break</span>;
+}</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">2</span>GFSK 鉴频、分位数粗 CFO 与高斯 ISI 抵消频漂（对应式 3.2–3.3）</span>
+              <span class="step-file">bt_rx_gfsk.cpp:31–44 &amp; 165–181</span>
+            </div>
+<pre><code><span class="c-cmt">// 共轭乘积鉴频 + 5%/95% 分位数中点抗比特不平衡偏置</span>
+<span class="c-kw">for</span> (std::size_t n = 1; n &lt; clean.size(); ++n) {
+    <span class="c-kw">const</span> ComplexF prod = clean[n] * std::conj(clean[n - 1]);
+    f_inst[n - 1] = freq_scale * std::atan2(prod.imag(), prod.real());
+}
+<span class="c-kw">const double</span> coarse_cfo_hz = 0.5 * (sorted_f[N / 20] + sorted_f[(N * 19) / 20]);
+
+<span class="c-cmt">// 判决引导扣除 3 符号窗口高斯 ISI，让 PRBS9 随机包也能测出精准频漂！</span>
+<span class="c-kw">for</span> (<span class="c-kw">int</span> d = -1; d &lt;= 1; ++d) {
+    <span class="c-kw">const double</span> s = bits[nb] ? 1.0 : -1.0;
+    mod_est += s * peak_dev_est * pulse[p_half - d * sps] * sps;
+}
+residual_f[k] = sym_freq[k] - mod_est;</code></pre>
+          </div>
+
+          <div class="step-card">
+            <div class="step-head">
+              <span class="step-tag"><span class="step-num">3</span>EDR 单位共轭归一化与联合最小 DEVM 相位搜索（对应式 3.4 &amp; 图 3-5）</span>
+              <span class="step-file">bt_rx_edr.cpp:88–126</span>
+            </div>
+<pre><code><span class="c-cmt">// ① 估计载荷段残余块频偏 ω_0</span>
+<span class="c-kw">const double</span> avg_dphi_err = phase_err_sum / <span class="c-kw">static_cast</span>&lt;<span class="c-kw">double</span>&gt;(payload_syms - 1);
+<span class="c-kw">const double</span> omega_0_hz = avg_dphi_err * sym_rate / (2.0 * pi);
+
+<span class="c-cmt">// ② 仅提取前一符号相位 (unit_prev_conj)，避免前一符号幅度噪点翻倍污染 DEVM</span>
+<span class="c-kw">const</span> ComplexF unit_prev_conj = (prev_mag &gt; 1e-12f) ? (std::conj(syms[k - 1]) / prev_mag) : ComplexF{1.0f, 0.0f};
+<span class="c-kw">const</span> ComplexF z = (syms[k] * unit_prev_conj * fine_derot) / <span class="c-kw">static_cast</span>&lt;<span class="c-kw">float</span>&gt;(rms_amp);
+<span class="c-kw">const double</span> err = std::abs(z - ideal_pt);</code></pre>
+          </div>
+        </div>
+
+        <h3 id="bt-gotchas">4.3 蓝牙解调工程师最易踩的 5 个坑</h3>
+        <div class="callout danger"><div class="callout-title">🔥 坑 1：没有 12 μs 内部间隙容差，所有 EDR 包都会被切掉载荷！</div>
+          <p>EDR 126 μs GFSK 头与 DPSK 载荷之间是 5 μs 零功率静音区，<code>detect_active_burst()</code> 设置 <code>max_internal_gap = 12 μs</code> 刚好稳稳跨过静音保护期，又能在 150 μs 包间空闲期干净断开。</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ 坑 2：ACP 积分的 <code>/ 1.5</code> 系数与“先测频谱、后重采样”顺序</div>
+          <p>Hann 窗 ENBW = 1.5·Δ<i>f</i>，跨 1 MHz 积分必须除以 <code>1.5</code> 才不会把 ACP 虚抬 +1.76 dB；且 <code>compute_bt_spectral_metrics()</code> 刻意放在 <code>resample_iq_cubic()</code> 之前，避免三次样条高频滚降污染 ±2/±3 MHz 邻道读数。</p></div>
+        <div class="callout warn"><div class="callout-title">⚠ 坑 3：GFSK 必须校验前导 0/1 平衡，否则 ICFT 会偏几十 kHz</div>
+          <p><code>analyze_bt_gfsk()</code> 严格检查 <code>ones * 2 == pre_syms</code> 才用前导均值刷新 ICFT；一旦包头有轻微裁切导致前导不对称，自动回退到更稳健的 5%/95% 分位数中点 <code>coarse_cfo_hz</code>。</p></div>
+        <div class="callout info"><div class="callout-title">ℹ 坑 4：EDR DEVM 严禁直接算 <code>syms[k] / syms[k-1]</code></div>
+          <p>直接相除会让 <code>syms[k-1]</code> 的幅度噪声耦合进当前符号，尤其在 RRC 过渡低幅点附近造成 DEVM 暴涨；必须先将 <code>conj(syms[k-1])</code> 单位化，再统一除以全载荷 <code>rms_amp</code>。</p></div>
+        <div class="callout info"><div class="callout-title">ℹ 坑 5：BLE Coded 0.65 相关门限与 LSB-first CI 比特序</div>
+          <p>304 符号模板归一化相关 ≥ 0.65 可可靠拒收未编码 BLE 1M；空中发送为 LSB-first，因此 CI 字段 S=8 对应 <code>bits[32]==0, bits[33]==0</code>，S=2 对应 <code>bits[32]==1, bits[33]==0</code>。</p></div>
+
+        <!-- ==================== SECTION 5: REFERENCES ==================== -->
+        <h2 id="sec-refs">5. 权威标准与经典论文引用（17 篇官方与 DOI 直链）</h2>
+        <p>以下链接均为官方标准页面或永久 DOI 解析地址，可直接点击查阅原文条款与推导：</p>
+        <ol class="ref-list">
+          <li id="ref-1"><span class="ref-id">[1]</span><div><strong>IEEE Std 802.11-2020</strong>: <em>Wireless LAN MAC and PHY Specifications</em> — Clauses 16 (11b), 17 (11a/g), 19 (11n MIMO), 21 (11ac VHT), Annex F (QC-LDPC).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2021.9363693" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2021.9363693</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802.11-2020.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802.11-2020.html</a></div></li>
+          <li id="ref-2"><span class="ref-id">[2]</span><div><strong>IEEE Std 802.11ax-2021</strong>: <em>Amendment 1: Enhancements for High-Efficiency WLAN (Wi-Fi 6)</em> — Clause 27 (4× OFDM, HE-SIG-A/B, Partial-RU OFDMA, HE TB, 1024-QAM, LDPC Tone Mapper, SEM).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2021.9442429" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2021.9442429</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802_11ax-2021.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802_11ax-2021.html</a></div></li>
+          <li id="ref-3"><span class="ref-id">[3]</span><div><strong>IEEE Std 802.11be-2024</strong>: <em>Amendment 2: Enhancements for Extremely High Throughput (Wi-Fi 7)</em> — Clause 36 (320 MHz, 4096-QAM MCS 12–13, U-SIG + EHT-SIG, EHT-LTF, SEM).<br>DOI: <a href="https://doi.org/10.1109/IEEESTD.2024.11090080" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/IEEESTD.2024.11090080</a> · IEEE SA: <a href="https://standards.ieee.org/standard/802_11be-2024.html" target="_blank" rel="noopener noreferrer">https://standards.ieee.org/standard/802_11be-2024.html</a></div></li>
+          <li id="ref-4"><span class="ref-id">[4]</span><div><strong>Bluetooth SIG Core Specification v5.4</strong>: Vol 2 Part A (BR/EDR Radio), Vol 6 Part A (LE PHY), Vol 6 Part B §3.3.1 (LE Coded PHY <i>K</i>=4 FEC &amp; Pattern Mapper).<br>官方门户: <a href="https://www.bluetooth.com/specifications/specs/core-specification-5-4/" target="_blank" rel="noopener noreferrer">https://www.bluetooth.com/specifications/specs/core-specification-5-4/</a></div></li>
+          <li id="ref-5"><span class="ref-id">[5]</span><div><strong>Bluetooth SIG RF &amp; RF-PHY Test Suite Specifications (RF.TS / RF-PHY.TS)</strong>: 功率、功率密度、20 dB 带宽、ACP、Δ<i>f</i><sub>1</sub>/Δ<i>f</i><sub>2</sub>、ICFT、频漂、EDR 相对功率、<i>ω</i><sub>i</sub>/<i>ω</i><sub>0</sub> 与 DEVM 官方规程与限值。<br>规范库: <a href="https://www.bluetooth.com/specifications/specs/" target="_blank" rel="noopener noreferrer">https://www.bluetooth.com/specifications/specs/</a></div></li>
+          <li id="ref-6"><span class="ref-id">[6]</span><div>T. M. Schmidl and D. C. Cox, &ldquo;<strong>Robust Frequency and Timing Synchronization for OFDM</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 45, no. 12, pp. 1613–1621, Dec. 1997.<br>DOI: <a href="https://doi.org/10.1109/26.650240" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.650240</a></div></li>
+          <li id="ref-7"><span class="ref-id">[7]</span><div>P. H. Moose, &ldquo;<strong>A Technique for Orthogonal Frequency Division Multiplexing Frequency Offset Correction</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 42, no. 10, pp. 2908–2914, Oct. 1994.<br>DOI: <a href="https://doi.org/10.1109/26.328961" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.328961</a></div></li>
+          <li id="ref-8"><span class="ref-id">[8]</span><div>M. Speth, S. A. Fechtel, G. Fock, and H. Meyr, &ldquo;<strong>Optimum Receiver Design for Wireless Broad-Band Systems Using OFDM — Part I</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 47, no. 11, pp. 1668–1677, Nov. 1999.<br>DOI: <a href="https://doi.org/10.1109/26.803501" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.803501</a></div></li>
+          <li id="ref-9"><span class="ref-id">[9]</span><div>M. Speth, S. A. Fechtel, G. Fock, and H. Meyr, &ldquo;<strong>Optimum Receiver Design for OFDM-Based Broadband Transmission — Part II: A Case Study</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 49, no. 4, pp. 571–578, Apr. 2001.<br>DOI: <a href="https://doi.org/10.1109/26.917759" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.917759</a></div></li>
+          <li id="ref-10"><span class="ref-id">[10]</span><div>A. J. Viterbi and A. M. Viterbi, &ldquo;<strong>Nonlinear Estimation of PSK-Modulated Carrier Phase with Application to Burst Digital Transmission</strong>,&rdquo; <em>IEEE Trans. Inf. Theory</em>, vol. IT-29, no. 4, pp. 543–550, Jul. 1983（四次方调制剥离法）.<br>DOI: <a href="https://doi.org/10.1109/TIT.1983.1056713" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TIT.1983.1056713</a></div></li>
+          <li id="ref-11"><span class="ref-id">[11]</span><div>A. J. Viterbi, &ldquo;<strong>Error Bounds for Convolutional Codes and an Asymptotically Optimum Decoding Algorithm</strong>,&rdquo; <em>IEEE Trans. Inf. Theory</em>, vol. 13, no. 2, pp. 260–269, Apr. 1967.<br>DOI: <a href="https://doi.org/10.1109/TIT.1967.1054010" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TIT.1967.1054010</a></div></li>
+          <li id="ref-12"><span class="ref-id">[12]</span><div>J. Chen and M. P. C. Fossorier, &ldquo;<strong>Near Optimum Universal Belief Propagation Based Decoding of Low-Density Parity-Check Codes</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. 50, no. 3, pp. 406–414, Mar. 2002（归一化最小和 LDPC）.<br>DOI: <a href="https://doi.org/10.1109/26.990903" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/26.990903</a></div></li>
+          <li id="ref-13"><span class="ref-id">[13]</span><div>D. E. Hocevar, &ldquo;<strong>A Reduced Complexity Decoder Architecture via Layered Decoding of LDPC Codes</strong>,&rdquo; <em>IEEE SIPS 2004</em>, pp. 107–112, Oct. 2004（分层调度 LDPC）.<br>DOI: <a href="https://doi.org/10.1109/SIPS.2004.1363033" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/SIPS.2004.1363033</a></div></li>
+          <li id="ref-14"><span class="ref-id">[14]</span><div>K. Murota and K. Hirade, &ldquo;<strong>GMSK Modulation for Digital Mobile Radio Telephony</strong>,&rdquo; <em>IEEE Trans. Commun.</em>, vol. COM-29, no. 7, pp. 1044–1050, Jul. 1981.<br>DOI: <a href="https://doi.org/10.1109/TCOM.1981.1095089" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TCOM.1981.1095089</a></div></li>
+          <li id="ref-15"><span class="ref-id">[15]</span><div>P. D. Welch, &ldquo;<strong>The Use of Fast Fourier Transform for the Estimation of Power Spectra: A Method Based on Time Averaging Over Short, Modified Periodograms</strong>,&rdquo; <em>IEEE Trans. Audio Electroacoust.</em>, vol. 15, no. 2, pp. 70–73, Jun. 1967.<br>DOI: <a href="https://doi.org/10.1109/TAU.1967.1161901" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/TAU.1967.1161901</a></div></li>
+          <li id="ref-16"><span class="ref-id">[16]</span><div>F. J. Harris, &ldquo;<strong>On the Use of Windows for Harmonic Analysis with the Discrete Fourier Transform</strong>,&rdquo; <em>Proc. IEEE</em>, vol. 66, no. 1, pp. 51–83, Jan. 1978（Hann ENBW = 1.5）.<br>DOI: <a href="https://doi.org/10.1109/PROC.1978.10837" target="_blank" rel="noopener noreferrer">https://doi.org/10.1109/PROC.1978.10837</a></div></li>
+          <li id="ref-17"><span class="ref-id">[17]</span><div>E. Catmull and R. Rom, &ldquo;<strong>A Class of Local Interpolating Splines</strong>,&rdquo; in <em>Computer Aided Geometric Design</em>, Academic Press, 1974, pp. 317–326.<br>DOI: <a href="https://doi.org/10.1016/B978-0-12-079050-0.50020-5" target="_blank" rel="noopener noreferrer">https://doi.org/10.1016/B978-0-12-079050-0.50020-5</a></div></li>
+        </ol>
+
+      </article>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const LANG = "zh";
+      const root = document.documentElement;
+      const btn = document.getElementById("themeToggle");
+      const saved = localStorage.getItem("astrolabe_theory_theme");
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
+
+      function themeColors() {
+        const cs = getComputedStyle(root);
+        return {
+          bg: cs.getPropertyValue("--eq-bg").trim(),
+          grid: cs.getPropertyValue("--hairline").trim(),
+          axis: cs.getPropertyValue("--hairline-strong").trim(),
+          ink: cs.getPropertyValue("--ink").trim(),
+          ink2: cs.getPropertyValue("--ink-2").trim(),
+          ink3: cs.getPropertyValue("--ink-3").trim(),
+          brand: cs.getPropertyValue("--brand").trim(),
+          ok: cs.getPropertyValue("--ok").trim(),
+          blue: cs.getPropertyValue("--blue").trim(),
+          warn: cs.getPropertyValue("--warn").trim(),
+          danger: cs.getPropertyValue("--danger").trim(),
+          purple: cs.getPropertyValue("--purple").trim()
+        };
+      }
+
+      function syncThemeBtn() {
+        const dark = root.getAttribute("data-theme") === "dark";
+        if (LANG === "zh") {
+          btn.textContent = dark ? "☀ 切换浅色" : "🌙 切换深色";
+        } else {
+          btn.textContent = dark ? "☀ Light Mode" : "🌙 Dark Mode";
+        }
+      }
+      syncThemeBtn();
+
+      // Scroll-spy for TOC
+      const tocLinks = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = tocLinks
+        .map(a => document.querySelector(a.getAttribute("href")))
+        .filter(Boolean);
+      function updateScrollSpy() {
+        let activeIdx = 0;
+        const y = window.scrollY + 110;
+        for (let i = 0; i < sections.length; i++) {
+          if (sections[i].offsetTop <= y) activeIdx = i;
+        }
+        tocLinks.forEach((a, i) => a.classList.toggle("active", i === activeIdx));
+      }
+      window.addEventListener("scroll", updateScrollSpy, { passive: true });
+      updateScrollSpy();
+
+      // Deterministic PRNG for reproducible interactive plots
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0; a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      function randn(rng) {
+        const u1 = Math.max(1e-7, rng());
+        const u2 = rng();
+        return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      }
+
+      // ================================================================
+      // Widget 1: IQ Phasor & CFO Interactive Playground
+      // ================================================================
+      const iqCanvas = document.getElementById("iqCanvas");
+      const iqPwr = document.getElementById("iqPwr");
+      const iqPhase = document.getElementById("iqPhase");
+      const iqCfo = document.getElementById("iqCfo");
+      const iqReadout = document.getElementById("iqReadout");
+
+      function drawIqWidget() {
+        if (!iqCanvas) return;
+        const ctx = iqCanvas.getContext("2d");
+        const c = themeColors();
+        const W = iqCanvas.width, H = iqCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const pDbm = parseFloat(iqPwr.value);
+        const phDeg = parseFloat(iqPhase.value);
+        const cfoKhz = parseFloat(iqCfo.value);
+        const pMw = Math.pow(10, pDbm / 10);
+        const amp = Math.sqrt(pMw); // sqrt(mW)
+        const phRad = phDeg * Math.PI / 180;
+
+        // Left: Complex IQ Circle
+        const cx = 148, cy = 128, Rmax = 88;
+        const rNorm = Math.min(1, Math.max(0.15, (pDbm + 20) / 30));
+        const rPx = rNorm * Rmax;
+
+        ctx.strokeStyle = c.grid;
+        ctx.lineWidth = 1;
+        for (let k = 1; k <= 3; k++) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, (Rmax * k) / 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = c.axis;
+        ctx.beginPath();
+        ctx.moveTo(cx - Rmax - 14, cy); ctx.lineTo(cx + Rmax + 14, cy);
+        ctx.moveTo(cx, cy - Rmax - 14); ctx.lineTo(cx, cy + Rmax + 14);
+        ctx.stroke();
+
+        // Trail of next 8 samples rotating with CFO
+        const fsKhz = 1000; // 1 MSps illustration
+        const dphi = 2 * Math.PI * (cfoKhz / fsKhz);
+        for (let n = 8; n >= 0; n--) {
+          const ang = phRad + n * dphi;
+          const px = cx + rPx * Math.cos(ang);
+          const py = cy - rPx * Math.sin(ang);
+          ctx.fillStyle = n === 0 ? c.brand : c.blue;
+          ctx.globalAlpha = n === 0 ? 1.0 : Math.max(0.18, 0.85 - n * 0.09);
+          ctx.beginPath();
+          ctx.arc(px, py, n === 0 ? 5.5 : 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
+
+        // Main vector & I/Q projections for sample n=0
+        const vx = cx + rPx * Math.cos(phRad);
+        const vy = cy - rPx * Math.sin(phRad);
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = c.ok;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(vx, vy); ctx.lineTo(vx, cy); ctx.stroke();
+        ctx.strokeStyle = c.blue;
+        ctx.beginPath(); ctx.moveTo(vx, vy); ctx.lineTo(cx, vy); ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(vx, vy); ctx.stroke();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "600 11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("I (Re)", cx + Rmax - 12, cy + 16);
+        ctx.fillText("Q (Im)", cx + 6, cy - Rmax - 4);
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "复平面旋转矢量 x[n]" : "Complex IQ Phasor x[n]", 44, 22);
+
+        // Right: Time-domain I[n] and Q[n]
+        const x0 = 310, y0 = 128, wPlot = W - x0 - 26, ampY = 80;
+        ctx.strokeStyle = c.axis;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0); ctx.lineTo(x0 + wPlot, y0);
+        ctx.moveTo(x0, y0 - ampY - 8); ctx.lineTo(x0, y0 + ampY + 8);
+        ctx.stroke();
+
+        const N = 64;
+        // I curve
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let n = 0; n < N; n++) {
+          const x = x0 + (n / (N - 1)) * wPlot;
+          const y = y0 - rNorm * ampY * Math.cos(phRad + n * dphi);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Q curve
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let n = 0; n < N; n++) {
+          const x = x0 + (n / (N - 1)) * wPlot;
+          const y = y0 - rNorm * ampY * Math.sin(phRad + n * dphi);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "时域波形 I[n] (红) & Q[n] (蓝)" : "Time-Domain I[n] (red) & Q[n] (blue)", x0 + 6, 22);
+        ctx.fillStyle = c.ink3;
+        ctx.font = "11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("n = 0 .. 63", x0 + wPlot - 72, y0 + ampY + 14);
+
+        const i0 = amp * Math.cos(phRad);
+        const q0 = amp * Math.sin(phRad);
+        if (LANG === "zh") {
+          iqReadout.innerHTML =
+            `<span>功率 = <b>${pDbm.toFixed(1)} dBm</b> (${pMw.toFixed(3)} mW)</span>` +
+            `<span>幅值 |x| = <b>${amp.toFixed(3)} √mW</b></span>` +
+            `<span>x[0] = ${i0.toFixed(3)} ${q0 >= 0 ? "+" : "−"} j${Math.abs(q0).toFixed(3)}</span>` +
+            `<span>频偏 Δf = <b>${cfoKhz >= 0 ? "+" : ""}${cfoKhz} kHz</b> (每样点转 ${(dphi * 180 / Math.PI).toFixed(1)}°)</span>`;
+        } else {
+          iqReadout.innerHTML =
+            `<span>Power = <b>${pDbm.toFixed(1)} dBm</b> (${pMw.toFixed(3)} mW)</span>` +
+            `<span>|x| = <b>${amp.toFixed(3)} √mW</b></span>` +
+            `<span>x[0] = ${i0.toFixed(3)} ${q0 >= 0 ? "+" : "−"} j${Math.abs(q0).toFixed(3)}</span>` +
+            `<span>CFO Δf = <b>${cfoKhz >= 0 ? "+" : ""}${cfoKhz} kHz</b> (${(dphi * 180 / Math.PI).toFixed(1)}°/sample)</span>`;
+        }
+      }
+
+      if (iqPwr) {
+        [iqPwr, iqPhase, iqCfo].forEach(el => el.addEventListener("input", drawIqWidget));
+        drawIqWidget();
+      }
+
+      // ================================================================
+      // Widget 2: QAM Constellation, EVM & CPE Interactive Playground
+      // ================================================================
+      const qamCanvas = document.getElementById("qamCanvas");
+      const qamSnr = document.getElementById("qamSnr");
+      const qamCpe = document.getElementById("qamCpe");
+      const qamReadout = document.getElementById("qamReadout");
+      const qamBtns = Array.from(document.querySelectorAll("[data-qam-mod]"));
+      let currentQam = 16;
+
+      function drawQamWidget() {
+        if (!qamCanvas) return;
+        const ctx = qamCanvas.getContext("2d");
+        const c = themeColors();
+        const W = qamCanvas.width, H = qamCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const snrDb = parseFloat(qamSnr.value);
+        const cpeDeg = parseFloat(qamCpe.value);
+        const cpeRad = cpeDeg * Math.PI / 180;
+        const sigma = Math.pow(10, -snrDb / 20) / Math.SQRT2;
+
+        const mSide = Math.round(Math.sqrt(currentQam));
+        const maxOdd = mSide - 1;
+        const norm = 1 / Math.sqrt((2 / 3) * (currentQam - 1));
+        const limDb = currentQam === 4 ? -10 : (currentQam === 16 ? -16 : -25);
+
+        const cx = 185, cy = 148, scale = 104;
+        // Grid & axes
+        ctx.strokeStyle = c.axis;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 140, cy); ctx.lineTo(cx + 140, cy);
+        ctx.moveTo(cx, cy - 125); ctx.lineTo(cx, cy + 125);
+        ctx.stroke();
+
+        // Ideal grid points
+        const ideals = [];
+        for (let ix = -maxOdd; ix <= maxOdd; ix += 2) {
+          for (let iy = -maxOdd; iy <= maxOdd; iy += 2) {
+            ideals.push([ix * norm, iy * norm]);
+          }
+        }
+
+        // Generate received points & compute exact EVM (against sliced nearest ideal, matching wifi_ofdm_rx.cpp!)
+        const rng = mulberry32(4242 + currentQam);
+        let errSq = 0, refSq = 0;
+        const nPts = currentQam === 4 ? 120 : (currentQam === 16 ? 240 : 384);
+        const cosC = Math.cos(cpeRad), sinC = Math.sin(cpeRad);
+        let sampleZoom = null;
+
+        for (let i = 0; i < nPts; i++) {
+          const ideal = ideals[i % ideals.length];
+          const nx = randn(rng) * sigma;
+          const ny = randn(rng) * sigma;
+          const rx0 = ideal[0] + nx;
+          const ry0 = ideal[1] + ny;
+          const rx = rx0 * cosC - ry0 * sinC;
+          const ry = rx0 * sinC + ry0 * cosC;
+
+          // Hard slicer (same PAM formula as wifi_qam.cpp!)
+          const sx = Math.max(-maxOdd, Math.min(maxOdd, 2 * Math.floor((rx / norm) * 0.5) + 1)) * norm;
+          const sy = Math.max(-maxOdd, Math.min(maxOdd, 2 * Math.floor((ry / norm) * 0.5) + 1)) * norm;
+          const dx = rx - sx, dy = ry - sy;
+          errSq += dx * dx + dy * dy;
+          refSq += sx * sx + sy * sy;
+
+          ctx.fillStyle = c.brand;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.arc(cx + rx * scale, cy - ry * scale, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (i === 0) sampleZoom = { rx, ry, sx, sy };
+        }
+        ctx.globalAlpha = 1.0;
+
+        // Draw ideal crosses on top
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 1.4;
+        for (const [ix, iy] of ideals) {
+          const px = cx + ix * scale, py = cy - iy * scale;
+          ctx.beginPath();
+          ctx.moveTo(px - 3.5, py); ctx.lineTo(px + 3.5, py);
+          ctx.moveTo(px, py - 3.5); ctx.lineTo(px, py + 3.5);
+          ctx.stroke();
+        }
+
+        const evmRms = Math.sqrt(errSq / Math.max(1e-12, refSq));
+        const evmDb = 20 * Math.log10(Math.max(1e-6, evmRms));
+        const evmPct = evmRms * 100;
+        const pass = evmDb <= limDb;
+
+        // Right panel: Zoomed error vector explanation + EVM thermometer bar
+        const rxBox = 375;
+        ctx.fillStyle = c.ink;
+        ctx.font = "600 12.5px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "EVM 直观几何 & IEEE 合格门限" : "EVM Geometry & IEEE Pass Limit", rxBox, 28);
+
+        // Bar scale from -40 dB to 0 dB
+        const bx = rxBox, by = 52, bw = W - rxBox - 28, bh = 22;
+        ctx.fillStyle = c.grid;
+        ctx.fillRect(bx, by, bw, bh);
+        const limFrac = (limDb + 40) / 40;
+        ctx.fillStyle = c.ok;
+        ctx.globalAlpha = 0.25;
+        ctx.fillRect(bx, by, bw * limFrac, bh);
+        ctx.globalAlpha = 1.0;
+
+        // Current EVM marker
+        const evmClamped = Math.max(-40, Math.min(0, evmDb));
+        const evmX = bx + ((evmClamped + 40) / 40) * bw;
+        ctx.fillStyle = pass ? c.ok : c.danger;
+        ctx.fillRect(bx, by + 4, Math.max(2, evmX - bx), bh - 8);
+
+        // Limit line
+        const limX = bx + limFrac * bw;
+        ctx.strokeStyle = c.danger;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(limX, by - 5); ctx.lineTo(limX, by + bh + 5); ctx.stroke();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "11px ui-monospace, SF Mono, monospace";
+        ctx.fillText("-40 dB", bx, by + bh + 18);
+        ctx.fillText(`Limit ${limDb} dB`, Math.max(bx + 42, limX - 36), by - 9);
+        ctx.fillText("0 dB", bx + bw - 28, by + bh + 18);
+
+        // Zoomed vector inset
+        const zx = rxBox + 95, zy = 188, zScale = 58;
+        ctx.strokeStyle = c.grid;
+        ctx.strokeRect(rxBox, 110, bw, 152);
+        const ix0 = 0.72, iy0 = 0.72;
+        const rot = cpeRad;
+        const errAng = 0.55;
+        const errMag = Math.min(0.45, evmRms * 1.35);
+        const pxIdeal = zx + ix0 * zScale, pyIdeal = zy - iy0 * zScale;
+        const rxDemo = (ix0 * Math.cos(rot) - iy0 * Math.sin(rot)) + errMag * Math.cos(errAng);
+        const ryDemo = (ix0 * Math.sin(rot) + iy0 * Math.cos(rot)) + errMag * Math.sin(errAng);
+        const pxRx = zx + rxDemo * zScale, pyRx = zy - ryDemo * zScale;
+
+        // Origin -> Ideal
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(zx, zy); ctx.lineTo(pxIdeal, pyIdeal); ctx.stroke();
+        // Origin -> Rx
+        ctx.strokeStyle = c.brand;
+        ctx.beginPath(); ctx.moveTo(zx, zy); ctx.lineTo(pxRx, pyRx); ctx.stroke();
+        // Error vector
+        ctx.strokeStyle = c.danger;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(pxIdeal, pyIdeal); ctx.lineTo(pxRx, pyRx); ctx.stroke();
+
+        ctx.fillStyle = c.blue; ctx.beginPath(); ctx.arc(pxIdeal, pyIdeal, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = c.brand; ctx.beginPath(); ctx.arc(pxRx, pyRx, 4, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = c.ink2;
+        ctx.font = "11.5px -apple-system, sans-serif";
+        ctx.fillText(LANG === "zh" ? "蓝点 = 理想星座 ẑ" : "Blue = Ideal ẑ", rxBox + 14, 130);
+        ctx.fillText(LANG === "zh" ? "橙点 = 实测符号 z" : "Orange = Received z", rxBox + 14, 148);
+        ctx.fillStyle = c.danger;
+        ctx.fillText(LANG === "zh" ? "红线 = 误差矢量 e = z − ẑ" : "Red = Error Vector e = z − ẑ", rxBox + 14, 166);
+        ctx.fillStyle = c.ink3;
+        ctx.fillText(LANG === "zh" ? "拖动 CPE 滑块观察整张图旋转！" : "Drag CPE slider to watch whole cloud spin!", rxBox + 14, 248);
+
+        if (LANG === "zh") {
+          qamReadout.innerHTML =
+            `<span>调制: <b>${currentQam === 4 ? "QPSK" : currentQam + "-QAM"}</b></span>` +
+            `<span>EVM_RMS_DB = <b>${evmDb.toFixed(2)} dB</b></span>` +
+            `<span>EVM_RMS_PCT = <b>${evmPct.toFixed(2)} %</b></span>` +
+            `<span>IEEE 限值 ≤ ${limDb} dB → <span class="${pass ? "badge-ok" : "badge-fail"}">${pass ? "PASS 通过" : "FAIL 超标"}</span></span>`;
+        } else {
+          qamReadout.innerHTML =
+            `<span>Mod: <b>${currentQam === 4 ? "QPSK" : currentQam + "-QAM"}</b></span>` +
+            `<span>EVM_RMS_DB = <b>${evmDb.toFixed(2)} dB</b></span>` +
+            `<span>EVM_RMS_PCT = <b>${evmPct.toFixed(2)} %</b></span>` +
+            `<span>IEEE Limit ≤ ${limDb} dB → <span class="${pass ? "badge-ok" : "badge-fail"}">${pass ? "PASS" : "FAIL"}</span></span>`;
+        }
+      }
+
+      if (qamCanvas) {
+        qamBtns.forEach(b => {
+          b.addEventListener("click", () => {
+            currentQam = parseInt(b.getAttribute("data-qam-mod"), 10);
+            qamBtns.forEach(x => x.classList.toggle("active", x === b));
+            drawQamWidget();
+          });
+        });
+        [qamSnr, qamCpe].forEach(el => el.addEventListener("input", drawQamWidget));
+        drawQamWidget();
+      }
+
+      // ================================================================
+      // Widget 3: Bluetooth GFSK Eye, Δf1/Δf2 & ISI-Subtracted Drift
+      // ================================================================
+      const gfskCanvas = document.getElementById("gfskCanvas");
+      const gfskCfo = document.getElementById("gfskCfo");
+      const gfskDrift = document.getElementById("gfskDrift");
+      const gfskSubIsi = document.getElementById("gfskSubIsi");
+      const gfskReadout = document.getElementById("gfskReadout");
+      const gfskBtns = Array.from(document.querySelectorAll("[data-gfsk-pat]"));
+      let currentPat = "f1";
+
+      function buildBits(pat) {
+        if (pat === "f1") return [1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0];
+        if (pat === "f2") return [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0];
+        // Unbalanced PRBS9-like excerpt showing why ISI subtraction matters!
+        return [1,1,1,0,1,0,0,1,1,1,1,0,0,0,1,0,0,0,0,1,1,0,1,1];
+      }
+
+      function drawGfskWidget() {
+        if (!gfskCanvas) return;
+        const ctx = gfskCanvas.getContext("2d");
+        const c = themeColors();
+        const W = gfskCanvas.width, H = gfskCanvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(0, 0, W, H);
+
+        const bits = buildBits(currentPat);
+        const cfoKhz = parseFloat(gfskCfo.value);
+        const driftKhz = parseFloat(gfskDrift.value);
+        const showRes = gfskSubIsi.checked;
+
+        // Build BT=0.5 Gaussian frequency curve (BLE 1M nominal +/-250 kHz)
+        const sps = 12;
+        const peakDev = 250; // kHz (BLE 1M h=0.5)
+        const total = bits.length * sps;
+        const sigma = 0.265 * sps; // BT=0.5 equivalent Gaussian width
+        const modCurve = new Float64Array(total);
+        const totCurve = new Float64Array(total);
+
+        for (let b = 0; b < bits.length; b++) {
+          const sym = bits[b] ? 1 : -1;
+          const center = b * sps + sps / 2;
+          for (let n = Math.max(0, center - 2 * sps); n < Math.min(total, center + 2 * sps); n++) {
+            const dt = (n - center) / sps;
+            // Approximate erf-shaped pulse for BT=0.5
+            const g = Math.exp(-0.5 * Math.pow(dt / 0.36, 2));
+            modCurve[n] += sym * peakDev * g;
+          }
+        }
+        // Normalize plateau height to ~250 kHz for 1111 runs
+        for (let n = 0; n < total; n++) {
+          modCurve[n] *= 0.88;
+          const driftNow = driftKhz * (n / total);
+          totCurve[n] = modCurve[n] + cfoKhz + driftNow;
+        }
+
+        // Compute 5th/95th percentile CFO
+        const sorted = Array.from(totCurve).sort((a, b) => a - b);
+        const p05 = sorted[Math.floor(sorted.length * 0.05)];
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        const estCfo = 0.5 * (p05 + p95);
+
+        const padL = 56, padR = 22, padT = 26, padB = 34;
+        const pw = W - padL - padR, ph = H - padT - padB;
+        const fMin = -400, fMax = 400;
+        const yOf = f => padT + ((fMax - f) / (fMax - fMin)) * ph;
+        const xOf = n => padL + (n / (total - 1)) * pw;
+
+        // Grid lines
+        ctx.strokeStyle = c.grid;
+        ctx.lineWidth = 1;
+        [-300, -200, -100, 0, 100, 200, 300].forEach(f => {
+          const y = yOf(f);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+          ctx.fillStyle = c.ink3;
+          ctx.font = "10.5px ui-monospace, SF Mono, monospace";
+          ctx.fillText(`${f > 0 ? "+" : ""}${f}`, 8, y + 3.5);
+        });
+        ctx.fillStyle = c.ink2;
+        ctx.fillText("kHz", 12, 16);
+
+        // Coarse CFO midpoint line
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = c.blue;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(padL, yOf(estCfo)); ctx.lineTo(padL + pw, yOf(estCfo)); ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Instantaneous frequency curve
+        ctx.strokeStyle = c.brand;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let n = 0; n < total; n++) {
+          const x = xOf(n), y = yOf(totCurve[n]);
+          if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Symbol center sampling dots + bit labels
+        let symDevs = [];
+        for (let b = 0; b < bits.length; b++) {
+          const idx = b * sps + Math.floor(sps / 2);
+          const x = xOf(idx), y = yOf(totCurve[idx]);
+          symDevs.push(Math.abs(totCurve[idx] - estCfo));
+          ctx.fillStyle = bits[b] ? c.ok : c.purple;
+          ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = c.ink2;
+          ctx.font = "600 10.5px ui-monospace, SF Mono, monospace";
+          ctx.fillText(String(bits[b]), x - 3, H - 12);
+        }
+
+        // Optional ISI-subtracted residual line (exposing pure CFO + Drift!)
+        if (showRes) {
+          ctx.strokeStyle = c.ok;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          for (let n = 0; n < total; n++) {
+            const x = xOf(n), y = yOf(totCurve[n] - modCurve[n]);
+            if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+
+        const meanDev = symDevs.reduce((a, b) => a + b, 0) / symDevs.length;
+        const patLabel = currentPat === "f1" ? "11110000 (Δf1)" : (currentPat === "f2" ? "10101010 (Δf2)" : "PRBS9");
+        if (LANG === "zh") {
+          gfskReadout.innerHTML =
+            `<span>码型: <b>${patLabel}</b></span>` +
+            `<span>5%/95% 粗 CFO 虚线 = <b>${estCfo >= 0 ? "+" : ""}${estCfo.toFixed(1)} kHz</b></span>` +
+            `<span>符号平均频偏 = <b>±${meanDev.toFixed(1)} kHz</b></span>` +
+            `<span>${showRes ? '<span class="badge-ok">绿线 = 扣除高斯 ISI 后的真实频漂斜线</span>' : '勾选“扣除高斯 ISI”可直观看见隐藏的真实频漂'}</span>`;
+        } else {
+          gfskReadout.innerHTML =
+            `<span>Pattern: <b>${patLabel}</b></span>` +
+            `<span>5%/95% Coarse CFO = <b>${estCfo >= 0 ? "+" : ""}${estCfo.toFixed(1)} kHz</b></span>` +
+            `<span>Mean |Dev| = <b>±${meanDev.toFixed(1)} kHz</b></span>` +
+            `<span>${showRes ? '<span class="badge-ok">Green = True carrier drift after Gaussian ISI subtraction</span>' : 'Toggle "Subtract Gaussian ISI" to expose true carrier drift'}</span>`;
+        }
+      }
+
+      if (gfskCanvas) {
+        gfskBtns.forEach(b => {
+          b.addEventListener("click", () => {
+            currentPat = b.getAttribute("data-gfsk-pat");
+            gfskBtns.forEach(x => x.classList.toggle("active", x === b));
+            drawGfskWidget();
+          });
+        });
+        [gfskCfo, gfskDrift, gfskSubIsi].forEach(el => el.addEventListener("input", drawGfskWidget));
+        drawGfskWidget();
+      }
+
+      btn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("astrolabe_theory_theme", next);
+        syncThemeBtn();
+        drawIqWidget();
+        drawQamWidget();
+        drawGfskWidget();
+      });
+    })();
+  </script>
+
+</body>
+</html>

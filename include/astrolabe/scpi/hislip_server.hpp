@@ -4,8 +4,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
-#include <thread>
+#include <unordered_map>
 
 namespace astrolabe::scpi {
 
@@ -21,24 +23,20 @@ public:
     HislipServer(const HislipServer&) = delete;
     HislipServer& operator=(const HislipServer&) = delete;
 
-    Result<void> start() override;
+    [[nodiscard]] Result<void> start() override;
     void stop() override;
-    [[nodiscard]] std::uint16_t bound_port() const noexcept override {
-        return actual_port_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] std::uint16_t bound_port() const noexcept override;
 
 private:
-    void accept_loop();
-    void handle_client(std::intptr_t client_fd);
+    struct SessionState;
+
+    void handle_client(std::intptr_t client_fd, const std::atomic<bool>& running);
 
     ScpiRouter& router_;
-    std::string bind_address_;
-    std::uint16_t requested_port_{4880};
-    std::atomic<std::uint16_t> actual_port_{0};
-    std::atomic<std::uint16_t> next_session_id_{1};
-    std::atomic<bool> running_{false};
-    std::intptr_t listen_fd_{-1};
-    std::thread accept_thread_;
+    std::atomic<std::uint16_t> next_session_id_{1}; // Relaxed atomic session ID generator.
+    std::mutex sessions_mu_;                        // Guards sessions_ map and session refcounts.
+    std::unordered_map<std::uint16_t, std::shared_ptr<SessionState>> sessions_;
+    std::unique_ptr<detail::ManagedTcpListener> listener_;
 };
 
 } // namespace astrolabe::scpi

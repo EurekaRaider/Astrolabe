@@ -17,15 +17,18 @@ install(TARGETS astrolabe_plugin_zigbee
     COMPONENT Runtime
 )
 
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/astrolabe
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+# Install the self-contained C11 Plugin SDK header (external plugins have zero C++ library deps).
+install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/astrolabe/plugin/plugin_abi.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/astrolabe/plugin
     COMPONENT Development
 )
 
 install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
     ${CMAKE_CURRENT_SOURCE_DIR}/README.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/architecture_en.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/architecture_zh.md
     DESTINATION ${CMAKE_INSTALL_DOCDIR}
     COMPONENT Runtime
 )
@@ -46,7 +49,7 @@ configure_file(
 set(CPACK_PACKAGE_NAME "Astrolabe")
 set(CPACK_PACKAGE_VENDOR "Astrolabe RF")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "High-Performance C++23 SDR Manufacturing RF Test Host")
-set(CPACK_PACKAGE_DESCRIPTION "Cross-platform C++23 SDR Manufacturing RF Test Host for Ettus USRP (B200/X410) with SCPI/VISA control, zero-restart calibration hot-reload, SigMF waveform engine, GPRF, Bluetooth BR/EDR/BLE, and Wi-Fi.")
+set(CPACK_PACKAGE_DESCRIPTION "Cross-platform C++23 SDR Manufacturing RF Test Host for Ettus USRP (B200/X410) with SCPI/HiSLIP control, embedded offline Web Console (:8080), zero-restart calibration hot-reload, SigMF waveform engine, GPRF, Bluetooth BR/EDR/BLE, and Wi-Fi 4/5/6/7.")
 set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
@@ -74,16 +77,16 @@ else()
     set(CPACK_DEBIAN_PACKAGE_SECTION "science")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
     set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
-    set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+    set(CPACK_RPM_PACKAGE_LICENSE "GPL-3.0-or-later")
     set(CPACK_RPM_PACKAGE_GROUP "Applications/Engineering")
     set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 endif()
 
 set(CPACK_COMPONENTS_ALL Runtime Development)
 set(CPACK_COMPONENT_RUNTIME_DISPLAY_NAME "Astrolabe Host & Wavegen Tools")
-set(CPACK_COMPONENT_RUNTIME_DESCRIPTION "Headless SCPI RF Test Host (astrolabe-host) and Waveform CLI (astrolabe-wavegen)")
+set(CPACK_COMPONENT_RUNTIME_DESCRIPTION "SCPI/HiSLIP RF Test Host with Embedded Offline Web Console (astrolabe-host) and Waveform CLI (astrolabe-wavegen)")
 set(CPACK_COMPONENT_RUNTIME_REQUIRED ON)
-set(CPACK_COMPONENT_DEVELOPMENT_DISPLAY_NAME "Plugin SDK Headers")
-set(CPACK_COMPONENT_DEVELOPMENT_DESCRIPTION "C++23 and C-ABI headers for developing external Astrolabe communication standard plugins")
+set(CPACK_COMPONENT_DEVELOPMENT_DISPLAY_NAME "C-ABI Plugin SDK Header")
+set(CPACK_COMPONENT_DEVELOPMENT_DESCRIPTION "Versioned C11 ABI header (plugin_abi.h) for developing standalone external Astrolabe standard plugins")
 
 include(CPack)

@@ -17,7 +17,6 @@ enum class WifiStandard {
     Dot11ag,
     Dot11n,
     Dot11ac,
-    // Reserved for Phase 4 (Wi-Fi 6 / 7)
     Dot11ax,
     Dot11be,
 };
@@ -27,7 +26,7 @@ enum class WifiBandwidth : int {
     Bw40 = 40,
     Bw80 = 80,
     Bw160 = 160,
-    Bw320 = 320, // Reserved for Phase 4 (11be)
+    Bw320 = 320,
 };
 
 enum class WifiModulation {
@@ -36,8 +35,8 @@ enum class WifiModulation {
     Qam16 = 4,
     Qam64 = 6,
     Qam256 = 8,
-    Qam1024 = 10, // Phase 4
-    Qam4096 = 12, // Phase 4
+    Qam1024 = 10,
+    Qam4096 = 12,
 };
 
 enum class WifiCodeRate {
@@ -71,8 +70,8 @@ struct OfdmLayout {
 };
 
 struct SpectralMaskEval {
-    bool pass{true};
-    double worst_margin_db{100.0}; // positive = below mask (good), negative = violation
+    bool pass{false};
+    double worst_margin_db{-999.0}; // positive = below mask (good), negative = violation
     double worst_offset_hz{0.0};
     double reference_peak_dbm{-200.0};
 };

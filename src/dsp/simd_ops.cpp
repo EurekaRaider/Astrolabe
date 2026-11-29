@@ -35,7 +35,6 @@ PowerStats compute_power_stats_mw(std::span<const ComplexF> iq) noexcept {
 
 #if defined(ASTROLABE_SIMD_NEON)
     float32x4_t v_peak = vdupq_n_f32(0.0f);
-    // Accumulate in chunks into double to prevent float32 precision loss on large bursts
     constexpr std::size_t kChunk = 1024;
     while (i + 4 <= n) {
         const std::size_t end = std::min(n - (n % 4), i + kChunk);
@@ -58,9 +57,8 @@ PowerStats compute_power_stats_mw(std::span<const ComplexF> iq) noexcept {
         for (; i < end; i += 4) {
             const __m256 iq4 = _mm256_loadu_ps(raw + 2 * i);
             const __m256 sq = _mm256_mul_ps(iq4, iq4);
-            // Horizontal add pairs (I^2 + Q^2)
             const __m256 shuf = _mm256_movehdup_ps(sq);
-            const __m256 p = _mm256_add_ps(sq, shuf); // lanes 0,2,4,6 hold powers
+            const __m256 p = _mm256_add_ps(sq, shuf);
             v_sum = _mm256_add_ps(v_sum, p);
             v_peak = _mm256_max_ps(v_peak, p);
         }
@@ -118,6 +116,18 @@ void apply_rx_linear_cal_inplace(std::span<ComplexF> iq,
         out.val[1] = vmlaq_f32(vmulq_f32(v_m10, ri), v_m11, rq);
         vst2q_f32(raw + 2 * i, out);
     }
+#elif defined(ASTROLABE_SIMD_AVX2)
+    // Interleaved [I0, Q0, I1, Q1, I2, Q2, I3, Q3]
+    const __m256 v_dc = _mm256_setr_ps(dc_i, dc_q, dc_i, dc_q, dc_i, dc_q, dc_i, dc_q);
+    const __m256 v_diag = _mm256_setr_ps(m00, m11, m00, m11, m00, m11, m00, m11);
+    const __m256 v_cross = _mm256_setr_ps(m01, m10, m01, m10, m01, m10, m01, m10);
+
+    for (; i + 4 <= n; i += 4) {
+        const __m256 x = _mm256_sub_ps(_mm256_loadu_ps(raw + 2 * i), v_dc);
+        const __m256 x_swap = _mm256_permute_ps(x, 0xB1); // [Q0, I0, Q1, I1, ...]
+        const __m256 y = _mm256_add_ps(_mm256_mul_ps(v_diag, x), _mm256_mul_ps(v_cross, x_swap));
+        _mm256_storeu_ps(raw + 2 * i, y);
+    }
 #endif
 
     for (; i < n; ++i) {
@@ -145,12 +155,97 @@ void apply_real_window(std::span<const ComplexF> in,
         r.val[1] = vmulq_f32(c.val[1], w);
         vst2q_f32(dst + 2 * i, r);
     }
+#elif defined(ASTROLABE_SIMD_AVX2)
+    for (; i + 4 <= n; i += 4) {
+        const __m256 c = _mm256_loadu_ps(src + 2 * i);
+        const __m128 w4 = _mm_loadu_ps(win.data() + i); // [w0, w1, w2, w3]
+        // Duplicate each window weight across I and Q lanes: [w0, w0, w1, w1, w2, w2, w3, w3]
+        const __m256 w8 = _mm256_permutevar8x32_ps(
+            _mm256_castps128_ps256(w4),
+            _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3));
+        _mm256_storeu_ps(dst + 2 * i, _mm256_mul_ps(c, w8));
+    }
 #endif
 
     for (; i < n; ++i) {
         const float w = win[i];
         dst[2 * i] = src[2 * i] * w;
         dst[2 * i + 1] = src[2 * i + 1] * w;
+    }
+}
+
+void frequency_shift_inplace(std::span<ComplexF> iq,
+                             double dphi_rad,
+                             double initial_phase_rad) noexcept {
+    if (iq.empty() || (std::abs(dphi_rad) < 1e-18 && std::abs(initial_phase_rad) < 1e-18)) {
+        return;
+    }
+    const double step_re = std::cos(dphi_rad);
+    const double step_im = std::sin(dphi_rad);
+    constexpr std::size_t kAnchorBlock = 256;
+
+    const std::size_t n = iq.size();
+    for (std::size_t base = 0; base < n; base += kAnchorBlock) {
+        const double anchor_ph = initial_phase_rad + dphi_rad * static_cast<double>(base);
+        double osc_re = std::cos(anchor_ph);
+        double osc_im = std::sin(anchor_ph);
+        const std::size_t end = std::min(n, base + kAnchorBlock);
+        for (std::size_t i = base; i < end; ++i) {
+            const float xr = iq[i].real();
+            const float xi = iq[i].imag();
+            const auto cr = static_cast<float>(osc_re);
+            const auto ci = static_cast<float>(osc_im);
+            iq[i] = ComplexF(xr * cr - xi * ci, xr * ci + xi * cr);
+            const double next_re = osc_re * step_re - osc_im * step_im;
+            const double next_im = osc_re * step_im + osc_im * step_re;
+            osc_re = next_re;
+            osc_im = next_im;
+        }
+    }
+}
+
+PowerStats compute_power_stats_mw_scalar(std::span<const ComplexF> iq) noexcept {
+    if (iq.empty()) {
+        return {};
+    }
+    double sum = 0.0;
+    float peak = 0.0f;
+    for (const auto& s : iq) {
+        const float re = s.real();
+        const float im = s.imag();
+        const float p = re * re + im * im;
+        sum += static_cast<double>(p);
+        if (p > peak) {
+            peak = p;
+        }
+    }
+    return PowerStats{
+        .mean_mw = sum / static_cast<double>(iq.size()),
+        .peak_mw = static_cast<double>(peak),
+    };
+}
+
+void apply_rx_linear_cal_inplace_scalar(std::span<ComplexF> iq,
+                                        ComplexF dc_offset,
+                                        float m00,
+                                        float m01,
+                                        float m10,
+                                        float m11) noexcept {
+    const float dc_i = dc_offset.real();
+    const float dc_q = dc_offset.imag();
+    for (auto& s : iq) {
+        const float ri = s.real() - dc_i;
+        const float rq = s.imag() - dc_q;
+        s = ComplexF(m00 * ri + m01 * rq, m10 * ri + m11 * rq);
+    }
+}
+
+void apply_real_window_scalar(std::span<const ComplexF> in,
+                              std::span<const float> win,
+                              std::span<ComplexF> out) noexcept {
+    const std::size_t n = std::min({in.size(), win.size(), out.size()});
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = in[i] * win[i];
     }
 }
 
