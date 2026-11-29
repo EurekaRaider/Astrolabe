@@ -167,7 +167,8 @@ Astrolabe/
 │   └── e2e/                       Live TCP/HiSLIP/CLI & live Web Console (ASPC/ATDM/ACNS/SSE) E2E tests
 └── docs/
     ├── architecture/              Module map, Precision SVG/HTML diagram & design specs (architecture_en.md / architecture_zh.md)
-    └── theory/                    Wi-Fi & Bluetooth illustrated demodulation theory + code walkthrough HTML (EN / ZH)
+    ├── theory/                    Wi-Fi & Bluetooth illustrated demodulation theory + code walkthrough HTML (EN / ZH)
+    └── user-guide/                SCPI-1999 & HiSLIP 1.1 interactive HTML command reference & user manual (EN / ZH)
 ```
 
 > [!IMPORTANT]
@@ -246,6 +247,8 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 | | [Detailed design specification (中文)](docs/architecture/architecture_zh.md) | Chinese edition of the full architectural design specification |
 | | [Wi-Fi &amp; Bluetooth demodulation theory (English)](docs/theory/wifi_bt_demodulation_en.html) | IQ-to-metric DSP theory with IEEE/Bluetooth citations &amp; C++23 code walkthrough |
 | | [Wi-Fi 与蓝牙解调原理与代码详解 (中文)](docs/theory/wifi_bt_demodulation_zh.html) | Chinese edition of the Wi-Fi &amp; Bluetooth demodulation theory &amp; code guide |
+| **Use** | [SCPI &amp; HiSLIP command manual (English)](docs/user-guide/scpi_manual_en.html) | Complete SCPI-1999 / HiSLIP 1.1 interactive reference, standard parameters, recipes &amp; error codes |
+| | [SCPI 与 HiSLIP 指令使用手册 (中文)](docs/user-guide/scpi_manual_zh.html) | Chinese edition of the interactive SCPI-1999 / HiSLIP 1.1 command reference &amp; user manual |
 | **Extend** | [Pure-C plugin ABI header](include/astrolabe/plugin/plugin_abi.h) | Versioned C-ABI contract for external standard shared libraries |
 | | [Sample Zigbee C11 plugin](plugins/sample_zigbee/zigbee_plugin.c) | Zero-C++ IEEE 802.15.4 O-QPSK dynamic plugin example |
 | **Verify &amp; ship** | [Live TCP / HiSLIP E2E harness](tests/e2e/test_scpi_tcp.py) | End-to-end verification of TCP, HiSLIP 1.1, wavegen, hot-cal, guardrails, logger &amp; plugins |

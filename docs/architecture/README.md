@@ -6,7 +6,7 @@
 
 ![Astrolabe architecture](astrolabe-architecture.svg)
 
-[Diagram viewer](astrolabe-architecture.html) · [Detailed design (English)](architecture_en.md) · [Detailed design (中文设计文档)](architecture_zh.md) · [Wi-Fi &amp; BT Demodulation Theory (EN)](../theory/wifi_bt_demodulation_en.html) · [解调原理 (中文)](../theory/wifi_bt_demodulation_zh.html)
+[Diagram viewer](astrolabe-architecture.html) · [Detailed design (English)](architecture_en.md) · [Detailed design (中文设计文档)](architecture_zh.md) · [Wi-Fi &amp; BT Demodulation Theory (EN)](../theory/wifi_bt_demodulation_en.html) · [解调原理 (中文)](../theory/wifi_bt_demodulation_zh.html) · [SCPI User Manual (EN)](../user-guide/scpi_manual_en.html) · [SCPI 指令手册 (中文)](../user-guide/scpi_manual_zh.html)
 
 ## Module map
 

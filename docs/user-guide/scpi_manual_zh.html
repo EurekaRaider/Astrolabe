@@ -1,0 +1,2559 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Astrolabe SCPI-1999 与 HiSLIP 1.1 指令使用手册</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #FAF9F5;
+      --sidebar-bg: #F3F1EA;
+      --surface: #FFFFFF;
+      --subtle: #F3F1EB;
+      --hover-bg: #EAE7DE;
+      --hairline: #E7E4DA;
+      --hairline-strong: #D5D0C3;
+      --ink: #1C1B18;
+      --ink-2: #5A574E;
+      --ink-3: #8D887D;
+      --brand: #C96442;
+      --brand-soft: rgba(201, 100, 66, 0.11);
+      --ok: #2B7A57;
+      --ok-soft: rgba(43, 122, 87, 0.10);
+      --warn: #B06D10;
+      --warn-soft: rgba(176, 109, 16, 0.12);
+      --danger: #BF3B35;
+      --danger-soft: rgba(191, 59, 53, 0.10);
+      --blue: #2F649B;
+      --blue-soft: rgba(47, 100, 155, 0.10);
+      --purple: #6F4E9C;
+      --purple-soft: rgba(111, 78, 156, 0.10);
+      --code-bg: #F4F2EC;
+      --eq-bg: #FBF9F4;
+      --shadow-card: 0 1px 2px rgba(28, 25, 20, 0.03), 0 8px 24px -16px rgba(28, 25, 20, 0.09);
+    }
+    html[data-theme="dark"] {
+      --canvas: #191816;
+      --sidebar-bg: #141311;
+      --surface: #22211E;
+      --subtle: #1B1A17;
+      --hover-bg: #2B2925;
+      --hairline: #2E2C27;
+      --hairline-strong: #403D36;
+      --ink: #EFECE5;
+      --ink-2: #B3AEA2;
+      --ink-3: #807B70;
+      --brand: #DA7756;
+      --brand-soft: rgba(218, 119, 86, 0.16);
+      --ok: #52AD82;
+      --ok-soft: rgba(82, 173, 126, 0.14);
+      --warn: #DEA03C;
+      --warn-soft: rgba(222, 160, 60, 0.15);
+      --danger: #E0635D;
+      --danger-soft: rgba(224, 99, 93, 0.15);
+      --blue: #6EA8E0;
+      --blue-soft: rgba(110, 168, 224, 0.15);
+      --purple: #B193DC;
+      --purple-soft: rgba(177, 147, 220, 0.15);
+      --code-bg: #181714;
+      --eq-bg: #1E1D1A;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px -16px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout { display: flex; min-height: 100vh; }
+
+    /* Sidebar TOC */
+    .sidebar {
+      width: 292px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--hairline);
+      padding: 20px 15px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .brand-sub { font-size: 11.5px; color: var(--ink-3); }
+
+    .sidebar-search {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    .sidebar-search:focus { border-color: var(--brand); }
+
+    .toc-group-label {
+      font-size: 10.8px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin: 10px 8px 4px;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 5px 10px;
+      border-radius: 7px;
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 12.8px;
+      line-height: 1.38;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .toc-list a:hover { background: var(--hover-bg); color: var(--ink); }
+    .toc-list a.active {
+      background: var(--surface);
+      color: var(--brand);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+    .toc-list a.sub { padding-left: 22px; font-size: 12px; color: var(--ink-3); }
+    .toc-list a.sub:hover, .toc-list a.sub.active { color: var(--brand); }
+
+    /* Main Column */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 52px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--hairline);
+      background: color-mix(in srgb, var(--canvas) 90%, transparent);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .breadcrumb {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .breadcrumb a { color: var(--ink-2); text-decoration: none; }
+    .breadcrumb a:hover { color: var(--brand); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+    }
+    .pill-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .pill-btn.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFBF8;
+    }
+
+    .article {
+      width: 100%;
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 36px 40px 96px;
+    }
+
+    h1, h2, h3, h4 {
+      font-family: "Iowan Old Style", "Charter", "Georgia", "Songti SC", "STSong", serif;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      scroll-margin-top: 72px;
+    }
+    h1 { font-size: 31px; line-height: 1.24; margin: 0 0 12px; font-weight: 600; }
+    h2 {
+      font-size: 24px;
+      line-height: 1.3;
+      margin: 54px 0 18px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid var(--hairline);
+      font-weight: 600;
+    }
+    h3 { font-size: 18.5px; line-height: 1.35; margin: 34px 0 12px; font-weight: 600; }
+    h4 { font-size: 15.5px; line-height: 1.4; margin: 22px 0 8px; font-weight: 600; font-family: inherit; }
+    p { margin: 0 0 14px; }
+    ul, ol { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: var(--shadow-card);
+      margin-bottom: 28px;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--brand);
+      background: var(--brand-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hero-lead { font-size: 15.5px; color: var(--ink-2); margin: 0 0 18px; }
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      border-top: 1px solid var(--hairline);
+      padding-top: 14px;
+    }
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 12px;
+      margin: 18px 0 12px;
+    }
+    .roadmap-item {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .roadmap-item strong { display: block; color: var(--brand); margin-bottom: 3px; font-size: 13.5px; }
+
+    /* Code & Copy */
+    code {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    .pre-wrap { position: relative; margin: 12px 0 18px; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 14px 18px;
+      overflow-x: auto;
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.6px;
+      line-height: 1.56;
+      margin: 0;
+    }
+    pre code { background: none; border: none; padding: 0; font-size: inherit; }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      opacity: 0.85;
+      transition: opacity 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .copy-btn:hover { opacity: 1; border-color: var(--brand); color: var(--brand); }
+    .copy-btn.copied { border-color: var(--ok); color: var(--ok); opacity: 1; }
+
+    .c-cmt { color: var(--ok); }
+    .c-kw { color: var(--brand); font-weight: 600; }
+    .c-fn { color: var(--blue); }
+    .c-str { color: var(--purple); }
+
+    /* SCPI Mnemonic Formatting */
+    .scpi-cmd {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12.6px;
+      white-space: nowrap;
+    }
+    .scpi-req { color: var(--brand); font-weight: 700; }
+    .scpi-opt { color: var(--ink-3); font-weight: 400; }
+    .scpi-arg { color: var(--blue); font-style: italic; }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      line-height: 1.2;
+      vertical-align: middle;
+      margin-right: 4px;
+      white-space: nowrap;
+    }
+    .b-set { background: var(--brand-soft); color: var(--brand); }
+    .b-qry { background: var(--blue-soft); color: var(--blue); }
+    .b-both { background: var(--purple-soft); color: var(--purple); }
+    .b-ro { background: var(--ok-soft); color: var(--ok); }
+    .b-warn { background: var(--warn-soft); color: var(--warn); }
+    .b-err { background: var(--danger-soft); color: var(--danger); }
+
+    /* Callouts & Intuition Boxes */
+    .intuition {
+      border-radius: 12px;
+      padding: 15px 19px;
+      margin: 14px 0 18px;
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--hairline));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in srgb, var(--ok-soft) 55%, var(--surface));
+    }
+    .intuition-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      color: var(--ok);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout {
+      border-radius: 12px;
+      padding: 15px 18px;
+      margin: 16px 0 20px;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout.info { border-left: 3.5px solid var(--blue); background: color-mix(in srgb, var(--blue-soft) 45%, var(--surface)); }
+    .callout.info .callout-title { color: var(--blue); }
+    .callout.warn { border-left: 3.5px solid var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.danger { border-left: 3.5px solid var(--danger); background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface)); }
+    .callout.danger .callout-title { color: var(--danger); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 22px;
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.2px; line-height: 1.52; }
+    th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+    th { background: var(--subtle); font-weight: 600; font-size: 12.2px; color: var(--ink-2); white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr[id] { scroll-margin-top: 76px; }
+    tr.highlight-flash { background: var(--brand-soft); transition: background 800ms ease; }
+
+    /* Interactive Widgets */
+    .widget-card {
+      background: var(--surface);
+      border: 1.5px solid color-mix(in srgb, var(--brand) 38%, var(--hairline));
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 20px 0 26px;
+      box-shadow: var(--shadow-card);
+    }
+    .widget-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .widget-title {
+      font-weight: 700;
+      font-size: 14.8px;
+      color: var(--brand);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .search-input {
+      flex: 1;
+      min-width: 240px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--eq-bg);
+      color: var(--ink);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 13px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--brand); }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--subtle);
+      color: var(--ink-2);
+      font-size: 11.8px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .chip:hover { border-color: var(--brand); color: var(--brand); }
+    .chip.active { background: var(--brand); border-color: var(--brand); color: #FFFBF8; }
+    .explorer-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+    }
+    .explorer-scroll table { font-size: 12.6px; }
+    .explorer-scroll th { position: sticky; top: 0; z-index: 2; }
+    .mini-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 11px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      margin-right: 4px;
+    }
+    .mini-btn:hover { border-color: var(--brand); color: var(--brand); }
+
+    .parser-out {
+      margin-top: 12px;
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      background: var(--eq-bg);
+      padding: 12px 14px;
+      font-size: 12.8px;
+    }
+    .parser-step {
+      display: grid;
+      grid-template-columns: 34px 1fr auto;
+      gap: 10px;
+      align-items: start;
+      padding: 7px 0;
+      border-bottom: 1px dashed var(--hairline);
+    }
+    .parser-step:last-child { border-bottom: none; }
+    .step-idx {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-weight: 700;
+      font-size: 11.5px;
+    }
+
+    /* SVG Diagrams */
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 18px 20px 14px;
+      margin: 18px 0 26px;
+      box-shadow: var(--shadow-card);
+      overflow-x: auto;
+    }
+    .diagram-caption { font-size: 12.6px; color: var(--ink-3); text-align: center; margin-top: 10px; }
+    svg.flow {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+    }
+    svg.flow .box { fill: var(--subtle); stroke: var(--hairline-strong); stroke-width: 1.25; rx: 8; }
+    svg.flow .box-brand { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-blue { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-danger { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-purple { fill: var(--purple-soft); stroke: var(--purple); stroke-width: 1.5; rx: 8; }
+    svg.flow .lbl { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: middle; }
+    svg.flow .lbl-l { fill: var(--ink); font-size: 11.8px; font-weight: 600; text-anchor: start; }
+    svg.flow .sub { fill: var(--ink-2); font-size: 10.3px; text-anchor: middle; }
+    svg.flow .sub-l { fill: var(--ink-2); font-size: 10.3px; text-anchor: start; }
+    svg.flow .mono-s { fill: var(--ink); font-family: "SF Mono", ui-monospace, monospace; font-size: 10.4px; text-anchor: middle; }
+    svg.flow .arrow { stroke: var(--ink-3); stroke-width: 1.5; fill: none; }
+    svg.flow .arrow-brand { stroke: var(--brand); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-ok { stroke: var(--ok); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-blue { stroke: var(--blue); stroke-width: 1.8; fill: none; }
+    svg.flow .dash { stroke-dasharray: 4 3; }
+
+    /* Collapsible Details */
+    details.deep-dive {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 10px 15px;
+      margin: 12px 0 18px;
+    }
+    details.deep-dive summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--blue);
+      user-select: none;
+    }
+    details.deep-dive[open] summary { margin-bottom: 10px; }
+
+    /* Two-column cards */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin: 14px 0 20px;
+    }
+    .info-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+    }
+    .info-card h4 { margin-top: 0; color: var(--brand); }
+
+    @media (max-width: 980px) {
+      .layout { flex-direction: column; }
+      .sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--hairline); }
+      .article { padding: 24px 18px 64px; }
+      .topbar { padding: 0 16px; }
+    }
+    @media print {
+      .sidebar, .topbar, .copy-btn, .widget-card { display: none !important; }
+      .article { max-width: 100%; padding: 0; }
+      .table-wrap, .callout, .diagram-card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-bar">
+        <div class="brand-badge">A</div>
+        <div>
+          <div class="brand-title">Astrolabe SCPI</div>
+          <div class="brand-sub">SCPI-1999 &amp; HiSLIP 1.1 指令手册</div>
+        </div>
+      </div>
+
+      <input class="sidebar-search" id="sidebarJump" type="search" placeholder="快搜指令，如 VSA:GAIN / DEVM..." aria-label="快速搜索 SCPI 指令">
+
+      <nav aria-label="目录导航">
+        <div class="toc-group-label">快速检索与入门</div>
+        <ul class="toc-list">
+          <li><a href="#sec-explorer">0. 交互式指令速查器</a></li>
+          <li><a href="#sec-quickstart">1. 连接方式与语法规则</a></li>
+          <li><a class="sub" href="#qs-cli">1.1 启动参数与默认端口</a></li>
+          <li><a class="sub" href="#qs-transport">1.2 Raw TCP / HiSLIP / 多工位路由</a></li>
+          <li><a class="sub" href="#qs-syntax">1.3 SCPI-1999 语法与二进制块</a></li>
+        </ul>
+
+        <div class="toc-group-label">核心指令子树</div>
+        <ul class="toc-list">
+          <li><a href="#sec-sys">2. 通用、系统、日志与硬件</a></li>
+          <li><a class="sub" href="#sys-ieee">2.1 IEEE 488.2 通用指令 (*)</a></li>
+          <li><a class="sub" href="#sys-log">2.2 SYSTem 与 24h 日志</a></li>
+          <li><a class="sub" href="#sys-hw">2.3 HW 硬件能力查询</a></li>
+          <li><a href="#sec-route">3. 路由、夹具线损与 Multi-DUT</a></li>
+          <li><a class="sub" href="#route-fixture">3.1 夹具与端口线损表</a></li>
+          <li><a class="sub" href="#route-multidut">3.2 Multi-DUT 工位与并行 DDC</a></li>
+          <li><a href="#sec-cal">4. 原子热校准 (CALibration:)</a></li>
+          <li><a class="sub" href="#cal-vsa">4.1 VSA 接收校准与饱和拐点</a></li>
+          <li><a class="sub" href="#cal-vsg">4.2 VSG 发射校准与 CW 源</a></li>
+          <li><a class="sub" href="#cal-freq-iq">4.3 频偏 PPM、IQ/DC 与版本热切</a></li>
+          <li><a href="#sec-vsa">5. 矢量信号分析仪 (VSA:)</a></li>
+          <li><a class="sub" href="#vsa-cmds">5.1 VSA 配置、触发与频谱拼接</a></li>
+          <li><a class="sub" href="#vsa-dr">5.2 双向动态范围护栏与多帧平均</a></li>
+          <li><a href="#sec-vsg">6. 矢量信号发生器 (VSG:)</a></li>
+        </ul>
+
+        <div class="toc-group-label">通信标准与取数</div>
+        <ul class="toc-list">
+          <li><a href="#sec-std">7. 标准模块 (&lt;STD&gt;:) 与参数表</a></li>
+          <li><a class="sub" href="#std-common">7.1 通用标准控制指令</a></li>
+          <li><a class="sub" href="#std-gprf">7.2 GPRF 通用射频参数与指标</a></li>
+          <li><a class="sub" href="#std-bt">7.3 Bluetooth BR/EDR/BLE</a></li>
+          <li><a class="sub" href="#std-wifi">7.4 Wi-Fi 1–7 (11b–11be)</a></li>
+          <li><a class="sub" href="#std-zigb">7.5 外置 C-ABI 插件 (ZIGB)</a></li>
+          <li><a href="#sec-fetch">8. 结果与二进制迹线读取 (FETCh:)</a></li>
+          <li><a class="sub" href="#fetch-cmds">8.1 复合快捷查询与二进制块</a></li>
+          <li><a class="sub" href="#fetch-metrics">8.2 全量指标字典</a></li>
+        </ul>
+
+        <div class="toc-group-label">实战脚本与排障</div>
+        <ul class="toc-list">
+          <li><a href="#sec-recipes">9. 典型产线脚本实战 (PyVISA)</a></li>
+          <li><a href="#sec-errors">10. 错误码、只读白名单与排障</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <a href="../../README.md">Astrolabe</a>
+          <span>/</span>
+          <a href="../architecture/README.md">文档</a>
+          <span>/</span>
+          <span>SCPI 指令使用手册（中文）</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="pill-btn" href="scpi_manual_en.html">English Manual →</a>
+          <button class="pill-btn" id="themeToggle" type="button" aria-label="切换明暗主题">主题</button>
+        </div>
+      </header>
+
+      <article class="article">
+        <section class="hero">
+          <span class="hero-kicker">User Manual · SCPI-1999 &amp; IVI-6.1 HiSLIP 1.1 · v1.0.0</span>
+          <h1>Astrolabe SCPI 指令完全使用手册</h1>
+          <p class="hero-lead">
+            面向射频测试工程师、产线 ATE 自动化开发者及仪表集成人员的<strong>全量 SCPI-1999 与 IVI-6.1 HiSLIP 1.1 编程参考</strong>。
+            本手册严格对照 Astrolabe C++23 源码（<code>src/scpi/</code>、<code>src/engine/</code>、<code>src/standards/</code>）整理，完整覆盖连接协议、复合指令规则、零重启热校准、多工位 Multi-DUT 隔离、VSA/VSG 控制、GPRF / Bluetooth / Wi-Fi 1–7 / C-ABI 插件参数、二进制迹线解析以及全量错误码。
+          </p>
+          <div class="roadmap-grid">
+            <div class="roadmap-item"><strong>全量 90 项指令参考</strong>标注精确短/长助记符、SET/QUERY 权限、Web 只读白名单、默认值与返回格式。</div>
+            <div class="roadmap-item"><strong>双交互离线工具</strong>内置全指令秒级筛选器与 SCPI-1999 复合语句路径展开仿真器，无需联网。</div>
+            <div class="roadmap-item"><strong>4 张矢量原理图</strong>多端口路由拓扑、SCPI 树继承、7 级线损优先级瀑布、零重启热校准闭环。</div>
+            <div class="roadmap-item"><strong>6 套即拷即用脚本</strong>覆盖 PyVISA HiSLIP、阶梯增益自动校准、Wi-Fi 7 320M MIMO、4 工位并行与二进制解包。</div>
+          </div>
+          <div class="hero-meta">
+            <span><strong>默认端口：</strong> Raw TCP <code>:5025</code> · HiSLIP 1.1 <code>:4880</code> · Web Console <code>:8080</code></span>
+            <span><strong>协议标准：</strong> SCPI-1999 · IEEE 488.2 · IVI-6.1 HiSLIP 1.1</span>
+            <span><strong>100% 离线：</strong> 零外部依赖 · 自适应浅色 / 深色模式</span>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 0: INTERACTIVE EXPLORER ==================== -->
+        <h2 id="sec-explorer">0. 交互式指令速查器</h2>
+        <p>
+          在下方输入框中键入任意指令关键词（例如 <code>GAIN</code>、<code>LOSS</code>、<code>DEVM</code>、<code>MASK</code>、<code>STIT</code>、<code>INST</code> 或中文描述如 <code>校准</code>、<code>二进制</code>、<code>线损</code>），或点击分类标签快速过滤。点击右侧“跳转”可直接定位到该指令的详细说明段落，点击“复制”可复制最短合法 SCPI 写法。
+        </p>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <div class="widget-title">⚡ Astrolabe SCPI 全量指令速查表</div>
+            <span id="explorerCount" style="font-size:12.5px; color:var(--ink-3);">加载中...</span>
+          </div>
+          <div class="filter-bar">
+            <input class="search-input" id="cmdSearch" type="search" placeholder="输入关键词搜索指令、别名、返回格式或功能说明（如 CAL:VSA / FETC / 饱和 / 拼接）...">
+          </div>
+          <div class="chip-row" id="cmdChips">
+            <button type="button" class="chip active" data-cat="ALL">全部</button>
+            <button type="button" class="chip" data-cat="SYS">通用 / SYST / HW</button>
+            <button type="button" class="chip" data-cat="ROUTE">ROUTe / 线损 / Multi-DUT</button>
+            <button type="button" class="chip" data-cat="CAL">CALibration 校准</button>
+            <button type="button" class="chip" data-cat="VSA">VSA 分析</button>
+            <button type="button" class="chip" data-cat="VSG">VSG 发射</button>
+            <button type="button" class="chip" data-cat="STD">&lt;STD&gt; 标准</button>
+            <button type="button" class="chip" data-cat="FETCH">FETCh 取数</button>
+            <button type="button" class="chip" data-cat="RO">仅看 Web 只读安全</button>
+          </div>
+          <div class="explorer-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:32%;">SCPI 语法（大写=必选短写）</th>
+                  <th style="width:14%;">类型 / 权限</th>
+                  <th>一句话说明与典型返回</th>
+                  <th style="width:13%;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="explorerBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ==================== SECTION 1: QUICK START & TRANSPORT ==================== -->
+        <h2 id="sec-quickstart">1. 连接方式与 SCPI-1999 语法规则</h2>
+
+        <h3 id="qs-cli">1.1 启动 <code>astrolabe-host</code> 与命令行参数</h3>
+        <p>
+          Astrolabe 的主机守护进程 <code>astrolabe-host</code> 同时承载 Raw TCP SCPI、IVI-6.1 HiSLIP 1.1 以及嵌入式离线 Web 控制台。离线开发与 CI 环境默认使用内置 <code>virtual:x410</code> 虚拟射频前端，无需连接真实 USRP 硬件即可执行全套闭环测试。
+        </p>
+
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># 示例：启动虚拟 X410，开启 GLOBAL(:5025)、4 个独立工位端口(5101..5104)、HiSLIP(:4880)、Web(:8080) 与外部插件</span>
+./build/default/astrolabe-host \
+  --bind 127.0.0.1 \
+  --port 5025 \
+  --inst-base-port 5101 \
+  --hislip-port 4880 \
+  --web-port 8080 \
+  --device virtual:x410 \
+  --loopback \
+  --cal-db ./astrolabe_cal.db \
+  --plugins-dir ./build/default/plugins</code></pre></div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>命令行选项</th><th>默认值</th><th>作用说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>--bind &lt;ip&gt;</code></td><td><code>127.0.0.1</code></td><td>绑定的 IPv4 监听地址（产线局域网访问可设为 <code>0.0.0.0</code> 或指定网卡 IP）。</td></tr>
+              <tr><td><code>--port &lt;port&gt;</code></td><td><code>5025</code></td><td>全局 <code>GLOBAL</code> 上下文的 Raw TCP Socket 端口；设为 <code>0</code> 关闭。</td></tr>
+              <tr><td><code>--inst-ports &lt;list&gt;</code></td><td>未启用</td><td>自定义每个隔离工位 <code>INST1..INST&lt;N&gt;</code> 的独立 TCP 端口与物理通道映射，如 <code>5101,5102,5103,5104</code>（每工位 1 通道），或 MIMO 组合 <code>5101:0+1,5102:2+3</code>。</td></tr>
+              <tr><td><code>--inst-base-port &lt;p&gt;</code></td><td>未启用</td><td>按硬件 RX 通道数自动为每个通道分配一个工位端口（例如 X410 设为 <code>5101</code> 即自动绑定 <code>INST1:5101(ch=0)</code> 至 <code>INST4:5104(ch=3)</code>）。</td></tr>
+              <tr><td><code>--hislip-port &lt;port&gt;</code></td><td><code>4880</code></td><td>IVI-6.1 HiSLIP 1.1 标准 VISA 端口；设为 <code>0</code> 关闭。</td></tr>
+              <tr><td><code>--web-port &lt;port&gt;</code></td><td><code>8080</code></td><td>嵌入式离线 Web 控制台端口（包含只读/解锁 SCPI 终端）；设为 <code>0</code> 关闭。</td></tr>
+              <tr><td><code>--web-token &lt;secret&gt;</code></td><td>空</td><td>可选 Web 控制解锁密钥（启用后 Web 写操作与可变 SCPI 需同时携带 <code>X-Astrolabe-Control: unlock</code> 与 <code>X-Astrolabe-Token</code>）。</td></tr>
+              <tr><td><code>--device &lt;spec&gt;</code></td><td><code>virtual:x410</code></td><td>射频硬件后端：<code>virtual:x410</code>（4×4 MIMO / 400 MHz）、<code>virtual:b200</code>（SISO / 56 MHz）或 <code>uhd:&lt;args&gt;</code>（需编译开启 <code>ASTROLABE_ENABLE_UHD=ON</code>）。</td></tr>
+              <tr><td><code>--cal-db &lt;path&gt;</code></td><td><code>./astrolabe_cal.db</code></td><td>本地 SQLite3 WAL 校准与夹具线损数据库路径，重启自动恢复最近激活的校准版本与当前夹具。</td></tr>
+              <tr><td><code>--plugins-dir &lt;dir&gt;</code></td><td>空</td><td>动态扫描并加载符合 <code>plugin_abi.h</code> v1 的纯 C 外部标准共享库（<code>.dylib/.so/.dll</code>）。</td></tr>
+              <tr><td><code>--loopback</code></td><td>关闭</td><td>仅对虚拟设备生效：开启虚拟零拷贝 TX→RX 射频自环，便于在无实体仪器时跑通完整调制解调流程。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="qs-transport">1.2 四种接入方式与隔离工位 (<code>GLOBAL</code> vs <code>INST&lt;n&gt;</code>)</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 新手直觉：一台 USRP X410 如何像“4 台独立仪表”一样被控制？</div>
+          <p style="margin-bottom:0;">
+            你可以把 <code>ScpiRouter</code> 想象成一栋测试大楼的<strong>前台分机总机</strong>：连接默认端口 <code>:5025</code>（或 <code>hislip0</code>）进入的是 <code>GLOBAL</code> 总控室，能访问全部通道；而连接 <code>--inst-base-port</code> 分配的 <code>:5101..:5104</code> 或 HiSLIP 子地址 <code>hislip1</code> / <code>INST1</code> 时，每个测试工位都拥有<strong>完全私有的 VSA/VSG 参数、独立夹具、独立波形缓存、独立测量结果和独立错误队列</strong>。4 条产线线程同时发 <code>*RST</code>、改频点、启停 VSG 互不踩踏，底层由 <code>HostEngine</code> 透明完成物理 LO/通道仲裁。
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 300" width="920" height="300" role="img" aria-label="图 1：Astrolabe 传输层与多工位路由拓扑">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ink-3);"/>
+              </marker>
+              <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--brand);"/>
+              </marker>
+              <marker id="arrOk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ok);"/>
+              </marker>
+            </defs>
+
+            <!-- Clients Column -->
+            <rect class="box-blue" x="16" y="18" width="218" height="54"/>
+            <text class="lbl" x="125" y="39">Raw TCP Socket (:5025)</text>
+            <text class="sub" x="125" y="57">TCPIP::&lt;host&gt;::5025::SOCKET</text>
+
+            <rect class="box-purple" x="16" y="88" width="218" height="58"/>
+            <text class="lbl" x="125" y="109">Per-INST TCP (:5101..:5104)</text>
+            <text class="sub" x="125" y="126">固定绑定 INST1..INST4 通道</text>
+            <text class="sub" x="125" y="140">每端口最多 32 并发会话</text>
+
+            <rect class="box-brand" x="16" y="162" width="218" height="58"/>
+            <text class="lbl" x="125" y="183">IVI-6.1 HiSLIP 1.1 (:4880)</text>
+            <text class="sub" x="125" y="200">hislip0→GLOBAL · hislip1/INST1→INST1</text>
+            <text class="sub" x="125" y="214">Sync + AsyncDeviceClear 即刻静默 TX</text>
+
+            <rect class="box-ok" x="16" y="236" width="218" height="48"/>
+            <text class="lbl" x="125" y="256">Web Console (:8080)</text>
+            <text class="sub" x="125" y="272">POST /api/v1/scpi (默认只读白名单)</text>
+
+            <!-- Arrows to Router -->
+            <path class="arrow" d="M 234 45 L 296 120" marker-end="url(#arr)"/>
+            <path class="arrow" d="M 234 117 L 296 142" marker-end="url(#arr)"/>
+            <path class="arrow-brand" d="M 234 191 L 296 164" marker-end="url(#arrB)"/>
+            <path class="arrow-ok" d="M 234 260 L 296 186" marker-end="url(#arrOk)"/>
+
+            <!-- ScpiRouter Box -->
+            <rect class="box" x="298" y="32" width="194" height="236"/>
+            <text class="lbl" x="395" y="56">ScpiParser &amp; ScpiRouter</text>
+            <text class="sub" x="395" y="74">SCPI-1999 复合指令展开</text>
+            <rect class="box-brand" x="314" y="90" width="162" height="36"/>
+            <text class="mono-s" x="395" y="112">GLOBAL InstContext</text>
+            <rect class="box-purple" x="314" y="136" width="162" height="36"/>
+            <text class="mono-s" x="395" y="158">INST1 Context (ch=0)</text>
+            <rect class="box-purple" x="314" y="182" width="162" height="36"/>
+            <text class="mono-s" x="395" y="204">INST2..4 Contexts</text>
+            <text class="sub" x="395" y="240">各自独立：VSA/VSG/波形/</text>
+            <text class="sub" x="395" y="255">夹具/结果/64条FIFO错误队列</text>
+
+            <!-- Arrows to Engine -->
+            <path class="arrow-brand" d="M 492 150 L 552 150" marker-end="url(#arrB)"/>
+
+            <!-- HostEngine Box -->
+            <rect class="box-blue" x="554" y="32" width="186" height="236"/>
+            <text class="lbl" x="647" y="56">HostEngine 调度核心</text>
+            <rect class="box" x="568" y="74" width="158" height="36"/>
+            <text class="sub" x="647" y="96">RX 通道/LO 银行透明仲裁</text>
+            <rect class="box" x="568" y="120" width="158" height="36"/>
+            <text class="sub" x="647" y="142">动态范围护栏 (-222)</text>
+            <rect class="box" x="568" y="166" width="158" height="36"/>
+            <text class="sub" x="647" y="188">Epoch-RCU 热校准快照</text>
+            <rect class="box" x="568" y="212" width="158" height="36"/>
+            <text class="sub" x="647" y="234">纯基带标准 &amp; C-ABI 插件</text>
+
+            <!-- Arrows to Hardware -->
+            <path class="arrow" d="M 740 150 L 780 150" marker-end="url(#arr)"/>
+
+            <!-- HAL -->
+            <rect class="box-warn" x="782" y="66" width="122" height="168"/>
+            <text class="lbl" x="843" y="114">IRfDevice HAL</text>
+            <text class="sub" x="843" y="136">Virtual B200/X410</text>
+            <text class="sub" x="843" y="154">或 Ettus UHD</text>
+            <text class="sub" x="843" y="182">SQLite3 WAL</text>
+            <text class="sub" x="843" y="198">astrolabe_cal.db</text>
+          </svg>
+          <div class="diagram-caption">图 1：四种控制入口经由 ScpiRouter 路由至全局或隔离工位上下文，再由 HostEngine 统一仲裁射频资源。</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>接入协议</th><th>VISA 资源字符串 / 端点示例</th><th>帧格式与硬性限制</th><th>关键工程特性</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Raw TCP Socket</strong></td>
+                <td><code>TCPIP::127.0.0.1::5025::SOCKET</code><br><code>TCPIP::127.0.0.1::5101::SOCKET</code></td>
+                <td>以 <code>\n</code>（或 <code>\r\n</code>）结尾的文本行；单行上限 <code>1 MiB</code>；半行超时 <code>15 s</code>（防 Slowloris）；每监听端口最多 <code>32</code> 并发连接。</td>
+                <td>零额外协议开销，任意语言 TCP Socket、<code>nc</code> 或 PyVISA <code>SOCKET</code> 均可直接对话。</td>
+              </tr>
+              <tr>
+                <td><strong>IVI-6.1 HiSLIP 1.1</strong></td>
+                <td><code>TCPIP::127.0.0.1::hislip0::INSTR</code><br><code>TCPIP::127.0.0.1::hislip1::INSTR</code><br><code>TCPIP::127.0.0.1::INST2::INSTR</code><br><code>TCPIP::127.0.0.1::hislip0/INST2,4880::INSTR</code></td>
+                <td>16 字节大端头（<code>"HS"</code> + MsgType + Ctrl + Param + Len64）；单帧最大载荷 <code>16 MiB</code>；最多 <code>64</code> 对 Sync/Async 会话（128 连接）。</td>
+                <td>支持原生 NI-VISA / Keysight IO / PyVISA；<code>AsyncDeviceClear</code> 带 <code>clear_epoch</code> 竞争保护，仅立即停止<strong>当前会话所属工位</strong>的 VSG 发射而不清空频率/功率配置或误伤其他工位！</td>
+              </tr>
+              <tr>
+                <td><strong>Web Console SCPI</strong></td>
+                <td><code>POST http://127.0.0.1:8080/api/v1/scpi</code><br>Body: <code>{"inst_id":"GLOBAL","command":"*IDN?"}</code></td>
+                <td>JSON HTTP/1.1，请求体上限 <code>2 MiB</code>，超时 <code>15 s</code>。</td>
+                <td>默认处于<strong>只读锁定模式</strong>：仅放行严格只读查询（见第 10 节白名单），且不弹出/不污染 ATE 产线的 <code>SYST:ERR?</code> 队列。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="qs-syntax">1.3 SCPI-1999 语法规则、复合语句继承与二进制块</h3>
+        <ul>
+          <li><strong>大小写不敏感与短/长助记符</strong>：所有节点均不区分大小写。本手册使用 SCPI-1999 标准记法——<span class="scpi-req">大写字母</span>为必选短写，<span class="scpi-opt">小写字母</span>为可选长写后缀。例如 <code>VSA:FREQuency</code> 只接受 <code>VSA:FREQ</code> 或 <code>VSA:FREQUENCY</code>，不接受截断中间形式（如 <code>VSA:FREQU</code> 会报 <code>-113</code>）。</li>
+          <li><strong>分号 <code>;</code> 复合命令与路径继承（SCPI-1999 §6.2.4）</strong>：同一行可用分号串接多条命令；多个查询响应会按顺序用分号 <code>;</code> 拼接后以单个 <code>\n</code> 返回。
+            <ul>
+              <li>若后续命令<strong>带前导冒号 <code>:</code></strong>，则从命令树根部重新解析（如 <code>VSA:FREQ 5.18e9; :VSG:POW -10</code>）。</li>
+              <li>若后续命令<strong>不带前导冒号</strong>且非 <code>*</code> 通用指令，则自动继承上一条命令的<strong>父节点路径</strong>（如 <code>VSA:FREQ 5.18e9; SRAT 20e6; BW 20e6</code> 等价于 <code>VSA:FREQ 5.18e9; :VSA:SRAT 20e6; :VSA:BW 20e6</code>）。</li>
+              <li>IEEE 488.2 通用命令（如 <code>*OPC?</code>、<code>*CLS</code>）不会改变当前活跃的父路径前缀。</li>
+            </ul>
+          </li>
+          <li><strong>字符串引号与转义</strong>：包含分号 <code>;</code> 或逗号 <code>,</code> 的参数（例如 <code>"std=11be;bw=320;mcs=13"</code> 或文件路径）必须使用双引号 <code>"..."</code> 或单引号 <code>'...'</code> 包裹；引号内部双写引号（<code>""</code>）表示字面引号。</li>
+          <li><strong>布尔值与 AUTO 模式</strong>：
+            <ul>
+              <li>所有布尔开关（<code>SYST:LOG:STAT</code>、<code>VSA:MASK:AGAI</code>、<code>VSG:PLAY:STAT</code>、<code>CAL:VSG:CW</code>）均接受 <code>ON</code> / <code>1</code> / <code>TRUE</code> 与 <code>OFF</code> / <code>0</code> / <code>FALSE</code>，其他任意词会立即返回 <code>-108</code>（Parameter not allowed）。</li>
+              <li>线损覆盖指令（<code>VSA:LOSS</code>、<code>VSG:LOSS</code>、<code>CAL:VSA:LOSS</code>、<code>CAL:VSG:LOSS</code>）接受 <code>AUTO</code> / <code>TABLE</code> / <code>TABL</code> / <code>OFF</code> 以清除手动覆盖并回归夹具线损表；增益覆盖指令（<code>VSA:GAIN</code>、<code>VSG:GAIN</code>）接受 <code>AUTO</code> / <code>OFF</code>。</li>
+            </ul>
+          </li>
+          <li><strong>IEEE 488.2 定长二进制数据块（<code>FETC:SPEC:BIN?</code> 与 <code>FETC:&lt;STD&gt;:TRAC:CONS?</code>）</strong>：格式为 <code>#&lt;d&gt;&lt;byte_len&gt;&lt;raw_bytes&gt;</code>（Raw TCP/HiSLIP 末尾附加 <code>\n</code>）。例如 1024 个 <code>float32</code> 占 4096 字节（4 位数），报头为 <code>#44096</code>，紧随 4096 字节小端 IEEE 754 单精度浮点数；空数据为 <code>#10</code>；超过 9 位数（≥1 GB）自动退化为不定长 <code>#0</code>。</li>
+        </ul>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 218" width="920" height="218" role="img" aria-label="图 2：SCPI 复合语句路径展开与 IEEE 488.2 二进制块结构">
+            <!-- Left: Compound Path Inheritance -->
+            <rect class="box" x="14" y="14" width="464" height="190"/>
+            <text class="lbl-l" x="30" y="38">A. 复合语句树路径继承 (SCPI-1999 §6.2.4)</text>
+            <rect class="box-brand" x="30" y="52" width="432" height="30"/>
+            <text class="mono-s" x="246" y="71">VSA:FREQ 6.265e9; SRAT 320e6; :WIFI:CONF 11BE,320; INIT</text>
+
+            <rect class="box-blue" x="30" y="96" width="98" height="42"/>
+            <text class="mono-s" x="79" y="114">:VSA:FREQ</text>
+            <text class="sub" x="79" y="130">父前缀→VSA</text>
+
+            <path class="arrow-brand" d="M 128 117 L 142 117" marker-end="url(#arrB)"/>
+            <rect class="box-ok" x="144" y="96" width="98" height="42"/>
+            <text class="mono-s" x="193" y="114">:VSA:SRAT</text>
+            <text class="sub" x="193" y="130">继承 VSA:</text>
+
+            <path class="arrow" d="M 242 117 L 256 117" marker-end="url(#arr)"/>
+            <rect class="box-purple" x="258" y="96" width="102" height="42"/>
+            <text class="mono-s" x="309" y="114">:WIFI:CONF</text>
+            <text class="sub" x="309" y="130">:重置→WIFI</text>
+
+            <path class="arrow-brand" d="M 360 117 L 374 117" marker-end="url(#arrB)"/>
+            <rect class="box-ok" x="376" y="96" width="86" height="42"/>
+            <text class="mono-s" x="419" y="114">:WIFI:INIT</text>
+            <text class="sub" x="419" y="130">继承 WIFI:</text>
+
+            <text class="sub-l" x="30" y="162">• 问号 '?' 可紧跟节点尾（VSA:FREQ?）或置于参数首（VSA:FREQ ?）</text>
+            <text class="sub-l" x="30" y="180">• 同一行多查询结果以分号拼接，如 "6265000000.00;320000000.00\n"</text>
+            <text class="sub-l" x="30" y="196">• 引号内的 ';' 和 ',' 受保护不会被拆分</text>
+
+            <!-- Right: Binary Block -->
+            <rect class="box" x="494" y="14" width="412" height="190"/>
+            <text class="lbl-l" x="510" y="38">B. IEEE 488.2 定长二进制块 (#&lt;d&gt;&lt;len&gt;&lt;bytes&gt;)</text>
+
+            <rect class="box-brand" x="512" y="64" width="42" height="44"/>
+            <text class="mono-s" x="533" y="84">#</text>
+            <text class="sub" x="533" y="100">起始</text>
+
+            <rect class="box-warn" x="560" y="64" width="52" height="44"/>
+            <text class="mono-s" x="586" y="84">4</text>
+            <text class="sub" x="586" y="100">位数 d</text>
+
+            <rect class="box-blue" x="618" y="64" width="84" height="44"/>
+            <text class="mono-s" x="660" y="84">4096</text>
+            <text class="sub" x="660" y="100">字节长度</text>
+
+            <rect class="box-ok" x="708" y="64" width="136" height="44"/>
+            <text class="mono-s" x="776" y="84">float32 LE × N</text>
+            <text class="sub" x="776" y="100">4096 字节载荷</text>
+
+            <rect class="box" x="850" y="64" width="40" height="44"/>
+            <text class="mono-s" x="870" y="84">\n</text>
+            <text class="sub" x="870" y="100">终止</text>
+
+            <text class="sub-l" x="512" y="136">• FETC:SPEC:BIN? → 小端 float32[]，每个元素为 1 个频点功率 (dBm)</text>
+            <text class="sub-l" x="512" y="156">• FETC:&lt;STD&gt;:TRAC:CONS? → 小端交错 float32 (I0, Q0, I1, Q1, ...)</text>
+            <text class="sub-l" x="512" y="176">• 无频谱缓存时返回 #10 并向错误队列压入 -230</text>
+            <text class="sub-l" x="512" y="194">• 提示：不可用 readline() 直接读二进制块，须按头部字节数精确读取</text>
+          </svg>
+          <div class="diagram-caption">图 2：Astrolabe SCPI-1999 复合语句解析路径与 IEEE 488.2 二进制数据块帧格式。</div>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <div class="widget-title">🧪 交互式 SCPI 复合语句解析仿真器</div>
+            <span style="font-size:12px; color:var(--ink-3);">与 <code>ScpiParser::resolve_compound_commands()</code> 逻辑完全一致</span>
+          </div>
+          <div class="chip-row" id="parserPresets">
+            <button type="button" class="chip" data-line="VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; :WIFI:CONF 11BE,320,13,2; INIT; :FETC:WIFI:EVM?">Wi-Fi 7 MIMO 复合指令</button>
+            <button type="button" class="chip" data-line="ROUT:FIXT CAL_CABLE; :ROUT:VSA1:LOSS:TABL 5.18e9,10.0; :CAL:VSA:MEAS? 0.0; :CAL:COMM?">自动校准链</button>
+            <button type="button" class="chip" data-line='VSG:FREQ 2.441e9; POW -10.0; WAVE:GEN? "wf/ble2m",BT,"mode=ble2m;payload=prbs9;len=37"; PLAY:STAT ON'>VSG 波形生成并播放</button>
+            <button type="button" class="chip" data-line="*IDN?; :HW:CAP?; :VSA:FREQ?; LOSS:EFF?; :FETC:WIFI:PASS?">Web 只读安全验证</button>
+            <button type="button" class="chip" data-line="SYST:ERR?; :VSA:FREQ?">含错误队列弹出（非只读）</button>
+          </div>
+          <div class="filter-bar">
+            <input class="search-input" id="parserInput" type="text" value="VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; :WIFI:CONF 11BE,320,13,2; INIT; :FETC:WIFI:EVM?">
+          </div>
+          <div class="parser-out" id="parserOut"></div>
+        </div>
+
+        <!-- ==================== SECTION 2: COMMON, SYSTEM, LOGGING & HW ==================== -->
+        <h2 id="sec-sys">2. 通用、系统、日志与硬件指令（<code>*</code> / <code>SYSTem:</code> / <code>HW:</code>）</h2>
+
+        <h3 id="sys-ieee">2.1 IEEE 488.2 通用指令</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:28%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-idn">
+                <td class="scpi-cmd"><span class="scpi-req">*IDN?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回仪器身份标识：<code>Astrolabe,&lt;model_name&gt;,&lt;serial&gt;,1.0.0</code>。<br>示例：<code>Astrolabe,Virtual USRP X410,SIM-X410-0001,1.0.0</code>。</td>
+              </tr>
+              <tr id="cmd-cls">
+                <td class="scpi-cmd"><span class="scpi-req">*CLS</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>清空<strong>当前上下文</strong>（<code>GLOBAL</code> 或当前 <code>INST&lt;n&gt;</code>）的 IEEE 488.2 FIFO 错误队列。不会影响其他隔离工位的错误队列。</td>
+              </tr>
+              <tr id="cmd-rst">
+                <td class="scpi-cmd"><span class="scpi-req">*RST</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td><strong>作用域复位</strong>：
+                  <ul style="margin:6px 0 0;">
+                    <li>在 <code>GLOBAL</code> 上执行：停止所有 TX 发射，调用 <code>HostEngine::reset()</code> 恢复默认 VSA/VSG 参数，清除临时校准线损覆盖、频谱缓存及标准参数（已提交到 <code>astrolabe_cal.db</code> 的持久化校准版本与夹具线损表不受影响）。</li>
+                    <li>在 <code>INST&lt;n&gt;</code> 上执行：<strong>仅停止该工位绑定的物理通道 TX</strong>，复位该工位私有 VSA/VSG 参数并保留其绑定通道与工位夹具，绝不干扰其他工位！</li>
+                  </ul>
+                </td>
+              </tr>
+              <tr id="cmd-opc">
+                <td class="scpi-cmd"><span class="scpi-req">*OPC</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>操作完成同步指令。因 Astrolabe 的 SCPI 路由按行同步顺序执行，<code>*OPC?</code> 立即返回 <code>1</code>，用于确认前面的测量或配置已全部完成。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sys-log">2.2 <code>SYSTem:</code> 错误队列、工位查询与 24 小时异步日志</h3>
+        <div class="callout warn">
+          <div class="callout-title">⚠️ 重要设计：异步日志默认关闭，<code>SYST:ERR?</code> 非只读安全</div>
+          <ul style="margin-bottom:0;">
+            <li><strong>零热路径开销</strong>：<code>AsyncLogger</code> 启动时默认 <strong>OFF</strong>（关闭态仅 0.3 ns 原子读检查），通过 <code>SYST:LOG:STAT ON</code> 随时热开启，按 <strong>UTC 24 小时</strong> 自动滚动为 <code>astrolabe_YYYY-MM-DD.log</code>，最多保留 14 个日志文件，内部队列容量 8,192 条。</li>
+            <li><strong><code>SYSTem:ERRor?</code> 会弹出队列头</strong>：因此 Web 控制台处于锁定只读态时禁止执行 <code>SYST:ERR?</code>，避免 Web 巡检把产线 ATE 正在等待读取的错误吞掉。</li>
+          </ul>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:30%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-syst-err">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">ERR</span><span class="scpi-opt">or</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-warn">POPS FIFO</span></td>
+                <td>弹出并返回当前上下文最旧的一条错误，格式 <code>&lt;code&gt;,"&lt;message&gt;"</code>；队列为空时返回 <code>0,"No error"</code>。单上下文错误队列最多缓存 <code>64</code> 条。</td>
+              </tr>
+              <tr id="cmd-syst-inst">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回当前连接绑定的工位信息：<code>&lt;inst_id&gt;,ch=&lt;c0+c1&gt;,port=&lt;port&gt;,fixture=&lt;fixture_id&gt;</code>。<br>示例：<code>INST1,ch=0,port=5101,fixture=DEFAULT</code>（与 <code>ROUTe:INSTance?</code> 等价）。</td>
+              </tr>
+              <tr id="cmd-syst-std-list">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">STD</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回所有已注册内置标准与外置 C-ABI 插件的 SCPI 前缀列表（逗号分隔），例如 <code>ZIGB,WIFI,BT,GPRF</code>。</td>
+              </tr>
+              <tr id="cmd-syst-log-stat">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">ON|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>启停全局异步日志（默认 <code>0</code> / OFF）。接受 <code>ON|OFF|1|0|TRUE|FALSE</code>；查询返回 <code>1</code> 或 <code>0</code>。非法布尔值报 <code>-108</code>。</td>
+              </tr>
+              <tr id="cmd-syst-log-lev">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">LEV</span><span class="scpi-opt">el</span> <span class="scpi-arg">&lt;lvl&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询日志级别：<code>DEBUG</code> | <code>INFO</code> | <code>WARN</code> | <code>ERROR</code>。非法级别报 <code>-222</code>。</td>
+              </tr>
+              <tr id="cmd-syst-log-dir">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">DIR</span><span class="scpi-opt">ectory</span> <span class="scpi-arg">"&lt;path&gt;"</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询日志文件输出目录（目录不存在时自动创建），建议使用双引号包裹路径。</td>
+              </tr>
+              <tr id="cmd-syst-log-rot">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">ROT</span><span class="scpi-opt">ate</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>立即强制触发一次日志切分滚动（除每日 UTC 00:00 自动滚动外，可用于产线换班手动归档）。</td>
+              </tr>
+              <tr id="cmd-syst-log-status">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">STATUS?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回日志运行统计：<code>enabled=&lt;0|1&gt;,level=&lt;lvl&gt;,dir=&lt;dir&gt;,file=&lt;file&gt;,written=&lt;n&gt;,dropped=&lt;n&gt;,rotations=&lt;n&gt;</code>。<br><em>注意：必须写全 <code>STATUS?</code>，因为短写 <code>SYST:LOG:STAT?</code> 会优先匹配 <code>STATe?</code>（仅返回 <code>1</code>/<code>0</code>）。</em></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sys-hw">2.3 <code>HW:</code> 硬件能力与已装载标准查询</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:30%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-hw-cap">
+                <td class="scpi-cmd"><span class="scpi-req">HW</span>:<span class="scpi-req">CAP</span><span class="scpi-opt">abilities</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回逗号分隔的硬件能力与 DSP 后端摘要：<br>
+                  <code>backend=&lt;b&gt;,model=&lt;m&gt;,serial=&lt;s&gt;,rx_ch=&lt;n&gt;,tx_ch=&lt;n&gt;,min_hz=&lt;f&gt;,max_hz=&lt;f&gt;,max_bw_hz=&lt;bw&gt;,flat_bw_hz=&lt;fbw&gt;,rx_gain_db=&lt;min&gt;..&lt;max&gt;,tx_gain_db=&lt;min&gt;..&lt;max&gt;,simd=&lt;simd&gt;,fft=&lt;fft&gt;</code><br>
+                  例如 Virtual X410 返回 <code>rx_ch=4,tx_ch=4,min_hz=1000000,max_hz=7200000000,max_bw_hz=400000000,flat_bw_hz=320000000</code>。
+                </td>
+              </tr>
+              <tr id="cmd-hw-stan">
+                <td class="scpi-cmd"><span class="scpi-req">HW</span>:<span class="scpi-req">STAN</span><span class="scpi-opt">dards</span><span class="scpi-req">?</span><br><span class="scpi-req">HW</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>查询当前已注册的所有通信标准前缀（与 <code>SYST:STD:LIST?</code> 一致，<code>HW:LIST?</code> 为兼容别名），例如 <code>GPRF,BT,WIFI,ZIGB</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 3: ROUTE, FIXTURES & MULTI-DUT ==================== -->
+        <h2 id="sec-route">3. 路由、夹具线损表与 Multi-DUT（<code>ROUTe:</code>）</h2>
+
+        <h3 id="route-fixture">3.1 夹具切换与端口线损表（<code>ROUTe:FIXTure</code> / <code>ROUTe:&lt;port&gt;:LOSS</code>）</h3>
+        <div class="callout danger">
+          <div class="callout-title">🚫 防呆约束：严禁使用 <code>ROUT:RX:LOSS</code> / <code>ROUT:TX:LOSS</code></div>
+          <p style="margin-bottom:0;">
+            射频产线中“RX/TX”极易混淆是指<strong>仪表侧</strong>还是<strong>被测件（DUT）侧</strong>！Astrolabe 在源码层主动拦截所有 <code>RX*</code> / <code>TX*</code> 端口名并返回 <code>-113</code>，强制统一使用以<strong>仪表功能视角</strong>命名的端口：
+            <code>VSA&lt;n&gt;</code>（仪表接收端）、<code>VSG&lt;n&gt;</code>（仪表发射端）或双向共用 <code>PORT&lt;n&gt;</code>（其中 <code>n = 物理通道号 + 1</code>，如通道 0 对应 <code>PORT1</code> / <code>VSA1</code> / <code>VSG1</code>）。不带数字的 <code>PORT</code> / <code>VSA</code> / <code>VSG</code> 会自动映射到当前上下文的主通道。
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 205" width="920" height="205" role="img" aria-label="图 3：Astrolabe 7 级夹具路径损耗查找优先级瀑布">
+            <text class="lbl-l" x="18" y="24">实时路径损耗生效优先级（由高到低，首个命中即生效；表内按频率分段线性插值，越界钳位到端点）</text>
+
+            <rect class="box-brand" x="18" y="42" width="118" height="62"/>
+            <text class="lbl" x="77" y="65">1. 单次测量参数</text>
+            <text class="mono-s" x="77" y="83">vsa_loss_db=</text>
+            <text class="sub" x="77" y="97">vsg_loss_db / loss</text>
+
+            <path class="arrow-brand" d="M 136 73 L 154 73" marker-end="url(#arrB)"/>
+            <rect class="box-purple" x="156" y="42" width="116" height="62"/>
+            <text class="lbl" x="214" y="65">2. 分通道覆盖</text>
+            <text class="mono-s" x="214" y="83">VSA:LOSS c0,c1</text>
+            <text class="sub" x="214" y="97">支持 MIMO 各路不同</text>
+
+            <path class="arrow" d="M 272 73 L 290 73" marker-end="url(#arr)"/>
+            <rect class="box-blue" x="292" y="42" width="112" height="62"/>
+            <text class="lbl" x="348" y="65">3. 全局标量覆盖</text>
+            <text class="mono-s" x="348" y="83">VSA:LOSS 12.5</text>
+            <text class="sub" x="348" y="97">AUTO 清除覆盖</text>
+
+            <path class="arrow" d="M 404 73 L 422 73" marker-end="url(#arr)"/>
+            <rect class="box-ok" x="424" y="42" width="114" height="62"/>
+            <text class="lbl" x="481" y="65">4. 角色专用端口</text>
+            <text class="mono-s" x="481" y="83">VSA&lt;n&gt; / VSG&lt;n&gt;</text>
+            <text class="sub" x="481" y="97">独立收/发衰减器</text>
+
+            <path class="arrow" d="M 538 73 L 556 73" marker-end="url(#arr)"/>
+            <rect class="box-ok" x="558" y="42" width="106" height="62"/>
+            <text class="lbl" x="611" y="65">5. 双向共用口</text>
+            <text class="mono-s" x="611" y="83">PORT&lt;n&gt;</text>
+            <text class="sub" x="611" y="97">收发同缆线损</text>
+
+            <path class="arrow" d="M 664 73 L 682 73" marker-end="url(#arr)"/>
+            <rect class="box-warn" x="684" y="42" width="114" height="62"/>
+            <text class="lbl" x="741" y="65">6. 主端口回退</text>
+            <text class="mono-s" x="741" y="83">VSA1/VSG1→PORT1</text>
+            <text class="sub" x="741" y="97">多通道缺省共享</text>
+
+            <path class="arrow" d="M 798 73 L 816 73" marker-end="url(#arr)"/>
+            <rect class="box" x="818" y="42" width="84" height="62"/>
+            <text class="lbl" x="860" y="65">7. 兜底值</text>
+            <text class="mono-s" x="860" y="83">0.0 dB</text>
+            <text class="sub" x="860" y="97">无补偿</text>
+
+            <!-- Sign Convention Box -->
+            <rect class="box" x="18" y="124" width="884" height="66"/>
+            <text class="lbl-l" x="34" y="146">物理符号约定（正值 = 衰减 dB，单位统一折算到 DUT 天线参考面）：</text>
+            <text class="sub-l" x="34" y="166">• VSA 接收端：P_DUT = P_VSA_port + loss_db（线损 10 dB 时，仪表收到 −20 dBm 即自动折算上报 DUT 发射功率 −10 dBm）</text>
+            <text class="sub-l" x="34" y="182">• VSG 发射端：P_VSG_port = P_target_DUT + loss_db（线损 10 dB 时，目标到达 DUT −20 dBm 即自动抬高仪表发射功率至 −10 dBm）</text>
+          </svg>
+          <div class="diagram-caption">图 3：Astrolabe 路径损耗解析优先级瀑布与 DUT 参考面折算符号约定。</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-route-inst">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回当前连接上下文：<code>&lt;inst_id&gt;,ch=&lt;c0+c1&gt;,port=&lt;port&gt;,fixture=&lt;fixture_id&gt;</code>（与 <code>SYST:INST?</code> 相同）。</td>
+              </tr>
+              <tr id="cmd-route-fixt">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>[:<span class="scpi-req">SEL</span><span class="scpi-opt">ect</span>] <span class="scpi-arg">&lt;id&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>切换或查询当前生效的夹具 ID（自动转大写，默认 <code>DEFAULT</code>）。在 <code>GLOBAL</code> 上设置会持久化写入 <code>astrolabe_cal.db</code> 并热更新 RCU 快照；在 <code>INST&lt;n&gt;</code> 上设置仅作用于该工位私有夹具。</td>
+              </tr>
+              <tr id="cmd-route-fixt-list">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回数据库中所有夹具 ID（包含当前夹具，按字典序逗号分隔），如 <code>CAL_CABLE,DEFAULT,JIG_A</code>。</td>
+              </tr>
+              <tr id="cmd-route-fixt-cle">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span> [<span class="scpi-arg">&lt;id&gt;</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>清空指定夹具（省略则清空当前生效夹具）下的全部端口线损记录并立即热生效。</td>
+              </tr>
+              <tr id="cmd-route-loss-q">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS?</span> [<span class="scpi-arg">&lt;freq_hz&gt;</span>]</td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td><code>&lt;port&gt;</code> 可为 <code>PORT&lt;n&gt;</code>、<code>VSA&lt;n&gt;</code>、<code>VSG&lt;n&gt;</code> 或简写 <code>PORT</code>/<code>VSA</code>/<code>VSG</code>。<br>
+                  • 带 <code>&lt;freq_hz&gt;</code>：返回该频点插值后的损耗（dB，4 位小数），如 <code>2.5000</code>；<br>
+                  • 不带参数：返回该端口在当前夹具下的完整频率-损耗对 <code>f1,l1,f2,l2,...</code>。
+                </td>
+              </tr>
+              <tr id="cmd-route-loss-tabl">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">TABL</span><span class="scpi-opt">e</span> <span class="scpi-arg">&lt;f1&gt;,&lt;l1&gt;[,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td><strong>整表替换</strong>当前夹具下 <code>&lt;port&gt;</code> 的线损表（参数必须为偶数个 <code>&lt;freq_hz&gt;,&lt;loss_db&gt;</code> 数值对，<code>freq_hz ≥ 0</code>），立即持久化并原子热刷新。查询返回 <code>f1,l1,f2,l2,...</code>。</td>
+              </tr>
+              <tr id="cmd-route-loss-add">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">ADD</span> <span class="scpi-arg">&lt;f1&gt;,&lt;l1&gt;[,...]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>向当前夹具的 <code>&lt;port&gt;</code> <strong>增量插入或更新（Upsert）</strong>一个或多个 <code>&lt;freq_hz&gt;,&lt;loss_db&gt;</code> 点，不删除其他已有频点。</td>
+              </tr>
+              <tr id="cmd-route-loss-cle">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span> [<span class="scpi-arg">ALL</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>清空当前夹具下 <code>&lt;port&gt;</code> 的线损表；附带参数 <code>ALL</code> 时清空所有夹具中该端口的线损表。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="route-multidut">3.2 Multi-DUT 工位绑定与共享 LO 并行 DDC（<code>ROUTe:INST*</code>）</h3>
+        <p>
+          除了用多个独立 TCP 端口 / HiSLIP 子地址并行测试外，也可以在单个 <code>GLOBAL</code> 连接上用 <code>ROUT:INST&lt;n&gt;:BIND</code> + <code>ROUT:INST&lt;n&gt;:CONF</code> 定义多个被测工位，并调用 <code>ROUT:INST:PAR:RUN?</code> 触发智能仲裁：当多工位通道不重叠、采样率与增益模式一致且总频跨落入硬件 <code>usable_flat_bw_hz</code> 窗口内（且总采样数 ≤ 64M、抽取比 ≤ 256）时，引擎自动执行<strong>单次宽带多通道采集 + 多相 DDC 并行下变频解调</strong>；否则自动回退为安全串行采集。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-route-inst-bind">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-arg">&lt;n&gt;</span>:<span class="scpi-req">BIND</span> <span class="scpi-arg">&lt;ch0&gt;[,&lt;ch1&gt;,...]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>将工位 <code>INST&lt;n&gt;</code>（<code>n ∈ [1, 64]</code>）绑定到 1 个或多个物理通道（0-based，如 <code>ROUT:INST1:BIND 0</code> 或 2×2 MIMO <code>ROUT:INST1:BIND 0,1</code>），同时在路由器注册隔离上下文。</td>
+              </tr>
+              <tr id="cmd-route-inst-conf">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-arg">&lt;n&gt;</span>:<span class="scpi-req">CONF</span><span class="scpi-opt">ig</span> <span class="scpi-arg">&lt;STD&gt;,&lt;freq_hz&gt;[,"k=v;..."]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>配置工位 <code>INST&lt;n&gt;</code> 的通信标准、中心频率（&gt;0 Hz）以及分号分隔的标准参数（可内嵌 <code>fixture=JIG_1</code> 覆盖该工位夹具）。<br>示例：<code>ROUT:INST2:CONF WIFI,5.24e9,"mode=11ax;bw=20;mcs=7"</code>。</td>
+              </tr>
+              <tr id="cmd-route-inst-list">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>列出所有已绑定的 Multi-DUT 工位摘要，分号分隔：<code>INST1:WIFI@5180000000;INST2:BT@2441000000</code>。</td>
+              </tr>
+              <tr id="cmd-route-inst-par-run">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span>:<span class="scpi-req">PAR</span><span class="scpi-opt">allel</span>:<span class="scpi-req">RUN</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>执行所有已配置工位的一键并行/仲裁测试。查询返回 <code>&lt;parallel_0_1&gt;,&lt;station_count&gt;,&lt;arbitration_note&gt;</code>（例如 <code>1,2,Parallel Multi-DUT capture (shared LO window OK)</code>）。<br>执行完毕后：在 <code>GLOBAL</code> 上可用 <code>FETC:INST1:POW?</code> / <code>FETC:INST2:EVM?</code> 读取各工位结果；也可在对应 <code>INST&lt;n&gt;</code> 连接上用 <code>FETC:&lt;STD&gt;:...</code> 读取。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 4: CALIBRATION ==================== -->
+        <h2 id="sec-cal">4. 原子热校准与饱和拐点保护（<code>CALibration:</code>）</h2>
+
+        <div class="callout info">
+          <div class="callout-title">⚡ 零重启热校准原理与命名规范</div>
+          <p style="margin-bottom:0;">
+            每台物理 SDR 仅需在投产前校准一次，数据按 <code>(backend_type, device_serial)</code> 持久化于 <code>astrolabe_cal.db</code>，重启主机自动加载。任何增量记录的点均先进入<strong>暂存区（staged）</strong>，待调用 <code>CAL:COMM?</code> 后一次性事务落盘并经由无锁 Epoch-RCU（<code>AtomicSnapshot&lt;T&gt;</code>）原子热切换，<strong>无需重启进程</strong>。与 <code>ROUTe:</code> 一样，<code>CAL:RX:*</code> / <code>CAL:TX:*</code> 已被禁用（报 <code>-113</code>），统一使用 <code>CAL:VSA:*</code>（接收校准）与 <code>CAL:VSG:*</code>（发射校准）。
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 206" width="920" height="206" role="img" aria-label="图 4：零重启原子校准工作流与饱和拐点自动锁定">
+            <rect class="box-blue" x="16" y="34" width="150" height="72"/>
+            <text class="lbl" x="91" y="58">1. 配置校准线缆</text>
+            <text class="mono-s" x="91" y="76">ROUT:FIXT CAL_CABLE</text>
+            <text class="mono-s" x="91" y="92">ROUT:VSA1:LOSS:TABL</text>
+
+            <path class="arrow-brand" d="M 166 70 L 194 70" marker-end="url(#arrB)"/>
+
+            <rect class="box-brand" x="196" y="18" width="210" height="104"/>
+            <text class="lbl" x="301" y="42">2. 主机驱动扫频 / 扫增益</text>
+            <text class="mono-s" x="301" y="62">CAL:VSA:MEAS? &lt;sg_dbm&gt;</text>
+            <text class="mono-s" x="301" y="80">CAL:VSG:CW ON → VSG:MEAS?</text>
+            <text class="mono-s" x="301" y="98">CAL:FREQ:MEAS? [&lt;off_hz&gt;]</text>
+            <text class="sub" x="301" y="114">全量写入暂存表（不影响在途测试）</text>
+
+            <path class="arrow-brand" d="M 406 70 L 434 70" marker-end="url(#arrB)"/>
+
+            <rect class="box-warn" x="436" y="18" width="214" height="104"/>
+            <text class="lbl" x="543" y="42">3. 饱和拐点自动检测</text>
+            <text class="sub" x="543" y="62">对比同频 ±5 MHz 低增益点：</text>
+            <text class="sub" x="543" y="78">偏移跳变 ≥1 dB 且斜率损失 ≥45%</text>
+            <text class="sub" x="543" y="94">或 ADC 削波 → 丢弃畸变点、锁上限</text>
+            <text class="mono-s" x="543" y="112">返回 ,SATURATED,&lt;max_gain&gt;</text>
+
+            <path class="arrow-ok" d="M 650 70 L 678 70" marker-end="url(#arrOk)"/>
+
+            <rect class="box-ok" x="680" y="24" width="224" height="92"/>
+            <text class="lbl" x="792" y="48">4. 原子提交 &amp; 无锁热切换</text>
+            <text class="mono-s" x="792" y="68">CAL:COMM? → 返回新版本号</text>
+            <text class="sub" x="792" y="86">SQLite WAL 落盘 + 编译 2D 索引表</text>
+            <text class="sub" x="792" y="102">Epoch-RCU 原子交换，下一帧即生效</text>
+
+            <!-- Bottom recovery note -->
+            <rect class="box" x="16" y="140" width="888" height="50"/>
+            <text class="sub-l" x="32" y="162">• <strong>版本回滚与放弃暂存</strong>：发现异常点可用 <code>CAL:CLE</code> 清空未提交暂存；已提交的历史版本随时可通过 <code>CAL:ACT &lt;ver&gt;</code> 零重启回滚。</text>
+            <text class="sub-l" x="32" y="180">• <strong>自动增益上限保护</strong>：锁定后的线性增益天花板 <code>rx_ceil</code> / <code>tx_ceil</code> 在常规测量中被动态范围护栏实时强制执行（允许 +0.25 dB DSA 步进余量）。</text>
+          </svg>
+          <div class="diagram-caption">图 4：零重启 2D 校准闭环——从外置线缆去嵌、自动饱和拐点识别到 SQLite WAL + Epoch-RCU 瞬时生效。</div>
+        </div>
+
+        <h3 id="cal-vsa">4.1 VSA 接收校准指令（<code>CALibration:VSA:*</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-vsa-loss">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询校准专用 VSA 外置线损覆盖（dB）；设 <code>AUTO|TABLE|TABL|OFF</code> 则自动查当前夹具线损表。查询返回数值（4 位小数）或 <code>AUTO</code>。</td>
+              </tr>
+              <tr id="cmd-cal-vsa-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>查询当前 <code>VSA:FREQ</code> 处校准测量实际将采用的外部线损值（dB，4 位小数）。</td>
+              </tr>
+              <tr id="cmd-cal-vsa-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">&lt;sg_dbm&gt;[,&lt;loss&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td><strong>主机驱动 VSA 自动单点校准</strong>：外置信号源输出已知功率 <code>&lt;sg_dbm&gt;</code> 后调用。主机自动采集原始未校准 IQ（<code>raw_uncalibrated=true</code>），扣除 <code>ext_loss_db</code> 计算端口参考功率 <code>port_ref = sg_dbm - ext_loss_db</code> 与偏移 <code>offset = port_ref - raw_dbm</code> 并记入暂存区。支持命名参数 <code>gain=&lt;db&gt;</code> / <code>gain_db=&lt;db&gt;</code>，第 2/3 参也可填 <code>AUTO</code>。<br>
+                  <strong>查询返回（6 或 7 字段）：</strong><br>
+                  • 线性区：<code>&lt;offset_db&gt;,&lt;raw_dbm&gt;,&lt;port_ref_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,LINEAR</code><br>
+                  • 触达饱和拐点（不中断脚本）：<code>&lt;offset_db&gt;,&lt;raw_dbm&gt;,&lt;port_ref_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,SATURATED,&lt;max_linear_gain_db&gt;</code><br>
+                  <em>注：若初始最低增益即 ADC 削波或信号低于热底噪 +10 dB，则返回 <code>ERROR</code> 并压入 <code>-222</code>。</em>
+                </td>
+              </tr>
+              <tr id="cmd-cal-vsa-poin">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">POIN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;ref&gt;[,&lt;raw&gt;[,&lt;ch&gt;]]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>手工写入一个 VSA 2D 校准点：<code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;port_ref_dbm&gt;[,&lt;raw_meas_dbm&gt;[,&lt;ch&gt;]]</code>（不填 <code>raw</code> 时默认为 0，等价于直接偏移；不填 <code>ch</code> 默认当前 VSA 主通道）。</td>
+              </tr>
+              <tr id="cmd-cal-vsa-offs">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">OFFS</span><span class="scpi-opt">et</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;off_db&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>直接写入一个 VSA 已知偏移量（dB）：<code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;offset_db&gt;[,&lt;ch&gt;]</code>。适合离线导入历史标定表。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cal-vsg">4.2 VSG 发射校准指令（<code>CALibration:VSG:*</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-vsg-loss">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询校准专用 VSG 外置线损覆盖（dB）；设 <code>AUTO|TABLE|TABL|OFF</code> 回归夹具线损表。</td>
+              </tr>
+              <tr id="cmd-cal-vsg-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>查询当前 <code>VSG:FREQ</code> 处 VSG 校准实际使用的线损（dB，4 位小数）。</td>
+              </tr>
+              <tr id="cmd-cal-vsg-cw">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">CW</span> <span class="scpi-arg">ON|OFF[,&lt;off_hz&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>启停<strong>原始未校准连续 CW 校准单音</strong>（绕过现有 TX 校准与夹具线损）。可选频偏 <code>&lt;tone_offset_hz&gt;</code> 须在 <code>±4.5 MHz</code> 内（基带 10 MSps），可选硬件增益锁 <code>&lt;gain_db&gt;</code>（或 <code>gain=&lt;db&gt;</code>）。开启期间调用 <code>CAL:VSG:MEAS?</code> 会自动继承该增益锁；查询返回 <code>1</code> 或 <code>0</code>。</td>
+              </tr>
+              <tr id="cmd-cal-vsg-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">&lt;sa_dbm&gt;[,&lt;loss&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td><strong>主机驱动 VSG 自动单点校准</strong>：填入外置频谱仪/功率计读数 <code>&lt;sa_dbm&gt;</code>。主机计算端口实际功率 <code>port_actual = sa_dbm + ext_loss_db</code> 与偏移 <code>offset = target_dbm - port_actual</code> 并执行饱和拐点检测。支持 <code>gain=&lt;db&gt;</code> / <code>AUTO</code>。<br>
+                  <strong>查询返回：</strong> <code>&lt;offset_db&gt;,&lt;port_actual_dbm&gt;,&lt;target_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,LINEAR</code> 或末尾 <code>,SATURATED,&lt;max_linear_gain_db&gt;</code>。
+                </td>
+              </tr>
+              <tr id="cmd-cal-vsg-poin">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">POIN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;tgt&gt;,&lt;meas&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>手工写入一个 VSG 2D 校准点：<code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;target_dbm&gt;,&lt;port_meas_dbm&gt;[,&lt;ch&gt;]</code>（至少 4 参）。</td>
+              </tr>
+              <tr id="cmd-cal-vsg-offs">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">OFFS</span><span class="scpi-opt">et</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;off_db&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>直接写入一个 VSG 偏移量（dB）：<code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;offset_db&gt;[,&lt;ch&gt;]</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cal-freq-iq">4.3 频偏 PPM、IQ/DC 损伤补偿与版本生命周期</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-freq-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;exp_off_hz&gt;</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>注入标准参考单音（相对 <code>VSA:FREQ</code> 频偏 <code>expected_offset_hz</code>，默认 <code>0.0</code> Hz），主机用亚赫兹级频率估计算法测得实测基带频偏 <code>measured_bb_hz</code>，并自动计算 <code>ppm = (expected - measured) / center_freq × 1e6</code> 记入暂存区。<br>查询返回：<code>&lt;freq_ppm&gt;,&lt;measured_bb_hz&gt;</code>（分别为 6 位与 3 位小数）。</td>
+              </tr>
+              <tr id="cmd-cal-freq-ppm">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span>:<span class="scpi-req">PPM</span> <span class="scpi-arg">&lt;ppm&gt;</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>手工写入晶振参考频偏补偿值（单位 ppm）。</td>
+              </tr>
+              <tr id="cmd-cal-iqdc">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">IQDC</span> <span class="scpi-arg">&lt;dci&gt;,&lt;dcq&gt;,&lt;ph&gt;,&lt;gi&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>写入接收通道（RX）直流偏移与 IQ 不平衡补偿参数：<code>dc_i</code>、<code>dc_q</code>、正交相位误差 <code>phase_rad</code>（弧度）、幅度不平衡 <code>gain_imbal</code>、可选通道 <code>ch</code>。</td>
+              </tr>
+              <tr id="cmd-cal-txiqdc">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">TXIQ</span><span class="scpi-opt">dc</span> <span class="scpi-arg">&lt;dci&gt;,&lt;dcq&gt;,&lt;ph&gt;,&lt;gi&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>写入发射通道（TX）IQ/DC 预失真参数：<code>dc_i</code>、<code>dc_q</code>、<code>phase_rad</code>、<code>gain_imbal</code>、可选通道 <code>ch</code>。</td>
+              </tr>
+              <tr id="cmd-cal-cle">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>清空所有尚未 <code>CAL:COMM</code> 的暂存校准点，不影响当前正在生效的已提交版本。</td>
+              </tr>
+              <tr id="cmd-cal-comm">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">COMM</span><span class="scpi-opt">it</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>事务提交所有暂存校准数据至 <code>astrolabe_cal.db</code>，生成单调递增新版本号并编译不可变 2D 索引快照，经由无锁 Epoch-RCU 原子热生效。查询返回新版本号（整数；失败返回 <code>0</code>）。</td>
+              </tr>
+              <tr id="cmd-cal-act">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">ACT</span><span class="scpi-opt">ivate</span> <span class="scpi-arg">&lt;version&gt;</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>零重启激活/回滚至数据库中的指定历史校准版本号，并同步重新载入校准器基线。</td>
+              </tr>
+              <tr id="cmd-cal-stat">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">us</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回当前激活的校准快照摘要（未校准时为 <code>uncalibrated</code>）：<br>
+                  <code>ver=&lt;v&gt;,backend=&lt;b&gt;,model=&lt;m&gt;,vsa_pts=&lt;n&gt;,vsg_pts=&lt;n&gt;,rx_ceil=&lt;n&gt;,tx_ceil=&lt;n&gt;,fixture=&lt;f&gt;,fixture_pts=&lt;n&gt;,freq_ppm=&lt;ppm&gt;</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 5: VSA ==================== -->
+        <h2 id="sec-vsa">5. 矢量信号分析仪（<code>VSA:</code>）</h2>
+
+        <h3 id="vsa-cmds">5.1 VSA 配置、触发、线损与分段频谱拼接</h3>
+        <p>
+          <code>VSA:*</code> 指令控制接收前端的中心频率、采样率、模拟带宽、参考电平 / 手动增益、捕获时长、多帧平均次数、触发源、MIMO 通道以及宽带频谱拼接。默认值（重启或 <code>*RST</code> 后）：<code>2.412 GHz</code>、<code>10 MSps</code>、<code>10 MHz BW</code>、<code>REFL = 0 dBm</code>、<code>GAIN = AUTO</code>、<code>TIME = 0.001 s</code>、<code>COUNT = 1</code>、<code>TRIG = IMMEDIATE (-30 dBm)</code>、<code>MASK:STIT = AUTO</code>、<code>MASK:AGAI = 1</code>、<code>CHAN = 0</code>。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:31%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>默认值 / 范围 / 返回格式与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-vsa-freq">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>默认 <code>2.412e9</code> Hz（必须 <code>&gt; 0</code>，否则报 <code>-222</code>）。查询返回 2 位小数 Hz 值。</td>
+              </tr>
+              <tr id="cmd-vsa-srat">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">SRAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">&lt;sps&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>ADC 复基带采样率（默认 <code>10e6</code> Sps，须 <code>&gt; 0</code>）。注意：Wi-Fi OFDM 须为标称带宽的 <code>2^k</code> 倍（1×/2×/4×）；802.11b 须为 11 MHz 整数倍（22–176 MSps）；蓝牙须 ≥ 4× 符号率（自动支持 15.36/30.72/61.44 MSps 分数重采样）。</td>
+              </tr>
+              <tr id="cmd-vsa-bw">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">BAND</span><span class="scpi-opt">width</span> <span class="scpi-arg">&lt;hz&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">BW</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>模拟中频/基带滤波器带宽（默认 <code>10e6</code> Hz，须 <code>&gt; 0</code>）。<code>VSA:BW</code> 为官方短别名。</td>
+              </tr>
+              <tr id="cmd-vsa-refl">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">REFL</span><span class="scpi-opt">evel</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>期望输入信号参考电平（DUT 端面，默认 <code>0.0</code> dBm）。当 <code>VSA:GAIN</code> 为 <code>AUTO</code> 时，引擎据此自动换算硬件 RX 增益并在采集前核验 <code>REFL + PAPR</code> 峰值余量。查询返回 3 位小数。</td>
+              </tr>
+              <tr id="cmd-vsa-gain">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">GAIN</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>直接锁定硬件 RX 模拟增益（dB，须位于硬件 <code>rx_gain_db</code> 范围，否则报 <code>-222</code>），或设 <code>AUTO|OFF</code> 恢复由 <code>VSA:REFL</code> 自动换算。手动锁增益时跳过采集前 <code>REFL</code> 越界检查，改由 <code>rx_ceil</code> 线性天花板与采集后 ADC 削波护栏把关。查询返回 2 位小数或 <code>AUTO</code>。</td>
+              </tr>
+              <tr id="cmd-vsa-gain-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">GAIN</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回当前将实际下发给硬件的 RX 增益值（dB，2 位小数；手动锁定时返回锁定值，AUTO 时返回 <code>REFL</code> 换算后的标称增益）。</td>
+              </tr>
+              <tr id="cmd-vsa-time">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CAPT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">TIME</span> <span class="scpi-arg">&lt;sec&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">TIME</span> <span class="scpi-arg">&lt;sec&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>单次捕获窗口时长（秒，默认 <code>0.001</code> s = 1 ms，须 <code>&gt; 0</code>）。查询返回 6 位小数。</td>
+              </tr>
+              <tr id="cmd-vsa-coun">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CAPT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;n&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;n&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>多帧平均捕获次数，范围 <code>1..1024</code>（默认 <code>1</code>；超界报 <code>-222</code>）。当 <code>&gt; 1</code> 时，底层启用无锁 SPSC 队列 + <code>ThreadPool</code> 并发解调流水线并按物理量纲聚合（见 5.2 节）。</td>
+              </tr>
+              <tr id="cmd-vsa-chan">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CHAN</span><span class="scpi-opt">nels</span> <span class="scpi-arg">&lt;c0&gt;[,&lt;c1&gt;,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询 RX 采集通道列表（0-based，如 2×2 MIMO 设 <code>VSA:CHAN 0,1</code>）。<br>
+                  <em>隔离工位映射规则</em>：在 <code>INST&lt;n&gt;</code> 上可填逻辑索引 <code>0..k-1</code> 或已分配的物理通道号，路由器会自动校验越权并映射为实际物理通道；尝试访问未分配通道将报 <code>-222</code>。
+                </td>
+              </tr>
+              <tr id="cmd-vsa-loss">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO|&lt;c0&gt;,&lt;c1&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置 VSA 外置路径损耗覆盖（dB）：<br>
+                  • 单参数 <code>AUTO|TABLE|TABL|OFF</code>：清除覆盖，自动按当前夹具线损表插值；<br>
+                  • 单参数数值（如 <code>12.5</code>）：所有通道统一覆盖；<br>
+                  • 多参数列表（如 <code>10.5,11.2</code> 或 <code>10.5,AUTO</code>）：按 MIMO 通道顺序分别覆盖或回退查表。
+                </td>
+              </tr>
+              <tr id="cmd-vsa-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回每个活动 VSA 通道当前实际生效的总外置线损（逗号分隔，dB，4 位小数），例如 2×2 MIMO 返回 <code>10.5000,11.2000</code>。</td>
+              </tr>
+              <tr id="cmd-vsa-trig-sour">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">TRIG</span><span class="scpi-opt">ger</span>[:<span class="scpi-req">SOUR</span><span class="scpi-opt">ce</span>] <span class="scpi-arg">&lt;src&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>选择捕获触发源（默认 <code>IMMEDIATE</code>）：<br>
+                  • <code>IMMEDIATE</code>（别名 <code>IMM</code> / <code>FREE</code>）：立即自由采集；<br>
+                  • <code>RF_BURST</code>（别名 <code>RFBURST</code> / <code>RFB</code> / <code>BURST</code>）：射频包络突发触发（自动延长抓取至 2× 请求时长、上限 50 ms / 64M 采样点，用 16 点滑窗能量检测包络上升沿并保留 16 点前导保护）；<br>
+                  • <code>EXTERNAL</code>（别名 <code>EXT</code>）：外部硬件触发。
+                </td>
+              </tr>
+              <tr id="cmd-vsa-trig-lev">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">TRIG</span><span class="scpi-opt">ger</span>:<span class="scpi-req">LEV</span><span class="scpi-opt">el</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td><code>RF_BURST</code> 触发功率门限（DUT 端面，默认 <code>-30.0</code> dBm）。查询返回 3 位小数。</td>
+              </tr>
+              <tr id="cmd-vsa-mask-stit">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span> <span class="scpi-arg">AUTO|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>控制宽带频谱/发射模板是否允许自动分段拼接（接受 <code>AUTO|ON|1</code> 或 <code>OFF|0</code>，默认 <code>AUTO</code>）。设为 <code>OFF</code> 时若请求跨度超过硬件 <code>usable_flat_bw_hz</code> 将报错。查询返回 <code>AUTO</code> 或 <code>OFF</code>。</td>
+              </tr>
+              <tr id="cmd-vsa-mask-agai">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">AGAI</span><span class="scpi-opt">n</span> <span class="scpi-arg">ON|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>分段频谱拼接时的<strong>带外肩部自动增益提升</strong>（默认 <code>1</code> / ON）：对外肩部频段自动提升最高 +20 dB RX 增益（或降低 20 dB 参考电平）并受 <code>rx_ceil</code> 限幅，大幅压低杂散测量底噪而不引发主瓣削波。查询返回 <code>1</code> 或 <code>0</code>。</td>
+              </tr>
+              <tr id="cmd-vsa-spec-stit">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">SPEC</span><span class="scpi-opt">trum</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;span&gt;[,&lt;rbw&gt;]</span>][,<span class="scpi-arg">loss_db=&lt;db&gt;</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>以当前 <code>VSA:FREQ</code> 为中心执行宽带自动分段 Welch 频谱拼接（默认 <code>span = VSA:BW</code>、<code>rbw = 100 kHz</code>；支持命名覆盖 <code>loss_db=</code> / <code>vsa_loss_db=</code> / <code>loss=</code>）。结果存入上下文频谱缓存，随后可用 <code>FETC:SPEC:BIN?</code> 拉取二进制数组。<br>查询返回：<code>&lt;n_segments&gt;,&lt;n_bins&gt;,&lt;peak_dbm&gt;</code>（例如 <code>2,1200,-10.024</code>）。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="vsa-dr">5.2 双向动态范围护栏与多帧平均物理聚合</h3>
+        <div class="card-grid">
+          <div class="info-card">
+            <h4>🛡️ 三段式 RX 动态范围护栏（触发 <code>-222</code>）</h4>
+            <ol style="margin-bottom:0; font-size:13.3px;">
+              <li><strong>采集前检查</strong>：核验 <code>REFL</code> 硬件上下限、<code>REFL + PAPR ≤ rx_max_peak_input_dbm</code>（AUTO 增益模式），以及硬件典型底噪 <code>typical_evm_floor_db ≤ signal.required_evm_floor_db</code>（如在 B200 −38 dB 硬件上强测 Wi-Fi 7 4096-QAM −44 dB 会立即拦截提示）。</li>
+              <li><strong>增益天花板</strong>：检查请求增益不超过校准锁定的 <code>rx_ceil</code>（允许 +0.25 dB UHD 步进余量）。</li>
+              <li><strong>采集后实测检查</strong>：检测硬件 <code>is_saturated</code> ADC 削波标志、实测连接器峰值，以及实测功率是否高于热底噪与 ADC 瞬时动态范围底噪 + 所需 SNR；报错信息自动附带推荐的 <code>VSA:REFL</code> 或 <code>VSA:GAIN</code> 修复值！</li>
+            </ol>
+          </div>
+          <div class="info-card">
+            <h4>📊 <code>VSA:COUNt &gt; 1</code> 物理量纲感知聚合规则</h4>
+            <ul style="margin-bottom:0; font-size:13.3px;">
+              <li><strong>dBm 功率类</strong>（如 <code>POWER_RMS</code>）：先转线性 mW 求均值，再转回 <code>10·log10()</code>（绝非错误地对 dBm 直接算术平均）。</li>
+              <li><strong>EVM dB / %</strong>：<code>EVM_*_DB</code> 按线性功率比平均；<code>EVM_*_PCT</code> 按均方根 RMS 聚合 <code>√(mean(v²))</code>。</li>
+              <li><strong>峰值类</strong>（含 <code>PEAK</code>/<code>MAX</code>）：取所有突发的最大值 <code>max</code>。</li>
+              <li><strong>裕量与模板</strong>（含 <code>MARGIN</code> / <code>MASK_PASS</code>）：取最差值 <code>min</code>；总 <code>PASS</code> 为所有帧逻辑与。</li>
+              <li><strong>离散元信息</strong>（<code>DETECTED_*</code>）：保持首帧检测值；其余（如 <code>FREQ_ERROR</code>）取算术平均。</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- ==================== SECTION 6: VSG ==================== -->
+        <h2 id="sec-vsg">6. 矢量信号发生器（<code>VSG:</code>）</h2>
+        <p>
+          <code>VSG:*</code> 控制射频发射频点、DUT 端面目标功率、手动 TX 增益、通道、线损、SigMF v1.2 波形生成/加载与播放启停。默认值：<code>2.412 GHz</code>、<code>POW = -20.0 dBm</code>、<code>GAIN = AUTO</code>、<code>PLAY:COUN = 0</code>（连续循环）、<code>CHAN = 0</code>。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>默认值 / 参数 / 详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-vsg-freq">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>发射载波中心频率（默认 <code>2.412e9</code> Hz，须 <code>&gt; 0</code>）。查询返回 2 位小数。</td>
+              </tr>
+              <tr id="cmd-vsg-pow">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">POW</span><span class="scpi-opt">er</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>到达 DUT 端面的目标平均发射功率（默认 <code>-20.0</code> dBm）。HAL 自动加上生效的 VSG 夹具线损，并用 24 步单调二分查表（精度 &lt; 1e−5 dB）解析最优 2D 模拟 TX 增益与高 PAPR 数字回退。查询返回 3 位小数。</td>
+              </tr>
+              <tr id="cmd-vsg-gain">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">GAIN</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>手动锁定硬件 TX 增益（dB，须在硬件 <code>tx_gain_db</code> 范围内），或设 <code>AUTO|OFF</code> 恢复功率闭环控制。查询返回 2 位小数或 <code>AUTO</code>。</td>
+              </tr>
+              <tr id="cmd-vsg-gain-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">GAIN</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回当前实际生效的标称 TX 增益（dB，2 位小数；AUTO 模式下已计入 <code>VSG:POW + 生效线损</code>）。</td>
+              </tr>
+              <tr id="cmd-vsg-chan">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">CHAN</span><span class="scpi-opt">nels</span> <span class="scpi-arg">&lt;c0&gt;[,&lt;c1&gt;,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询发射通道列表（0-based）。在 <code>INST&lt;n&gt;</code> 上同样受逻辑/物理通道隔离校验。</td>
+              </tr>
+              <tr id="cmd-vsg-loss">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO|&lt;c0&gt;,&lt;c1&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询 VSG 外置线损覆盖（dB），语法与 <code>VSA:LOSS</code> 完全对称（支持 <code>AUTO|TABLE|TABL|OFF</code>、统一标量或 MIMO 逐通道列表）。</td>
+              </tr>
+              <tr id="cmd-vsg-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回每个活动 VSG 通道当前实际生效的总外置线损（逗号分隔，dB，4 位小数）。</td>
+              </tr>
+              <tr id="cmd-vsg-wave-gen">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">WAVE</span><span class="scpi-opt">form</span>:<span class="scpi-req">GEN</span><span class="scpi-opt">erate</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">"&lt;path&gt;",&lt;STD&gt;[,"k=v;..."]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>在线合成符合标准的 unit-RMS 基带波形，保存为 SigMF v1.2 文件对（<code>&lt;stem&gt;.sigmf-meta</code> + <code>.sigmf-data</code>，默认 <code>cf32_le</code>）并<strong>自动预加载到当前上下文的 VSG 播放缓存</strong>！查询返回保存的 <code>.sigmf-meta</code> 完整路径。<br>示例：<code>VSG:WAVE:GEN? "./wf/eht320",WIFI,"std=11be;bw=320;mcs=13;nss=2;len=4096"</code></td>
+              </tr>
+              <tr id="cmd-vsg-wave-load">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">WAVE</span><span class="scpi-opt">form</span>:<span class="scpi-req">LOAD</span> <span class="scpi-arg">"&lt;path&gt;"</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>从磁盘加载由 <code>astrolabe-wavegen</code> 或 <code>VSG:WAVE:GEN</code> 生成的 SigMF v1.2 波形（支持传去后缀 stem、<code>.sigmf-meta</code> 或 <code>.sigmf-data</code>，自动兼容 <code>cf32_le</code> 与 <code>ci16_le</code>）。</td>
+              </tr>
+              <tr id="cmd-vsg-play-coun">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">PLAY</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;0|N&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询波形播放次数：<code>0</code> = 无限循环连续播放（默认）；<code>N &gt; 0</code> = 精确发射 <code>N</code> 个数据包后自动停止（用于 PER/灵敏度测试）。</td>
+              </tr>
+              <tr id="cmd-vsg-play-stat">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">PLAY</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">ON|OFF[,&lt;STD&gt;][,"k=v;..."]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>启停射频发射；查询返回硬件实时 TX 状态 <code>1</code> 或 <code>0</code>。<br>
+                  • <strong><code>OFF</code> / <code>0</code></strong>：绕过波形合成锁，立即递增通道 <code>ch_stop_epoch</code> 并下发 EOB 静默包瞬间切断射频（在 <code>INST&lt;n&gt;</code> 上仅停止本工位通道）。<br>
+                  • <strong><code>ON</code> / <code>1</code> 波形优先级</strong>：① 若附带 <code>&lt;STD&gt;</code>（如 <code>VSG:PLAY:STAT ON,GPRF,"offset_hz=1e6"</code>）则即时合成并播放；② 否则若已 <code>LOAD</code>/<code>GEN</code> 波形则播放已加载波形；③ 否则默认合成 GPRF 零偏 CW 播放。支持内联 <code>vsg_loss_db=&lt;db&gt;</code> / <code>loss_db=&lt;db&gt;</code>（支持 <code>c0|c1</code>）临时覆盖线损！<br>
+                  <em>TX 动态范围护栏</em>：若请求功率导致模拟增益超过校准上限 <code>tx_ceil</code>（过载）或数字 DAC 回退低于最小增益超过 30 dB（欠载），将拒绝发射并压入 <code>-222</code>。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 7: STANDARDS ==================== -->
+        <h2 id="sec-std">7. 通信标准模块（<code>&lt;STD&gt;:</code>）与全量参数表</h2>
+        <p>
+          Astrolabe 的所有内置标准（<code>GPRF</code>、<code>BT</code>、<code>WIFI</code>）以及任何通过 <code>--plugins-dir</code> 动态装载的 C-ABI 外部标准（如示例 <code>ZIGB</code>）均由 <code>StandardRegistry</code> 自动挂载到 SCPI 根节点下，共享统一的四条标准控制指令。
+        </p>
+
+        <h3 id="std-common">7.1 通用标准控制指令</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">指令语法</th><th style="width:14%;">类型 / 权限</th><th>参数、返回值与详细说明</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-std-mode">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">MODE</span> <span class="scpi-arg">&lt;mode&gt;</span><br><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">STAN</span><span class="scpi-opt">dard</span> <span class="scpi-arg">&lt;mode&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>设置或查询该标准下的 <code>mode</code> 参数（未设置时查询返回 <code>AUTO</code>）。例如 <code>BT:MODE EDR3</code>、<code>WIFI:MODE 11BE</code>、<code>GPRF:MODE GATED</code>。</td>
+              </tr>
+              <tr id="cmd-std-conf">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">CONF</span><span class="scpi-opt">ig</span> <span class="scpi-arg">&lt;args...&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>批量设置并持久化该标准的默认参数（存入上下文 <code>standard_params</code>，后续 <code>INIT</code> 自动继承）。支持<strong>位置简写</strong>与<strong><code>k=v</code> 键值对</strong>混用：<br>
+                  • 无 <code>=</code> 的前 4 个位置参数依次映射为：<code>[0]=mode</code>、<code>[1]=bw</code>、<code>[2]=mcs</code>、<code>[3]=nss</code>（如 <code>WIFI:CONF 11BE,320,13,2</code>）；<br>
+                  • 含 <code>=</code> 的任意参数直接写入键值对（如 <code>WIFI:CONF 11AX,80,ru=242,ru_idx=0,gi=0.8</code>）。<br>
+                  查询返回分号分隔的当前参数表，如 <code>bw=320;mcs=13;mode=11BE;nss=2</code>。
+                </td>
+              </tr>
+              <tr id="cmd-std-init">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">INIT</span><span class="scpi-opt">iate</span> [<span class="scpi-arg">k=v,...</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>触发一次完整的 VSA 采集、动态范围护栏检查与标准解调，将结果缓存供 <code>FETCh:&lt;STD&gt;:*</code> 读取。可附带临时 <code>k=v</code> 覆盖参数（仅本次测量有效，不污染 <code>CONF</code>），包括 <code>vsa_loss_db=&lt;db|c0|c1|AUTO&gt;</code>、<code>loss_db=</code>、<code>mcs=</code> 等。</td>
+              </tr>
+              <tr id="cmd-std-mask-stit">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;bw_mhz&gt;[,&lt;span_mhz&gt;[,&lt;rbw_hz&gt;]]</span>][,<span class="scpi-arg">k=v</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>执行宽带分段频谱拼接并依据标准模板判定 SEM（频谱发射模板）。<br>
+                  • 位置参数默认：<code>bw_mhz = 80</code>、<code>span_mhz = bw_mhz</code>（注意单位为 <strong>MHz</strong>！例如 Wi-Fi 7 320 MHz 960 MHz 跨度为 <code>WIFI:MASK:STIT? 320,960,100e3</code>）、<code>rbw_hz = 100e3</code>；<br>
+                  • 同时支持 <code>k=v</code> 参数（如 <code>std=11be</code>、<code>vsa_loss_db=10.0</code>）。<br>
+                  <strong>查询返回：</strong> <code>&lt;stitched_segments&gt;,&lt;pass_0_1&gt;,&lt;mask_margin_db&gt;,&lt;worst_offset_hz&gt;</code>（并同步刷新频谱缓存供 <code>FETC:SPEC:BIN?</code> 拉取）。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-gprf">7.2 GPRF 通用射频（<code>GPRF:*</code>）参数表</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>适用方向</th><th>参数键</th><th>合法值 / 默认值</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>RX 解调</td><td><code>mode</code></td><td>默认连续；<code>GATED</code> | <code>BURST</code></td><td>门控/突发功率模式：仅对高于门限的采样点计算 <code>POWER_RMS</code> 与 <code>PAPR</code>。</td></tr>
+              <tr><td>RX 解调</td><td><code>gate_dbm</code></td><td>数值 dBm（门控模式默认 <code>peak − 20 dB</code>）</td><td>门控功率统计门限；显式传入后结果额外输出 <code>GATED_POWER_RMS</code>。</td></tr>
+              <tr><td>RX 解调</td><td><code>chan_bw_hz</code></td><td>正数 Hz（可选）</td><td>启用 Hann 加窗 FFT 带内功率积分，结果额外输出 <code>CHANNEL_POWER</code>。</td></tr>
+              <tr><td>RX 护栏</td><td><code>papr_db</code> / <code>min_snr_db</code> / <code>req_evm_db</code></td><td>默认 <code>0</code> / <code>10</code> / <code>-15</code> dB</td><td>自定义该通用信号对硬件动态范围护栏的 PAPR、最小 SNR 与底噪 EVM 要求（常用于产线硬件门限核验）。</td></tr>
+              <tr><td>TX 波形</td><td><code>srate</code> / <code>duration_s</code></td><td>默认 <code>10e6</code> Sps / <code>0.001</code> s</td><td>采样率（≤ 1.28 GSps）与周期时长（≤ 1 s，总样点数 ≤ 33,554,432）。</td></tr>
+              <tr><td>TX 波形</td><td><code>offset_hz</code> / <code>offset2_hz</code></td><td>默认 <code>0.0</code> / <code>1e6</code> Hz</td><td>单音基带频偏；设置 <code>offset2_hz</code> 自动切换为双音（unit-RMS 归一化）。</td></tr>
+              <tr><td>TX 波形</td><td><code>tones</code> / <code>spacing_hz</code> / <code>mode</code></td><td><code>tones ∈ [1, 64]</code>，默认 <code>1</code>；<code>spacing_hz = 1e6</code>；<code>mode=DUAL|TWO_TONE</code></td><td>3–64 音自动采用 Newman 低峰均比相位排列，严格满足 unit-RMS 发射基带契约。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-bt">7.3 Bluetooth（<code>BT:*</code>）模式别名与参数表</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>参数键</th><th>合法值 / 别名（不区分大小写）</th><th>默认值</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>mode</code></td>
+                <td>
+                  • <strong>Classic BR</strong>：<code>BR</code> / <code>DH1</code> / <code>DH5</code> / <code>1M</code> / <code>GFSK</code><br>
+                  • <strong>EDR 2M (π/4-DQPSK)</strong>：<code>EDR2</code> / <code>EDR</code> / <code>2DH1</code> / <code>2DH5</code> / <code>2M_EDR</code><br>
+                  • <strong>EDR 3M (8DPSK)</strong>：<code>EDR3</code> / <code>3DH1</code> / <code>3DH5</code> / <code>3M_EDR</code><br>
+                  • <strong>BLE 1M / 2M</strong>：<code>BLE</code> / <code>BLE1M</code> / <code>LE1M</code>；<code>BLE2M</code> / <code>LE2M</code><br>
+                  • <strong>BLE Coded (S=2/8)</strong>：<code>BLE_CODED_S2</code> / <code>CODEDS2</code>；<code>BLE_CODED_S8</code> / <code>CODEDS8</code>
+                </td>
+                <td><code>BLE1M</code></td>
+                <td>RX 解调与 TX 波形生成共用同一套模式解析；BLE Coded 启用 8 状态 Viterbi CI 解码并输出 <code>CODING_SCHEME</code>。</td>
+              </tr>
+              <tr><td><code>payload</code>（TX）</td><td><code>PRBS9</code>（默认）；<code>11110000</code>/<code>0F</code>/<code>F0</code>/<code>F1</code>（Δf1 码型）；<code>1010</code>/<code>10101010</code>/<code>ALT</code>/<code>F2</code>（Δf2 码型）</td><td><code>PRBS9</code></td><td>蓝牙射频调制特性测试标准载荷码型。</td></tr>
+              <tr><td><code>len</code>（TX）</td><td>BLE：<code>1..255</code> 字节；BR/EDR：<code>1..4096</code> 字节</td><td><code>37</code></td><td>净荷字节长度。</td></tr>
+              <tr><td><code>idle_us</code>（TX）</td><td><code>0..100000</code> μs</td><td><code>150.0</code></td><td>包间静默间隙（μs），用于突发检波与多帧触发。</td></tr>
+              <tr><td><code>srate</code>（TX）</td><td><code>[4×符号率, 128e6]</code> Sps</td><td>BLE2M: <code>16e6</code><br>其余: <code>8e6</code></td><td>支持 15.36 / 30.72 / 61.44 MSps 非整数倍采样率（内部自动三次样条重采样无定时滑移）。</td></tr>
+              <tr><td><code>whiten</code>（TX）</td><td><code>1</code> / <code>TRUE</code>（关闭：<code>0</code>）</td><td><code>0</code></td><td>是否启用 BLE 信道 19 加白。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-wifi">7.4 Wi-Fi 1–7（<code>WIFI:*</code>）模式别名与参数表</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>参数键</th><th>合法值 / 别名</th><th>默认值</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>mode</code> / <code>std</code></td>
+                <td>
+                  • <code>AUTO</code>（RX 自动盲检 11b/a/g/n/ac/ax/be）<br>
+                  • <code>11B</code> / <code>802.11B</code> / <code>B</code> / <code>DSSS</code> / <code>CCK</code><br>
+                  • <code>11A</code> / <code>11G</code> / <code>11AG</code> / <code>NONHT</code> / <code>LEGACY</code><br>
+                  • <code>11N</code> / <code>HT</code> · <code>11AC</code> / <code>VHT</code> · <code>11AX</code> / <code>HE</code> · <code>11BE</code> / <code>EHT</code>
+                </td>
+                <td>RX: <code>AUTO</code><br>TX: <code>11AC</code></td>
+                <td>RX 处于 <code>AUTO</code> 时自动根据 L-SIG/RL-SIG/HT-SIG/VHT-SIG/HE-SIG/U-SIG+EHT-SIG 盲识别制式、带宽与 MCS。</td>
+              </tr>
+              <tr><td><code>bw</code></td><td><code>20</code> | <code>40</code> | <code>80</code> | <code>160</code> | <code>320</code> (MHz)</td><td><code>20</code></td><td>OFDM 信道带宽（320 MHz 适用于 11be；SEM 拼接默认 80 MHz）。</td></tr>
+              <tr><td><code>mcs</code></td><td>11a/g: <code>0..7</code>；11n: <code>0..31</code>；11ac: <code>0..9</code>；11ax: <code>0..11</code>；11be: <code>0..13</code>（MCS12/13=4096-QAM）；11b: <code>0..3</code>（对应 1/2/5.5/11 Mbps）</td><td><code>7</code></td><td>调制编码方案。在 RX 阶段传入 <code>mcs</code> 会同步收紧动态范围护栏的 <code>required_evm_floor_db</code>（例如 MCS12/13 要求 −44 dB）。</td></tr>
+              <tr><td><code>rate</code>（11b TX）</td><td><code>1</code> | <code>2</code> | <code>5.5</code> | <code>11</code> (Mbps)</td><td><code>11.0</code></td><td>802.11b DSSS/CCK 速率（优先级高于 <code>mcs</code>）。</td></tr>
+              <tr><td><code>nss</code></td><td><code>1</code> | <code>2</code> | <code>3</code> | <code>4</code></td><td><code>1</code>（11n 按 MCS 推导）</td><td>MIMO 空间流数（需与 <code>VSA:CHAN</code> / <code>VSG:CHAN</code> 通道数匹配）。</td></tr>
+              <tr><td><code>gi</code></td><td>11n/ac: <code>0.8</code> | <code>0.4</code>（或 <code>short</code>）；11ax/be: <code>0.8</code> | <code>1.6</code> | <code>3.2</code> (μs)</td><td>11ax/be: <code>1.6</code><br>其余: <code>0.8</code></td><td>保护间隔（CP）时长。</td></tr>
+              <tr><td><code>ltf</code>（11ax/be）</td><td><code>1</code> | <code>2</code> | <code>4</code></td><td>按 GI 自动匹配</td><td>HE/EHT-LTF 压缩倍数（注意：HE-MU 禁止 <code>1x</code> LTF）。</td></tr>
+              <tr><td><code>coding</code></td><td><code>BCC</code> | <code>LDPC</code></td><td>11ax/be: <code>LDPC</code><br>其余: <code>BCC</code></td><td>信道编码方式（内置全部 12 种 IEEE Annex F 648/1296/1944 QC-LDPC 矩阵与 HE/EHT <code>D_TM</code> 音调映射）。</td></tr>
+              <tr><td><code>ru</code> / <code>ru_idx</code></td><td><code>ru</code>: <code>26</code> | <code>52</code> | <code>106</code> | <code>242</code> | <code>484</code> | <code>996</code>；<code>ru_idx</code>: 0-based 位置索引</td><td><code>0</code>（整带宽）</td><td>11ax / 11be Partial-RU OFDMA 资源单元分配（含 HE-MU 与 HE-TB）。</td></tr>
+              <tr><td><code>ppdu</code>（11ax TX）</td><td><code>SU</code> | <code>MU</code>/<code>HE_MU</code> | <code>TB</code>/<code>HE_TB</code></td><td>自动</td><td>指定 11ax PPDU 帧类型（HE-MU 160 MHz 须显式指定 Partial-RU）。</td></tr>
+              <tr><td><code>paid</code>（11ac TX）</td><td><code>0..511</code></td><td><code>0</code></td><td>VHT-SIG-A Partial AID。</td></tr>
+              <tr><td><code>len</code> / <code>idle_us</code> / <code>srate</code></td><td>11a/g: <code>1..4091</code> B；11n: <code>1..65531</code> B；11ac/ax/be: <code>1..65535</code> B；11b: <code>1..8192</code> B；<code>idle_us ∈ [0, 100000]</code></td><td>OFDM: <code>256</code> B / <code>20</code> μs / 标称 BW<br>11b: <code>128</code> B / <code>50</code> μs / <code>44e6</code></td><td>OFDM <code>srate</code> 须为标称带宽的 <code>2^k</code> 倍（≤ 1.28 GSps）；11b <code>srate</code> 须为 11 MHz 整数倍（22–176 MSps）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-zigb">7.5 外置纯 C11 插件示例：Zigbee（<code>ZIGB:*</code>）</h3>
+        <p>
+          通过 <code>--plugins-dir ./build/default/plugins</code> 启动后自动挂载 <code>plugins/sample_zigbee</code>（零 C++ 运行时依赖，实现 IEEE 802.15.4 2.4 GHz O-QPSK 测量）。支持以下参数（传入 <code>ZIGB:CONF</code> 或 <code>ZIGB:INIT</code>）：
+        </p>
+        <ul>
+          <li><code>max_evm_pct</code>：通过门限上限，默认 <code>35.0</code> %（IEEE 802.15.4 §12.3.4）；</li>
+          <li><code>max_freq_err_hz</code>：频偏绝对值上限，默认 <code>98000.0</code> Hz（≈ 40 ppm @ 2.45 GHz）；</li>
+          <li><code>require_mod</code>：设为 <code>1</code> 时额外校验信号确含 O-QPSK 相位调制（拒收纯单音 CW），默认 <code>0</code>。</li>
+        </ul>
+
+        <!-- ==================== SECTION 8: FETCH ==================== -->
+        <h2 id="sec-fetch">8. 测量结果与二进制迹线读取（<code>FETCh:</code>）</h2>
+        <p>
+          <code>FETCh:</code> 子树下的<strong>所有查询均属于 <code>RO-SAFE</code>（只读安全）</strong>，绝不会触发二次射频采集。<code>&lt;TARGET&gt;</code> 可为任意已注册标准前缀（<code>GPRF</code>、<code>BT</code>、<code>WIFI</code>、<code>ZIGB</code> 等），或在执行 <code>ROUT:INST:PAR:RUN?</code> 后在 <code>GLOBAL</code> 上使用工位名（<code>INST1</code>、<code>INST2</code>…）。无可用缓存时返回 <code>NAN</code>（二进制频谱返回 <code>#10</code>）并向错误队列压入 <code>-230</code>。
+        </p>
+
+        <h3 id="fetch-cmds">8.1 快捷复合查询与二进制数据块</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">指令语法</th><th style="width:12%;">权限</th><th>返回格式与字段顺序</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-fetc-spec-bin">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-req">SPEC</span><span class="scpi-opt">trum</span>:<span class="scpi-req">BIN</span><span class="scpi-opt">ary</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>拉取最近一次 <code>VSA:SPEC:STIT?</code> 或 <code>&lt;STD&gt;:MASK:STIT?</code> 拼接频谱的 IEEE 488.2 二进制块 <code>#&lt;d&gt;&lt;len&gt;&lt;float32_le[]&gt;</code>，每 4 字节为 1 个频点功率（dBm）。无缓存返回 <code>#10</code>（<code>-230</code>）。</td>
+              </tr>
+              <tr id="cmd-fetc-pass">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">PASS?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>综合 PASS/FAIL 判定结果：<code>1</code>（通过）或 <code>0</code>（失败）。</td>
+              </tr>
+              <tr id="cmd-fetc-summ">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">SUMM</span><span class="scpi-opt">ary</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>按标准顺序返回所有指标的纯数值列表（逗号分隔，6 位小数），便于高速 ATE 解析。</td>
+              </tr>
+              <tr id="cmd-fetc-all">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">ALL?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回带名称与单位的完整指标串：<code>NAME1=val1 unit1,NAME2=val2 unit2,...</code>，便于联调与日志归档。</td>
+              </tr>
+              <tr id="cmd-fetc-cons">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">TRAC</span><span class="scpi-opt">e</span>:<span class="scpi-req">CONS</span><span class="scpi-opt">tellation</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>返回均衡后星座点的 IEEE 488.2 二进制块 <code>#&lt;d&gt;&lt;len&gt;&lt;bytes&gt;</code>，载荷为小端交错 <code>float32</code> 对 <code>(I0, Q0, I1, Q1, ...)</code>（每点 8 字节）。</td>
+              </tr>
+              <tr id="cmd-fetc-pow">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">POW</span><span class="scpi-opt">er</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>• GPRF / Wi-Fi / Zigbee：<code>&lt;POWER_RMS&gt;,&lt;POWER_PEAK&gt;,&lt;PAPR&gt;</code>（3 值，4 位小数；无 PAPR 时第 3 值为 <code>0.0000</code>）；<br>• Bluetooth：<code>&lt;POWER_AVG&gt;,&lt;POWER_PEAK&gt;</code>（2 值，4 位小数）。</td>
+              </tr>
+              <tr id="cmd-fetc-ferr">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">FERR</span><span class="scpi-opt">or</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>载波频率误差（Hz，4 位小数）：优先取 <code>FREQ_ERROR</code>，否则取蓝牙 GFSK 的 <code>FREQ_OFFSET</code>（ICFT）。</td>
+              </tr>
+              <tr id="cmd-fetc-mod">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">MOD</span><span class="scpi-opt">ulation</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>蓝牙 GFSK 调制特性 4 元组：<code>&lt;DELTA_F1_AVG&gt;,&lt;DELTA_F2_AVG&gt;,&lt;DELTA_F2_F1_RATIO&gt;,&lt;DELTA_F2_PASS_PCT&gt;</code>。</td>
+              </tr>
+              <tr id="cmd-fetc-devm">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">DEVM?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>蓝牙 EDR 差分 EVM 3 元组（%）：<code>&lt;DEVM_RMS_PCT&gt;,&lt;DEVM_PEAK_PCT&gt;,&lt;DEVM_99_PCT&gt;</code>。</td>
+              </tr>
+              <tr id="cmd-fetc-evm">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">EVM?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Wi-Fi 误差矢量幅度 3 元组：<code>&lt;EVM_RMS_DB&gt;,&lt;EVM_RMS_PCT&gt;,&lt;EVM_PEAK_DB&gt;</code>（4 位小数）。</td>
+              </tr>
+              <tr id="cmd-fetc-phas">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">PHAS</span><span class="scpi-opt">e</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Wi-Fi 相位误差 2 元组（deg）：<code>&lt;PHASE_ERROR_RMS&gt;,&lt;PHASE_ERROR_PEAK&gt;</code>。</td>
+              </tr>
+              <tr id="cmd-fetc-mask">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">MASK?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>频谱模板 2 元组：<code>&lt;MASK_PASS_0_1&gt;,&lt;MASK_MARGIN_DB&gt;</code>（3 位小数，正值为通过裕量）。</td>
+              </tr>
+              <tr id="cmd-fetc-acp">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">ACP?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>蓝牙邻道功率 2 元组（dBm）：<code>&lt;ACP_ADJ1&gt;,&lt;ACP_ADJ2&gt;</code>（±2 MHz / ±3 MHz）。</td>
+              </tr>
+              <tr id="cmd-fetc-metric">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-arg">&lt;METRIC_NAME&gt;</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td><strong>直取任意具名指标</strong>（6 位小数），如 <code>FETC:WIFI:PAYLOAD_CRC_PASS?</code>、<code>FETC:WIFI:EVM_STREAM0_DB?</code>、<code>FETC:BT:OMEGA_I?</code>、<code>FETC:GPRF:CHANNEL_POWER?</code>。指标名不存在返回 <code>NAN</code> 并报 <code>-113</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="fetch-metrics">8.2 全量具名指标字典（用于 <code>FETC:&lt;TARGET&gt;:&lt;METRIC_NAME&gt;?</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:18%;">标准 / 制式</th><th>所有可直取指标名（及单位）</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>GPRF</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>PAPR</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>GATED_POWER_RMS</code> (dBm, 启用门控时), <code>CHANNEL_POWER</code> (dBm, 指定 <code>chan_bw_hz</code> 时)</td>
+              </tr>
+              <tr>
+                <td><strong>BT GFSK</strong><br><span style="font-size:11.5px; color:var(--ink-3);">BR / BLE 1M / 2M / Coded</span></td>
+                <td><code>POWER_AVG</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>POWER_DENSITY</code> (dBm/100kHz), <code>BW_20DB</code> (Hz), <code>ACP_ADJ1</code> (dBm), <code>ACP_ADJ2</code> (dBm), <code>FREQ_OFFSET</code> (Hz), <code>FREQ_DRIFT</code> (Hz), <code>FREQ_DRIFT_RATE</code> (Hz/50us), <code>DELTA_F1_AVG</code> (Hz), <code>DELTA_F2_AVG</code> (Hz), <code>DELTA_F2_MAX</code> (Hz), <code>DELTA_F2_F1_RATIO</code>, <code>DELTA_F2_PASS_PCT</code> (%), <code>CODING_SCHEME</code> (2 或 8, 仅 BLE Coded)</td>
+              </tr>
+              <tr>
+                <td><strong>BT EDR</strong><br><span style="font-size:11.5px; color:var(--ink-3);">EDR2 / EDR3</span></td>
+                <td><code>POWER_AVG</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>GFSK_POWER</code> (dBm), <code>DPSK_POWER</code> (dBm), <code>EDR_REL_POWER</code> (dB), <code>OMEGA_I</code> (Hz), <code>OMEGA_0</code> (Hz), <code>OMEGA_TOTAL</code> (Hz), <code>DEVM_RMS_PCT</code> (%), <code>DEVM_PEAK_PCT</code> (%), <code>DEVM_99_PCT</code> (%), <code>ACP_ADJ1</code> (dBm), <code>ACP_ADJ2</code> (dBm)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi 11b</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>EVM_RMS_DB</code> (dB), <code>EVM_RMS_PCT</code> (%), <code>EVM_PEAK_DB</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>PHASE_ERROR_RMS</code> (deg), <code>PHASE_ERROR_PEAK</code> (deg), <code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi OFDM</strong><br><span style="font-size:11.5px; color:var(--ink-3);">11a/g/n/ac/ax/be</span></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>EVM_RMS_DB</code> (dB), <code>EVM_RMS_PCT</code> (%), <code>EVM_PEAK_DB</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>CLK_ERROR_PPM</code> (ppm), <code>PHASE_ERROR_RMS</code> (deg), <code>PHASE_ERROR_PEAK</code> (deg), <code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>SPECTRAL_FLATNESS</code> (dB), <code>LO_LEAKAGE</code> (dB), <code>DETECTED_BW_MHZ</code> (MHz), <code>DETECTED_MCS</code>, <code>DETECTED_NSS</code>, <code>SIG_CRC_PASS</code> (0/1), <code>PAYLOAD_CRC_PASS</code> (0/1), <code>EVM_STREAM0_DB</code>..<code>EVM_STREAM3_DB</code> (dB)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi Stitched Mask</strong></td>
+                <td><code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>MASK_WORST_OFFSET</code> (Hz), <code>MASK_REF_PEAK</code> (dBm), <code>STITCHED_SEGMENTS</code></td>
+              </tr>
+              <tr>
+                <td><strong>Zigbee (C-ABI)</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>FREQ_ERROR</code> (Hz), <code>EVM_RMS_PCT</code> (%)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 9: RECIPES ==================== -->
+        <h2 id="sec-recipes">9. 典型产线脚本实战（PyVISA &amp; Raw TCP）</h2>
+
+        <h3>实战 1：PyVISA HiSLIP 1.1 测试 Wi-Fi 7 320 MHz 4096-QAM 2×2 MIMO 并解析二进制星座图</h3>
+        <div class="pre-wrap"><pre><code><span class="c-kw">import</span> pyvisa, struct
+
+rm = pyvisa.ResourceManager(<span class="c-str">"@py"</span>)
+inst = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip0::INSTR"</span>)
+inst.timeout = 10000
+
+<span class="c-fn">print</span>(<span class="c-str">"IDN:"</span>, inst.query(<span class="c-str">"*IDN?"</span>).strip())
+
+<span class="c-cmt"># 1. 配置 2×2 MIMO 6 GHz 320 MHz VSA 与 VSG（假设使用 --loopback 或外接 DUT）</span>
+inst.write(<span class="c-str">"VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; TIME 0.00025; CHAN 0,1"</span>)
+inst.write(<span class="c-str">"VSG:FREQ 6.265e9; POW -10.0; CHAN 0,1"</span>)
+meta_path = inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/eht320_2x2",WIFI,"std=11be;bw=320;mcs=13;nss=2;gi=0.8;len=8192;srate=320e6;idle_us=30"'</span>).strip()
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON"</span>)
+
+<span class="c-cmt"># 2. 盲检解调并读取整体 EVM、分流 EVM、PSDU FCS-32 与总 PASS</span>
+inst.write(<span class="c-str">"WIFI:MODE AUTO; :WIFI:INIT mcs=13"</span>)
+evm_db, evm_pct, evm_pk = inst.query(<span class="c-str">"FETC:WIFI:EVM?"</span>).strip().split(<span class="c-str">","</span>)
+s0 = inst.query(<span class="c-str">"FETC:WIFI:EVM_STREAM0_DB?"</span>).strip()
+s1 = inst.query(<span class="c-str">"FETC:WIFI:EVM_STREAM1_DB?"</span>).strip()
+crc_ok = inst.query(<span class="c-str">"FETC:WIFI:PAYLOAD_CRC_PASS?"</span>).strip()
+<span class="c-fn">print</span>(f<span class="c-str">"EVM={evm_db} dB ({evm_pct}%), S0={s0} dB, S1={s1} dB, CRC={crc_ok}"</span>)
+
+<span class="c-cmt"># 3. 拉取 IEEE 488.2 二进制星座图（小端交错 float32: I, Q）</span>
+iq_vals = inst.query_binary_values(<span class="c-str">"FETC:WIFI:TRAC:CONS?"</span>, datatype=<span class="c-str">"f"</span>, is_big_endian=False)
+points = <span class="c-fn">list</span>(<span class="c-fn">zip</span>(iq_vals[0::2], iq_vals[1::2]))
+<span class="c-fn">print</span>(f<span class="c-str">"星座点数: {len(points)}, 首点: {points[0]}"</span>)
+
+inst.write(<span class="c-str">"VSG:PLAY:STAT OFF"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Error queue:"</span>, inst.query(<span class="c-str">"SYST:ERR?"</span>).strip())</code></pre></div>
+
+        <h3>实战 2：阶梯增益自动校准（含饱和拐点无中断跃迁与零重启热提交）</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># 假设外置标准信号源输出 sg_dbm = -10 dBm，校准线缆 5.18 GHz 损耗 10.0 dB（到达 VSA 口 -20 dBm）</span>
+inst.write(<span class="c-str">"ROUT:FIXT CAL_CABLE; :ROUT:VSA1:LOSS:TABL 5.18e9,10.0; :ROUT:VSG1:LOSS:TABL 5.18e9,8.0"</span>)
+inst.write(<span class="c-str">"VSA:FREQ 5.18e9; SRAT 10e6; BW 10e6; TIME 0.002"</span>)
+
+<span class="c-cmt"># 1. 逐步抬高硬件 RX 增益扫描 2D 表；一旦触发饱和拐点自动跳到下一个频点</span>
+<span class="c-kw">for</span> gain_db <span class="c-kw">in</span> <span class="c-fn">range</span>(0, 75, 5):
+    resp = inst.query(f<span class="c-str">"CAL:VSA:MEAS? -10.0,AUTO,{gain_db}"</span>).strip()
+    parts = resp.split(<span class="c-str">","</span>)
+    <span class="c-kw">if</span> parts[5] == <span class="c-str">"SATURATED"</span>:
+        <span class="c-fn">print</span>(f<span class="c-str">"触达线性上限！已锁定 rx_ceil = {parts[6]} dB，平滑切下一频点"</span>)
+        <span class="c-kw">break</span>
+    <span class="c-fn">print</span>(f<span class="c-str">"gain={gain_db} dB → offset={parts[0]} dB (LINEAR)"</span>)
+
+<span class="c-cmt"># 2. 参考晶振频偏 PPM 自动校准（信号源偏置 +1250 Hz）</span>
+ppm, bb_hz = inst.query(<span class="c-str">"CAL:FREQ:MEAS? 1250.0"</span>).strip().split(<span class="c-str">","</span>)
+
+<span class="c-cmt"># 3. VSG 发射校准：开启裸 CW，填入频谱仪读数</span>
+inst.write(<span class="c-str">"VSG:FREQ 5.18e9; POW -10.0; :CAL:VSG:CW ON,0,50.0"</span>)
+sa_reading_dbm = -19.5  <span class="c-cmt"># 实际产线从外部频谱仪/功率计读取</span>
+vsg_resp = inst.query(f<span class="c-str">"CAL:VSG:MEAS? {sa_reading_dbm}"</span>).strip()
+inst.write(<span class="c-str">"CAL:VSG:CW OFF"</span>)
+
+<span class="c-cmt"># 4. 事务提交并原子热切换，随后切回测试夹具</span>
+new_ver = inst.query(<span class="c-str">"CAL:COMM?"</span>).strip()
+inst.write(<span class="c-str">"ROUT:FIXT DEFAULT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"已热生效版本:"</span>, new_ver, <span class="c-str">"摘要:"</span>, inst.query(<span class="c-str">"CAL:STAT?"</span>).strip())</code></pre></div>
+
+        <h3>实战 3：多夹具线损表与 MIMO 分通道临时线损覆盖</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># 切换至产线夹具 JIG_A，批量写入 2 个 MIMO 端口的频率-损耗表</span>
+inst.write(<span class="c-str">"ROUT:FIXT JIG_A"</span>)
+inst.write(<span class="c-str">"ROUT:VSA1:LOSS:TABL 2.4e9,1.2,5.18e9,2.5,6.0e9,3.8"</span>)
+inst.write(<span class="c-str">"ROUT:VSA2:LOSS:TABL 2.4e9,1.4,5.18e9,2.8,6.0e9,4.1"</span>)
+
+<span class="c-cmt"># 查询 5.59 GHz 处的分段线性插值结果</span>
+<span class="c-fn">print</span>(<span class="c-str">"VSA1 @ 5.59G:"</span>, inst.query(<span class="c-str">"ROUT:VSA1:LOSS? 5.59e9"</span>).strip())
+
+<span class="c-cmt"># MIMO 采集时：通道 0 手动覆盖 5.0 dB，通道 1 保持查夹具表</span>
+inst.write(<span class="c-str">"VSA:FREQ 5.18e9; CHAN 0,1; LOSS 5.0,AUTO"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"当前各通道生效线损:"</span>, inst.query(<span class="c-str">"VSA:LOSS:EFF?"</span>).strip())  <span class="c-cmt"># 5.0000,2.8000</span>
+
+<span class="c-cmt"># 单次测试临时覆盖（不改持久配置）：支持用 '|' 分隔 MIMO 通道线损</span>
+inst.write(<span class="c-str">"WIFI:INIT vsa_loss_db=6.0|6.5"</span>)</code></pre></div>
+
+        <h3>实战 4：4 工位 Multi-DUT 两种并行架构对比</h3>
+        <div class="card-grid">
+          <div class="info-card">
+            <h4>模式 A：独立工位端口 / HiSLIP 子地址（推荐多线程 ATE）</h4>
+            <div class="pre-wrap"><pre><code><span class="c-cmt"># 启动：astrolabe-host --inst-base-port 5101 --hislip-port 4880</span>
+<span class="c-cmt"># 4 条线程分别直连 :5101..:5104 或 hislip1..hislip4</span>
+s1 = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip1::INSTR"</span>)
+s2 = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip2::INSTR"</span>)
+<span class="c-fn">print</span>(s1.query(<span class="c-str">"SYST:INST?"</span>))  <span class="c-cmt"># INST1,ch=0,port=5101,...</span>
+<span class="c-fn">print</span>(s2.query(<span class="c-str">"SYST:INST?"</span>))  <span class="c-cmt"># INST2,ch=1,port=5102,...</span>
+<span class="c-cmt"># 各线程独立 *RST / 配频点 / 测 EVM，互不干扰！</span></code></pre></div>
+          </div>
+          <div class="info-card">
+            <h4>模式 B：单连接共享 LO 并行 DDC（同频段极致吞吐）</h4>
+            <div class="pre-wrap"><pre><code><span class="c-cmt"># 在 GLOBAL (:5025) 上绑定多工位并一键触发共享 LO 宽带抓取</span>
+g.write(<span class="c-str">"ROUT:INST1:BIND 0; :ROUT:INST1:CONF WIFI,5.18e9,\"mode=11ax;bw=20\""</span>)
+g.write(<span class="c-str">"ROUT:INST2:BIND 1; :ROUT:INST2:CONF WIFI,5.24e9,\"mode=11ax;bw=20\""</span>)
+<span class="c-fn">print</span>(g.query(<span class="c-str">"ROUT:INST:PAR:RUN?"</span>))
+<span class="c-cmt"># 输出: 1,2,Parallel Multi-DUT capture (shared LO window OK)</span>
+<span class="c-fn">print</span>(<span class="c-str">"DUT1:"</span>, g.query(<span class="c-str">"FETC:INST1:EVM?"</span>))
+<span class="c-fn">print</span>(<span class="c-str">"DUT2:"</span>, g.query(<span class="c-str">"FETC:INST2:EVM?"</span>))</code></pre></div>
+          </div>
+        </div>
+
+        <h3>实战 5：宽带自动分段频谱模板（960 MHz Wi-Fi 7 SEM）与裸 TCP 二进制解包</h3>
+        <div class="pre-wrap"><pre><code><span class="c-kw">import</span> socket, struct
+
+<span class="c-kw">def</span> <span class="c-fn">recv_exact</span>(sock, n):
+    buf = b<span class="c-str">""</span>
+    <span class="c-kw">while</span> <span class="c-fn">len</span>(buf) &lt; n:
+        c = sock.recv(n - <span class="c-fn">len</span>(buf))
+        <span class="c-kw">if not</span> c: <span class="c-kw">raise</span> EOFError()
+        buf += c
+    <span class="c-kw">return</span> buf
+
+<span class="c-kw">def</span> <span class="c-fn">query_bin_float32</span>(sock, cmd):
+    sock.sendall((cmd + <span class="c-str">"\n"</span>).encode())
+    hdr = recv_exact(sock, 2)
+    <span class="c-kw">assert</span> hdr[:1] == b<span class="c-str">"#"</span>
+    n_digits = <span class="c-fn">int</span>(<span class="c-fn">chr</span>(hdr[1]))
+    n_bytes = <span class="c-fn">int</span>(recv_exact(sock, n_digits).decode())
+    raw = recv_exact(sock, n_bytes + 1)[:n_bytes]  <span class="c-cmt"># 末尾含 1 字节 '\n'</span>
+    <span class="c-kw">return</span> struct.unpack(f<span class="c-str">"&lt;{n_bytes // 4}f"</span>, raw)
+
+<span class="c-kw">with</span> socket.create_connection((<span class="c-str">"127.0.0.1"</span>, 5025)) <span class="c-kw">as</span> s:
+    s.sendall(b<span class="c-str">"VSA:FREQ 6.265e9; REFL 0; MASK:STIT AUTO; MASK:AGAI ON; :WIFI:MODE 11BE\n"</span>)
+    s.sendall(b<span class="c-str">"WIFI:MASK:STIT? 320,960,100e3\n"</span>)  <span class="c-cmt"># 320 MHz 带宽，960 MHz 跨度（X410 自动 3 段拼接）</span>
+    <span class="c-fn">print</span>(<span class="c-str">"SEM 摘要 (segs,pass,margin,worst_off):"</span>, s.recv(4096).decode().strip())
+    psd_dbm = query_bin_float32(s, <span class="c-str">"FETC:SPEC:BIN?"</span>)
+    <span class="c-fn">print</span>(f<span class="c-str">"拼接频点数: {len(psd_dbm)}, 峰值功率: {max(psd_dbm):.2f} dBm"</span>)</code></pre></div>
+
+        <h3>实战 6：Bluetooth EDR 3M 与 BLE Coded (S=8) 闭环测试</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># Bluetooth EDR3 (8DPSK) DEVM 与邻道功率测试</span>
+inst.write(<span class="c-str">"VSA:FREQ 2.441e9; SRAT 8e6; BW 8e6; REFL 0; TIME 0.0012"</span>)
+inst.write(<span class="c-str">"VSG:FREQ 2.441e9; POW -10.0; PLAY:COUN 100"</span>)
+inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/bt_edr3",BT,"mode=edr3;payload=prbs9;len=120;srate=8e6;idle_us=100"'</span>)
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON; :BT:MODE EDR3; :BT:INIT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"EDR3 DEVM (rms,peak,99%):"</span>, inst.query(<span class="c-str">"FETC:BT:DEVM?"</span>).strip())
+<span class="c-fn">print</span>(<span class="c-str">"EDR3 RelPwr/Omega:"</span>, inst.query(<span class="c-str">"FETC:BT:EDR_REL_POWER?; OMEGA_TOTAL?"</span>).strip())
+
+<span class="c-cmt"># BLE Coded S=8 灵敏度 / 编码识别与 GFSK 频漂测试</span>
+inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/ble_s8",BT,"mode=BLE_CODED_S8;payload=11110000;len=37;srate=8e6;idle_us=150"'</span>)
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON; :BT:MODE BLE_CODED_S8; :BT:INIT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Coding Scheme:"</span>, inst.query(<span class="c-str">"FETC:BT:CODING_SCHEME?"</span>).strip())  <span class="c-cmt"># 8.000000</span>
+<span class="c-fn">print</span>(<span class="c-str">"Mod (dF1,dF2,ratio,pass%):"</span>, inst.query(<span class="c-str">"FETC:BT:MOD?"</span>).strip())
+inst.write(<span class="c-str">"VSG:PLAY:STAT OFF"</span>)</code></pre></div>
+
+        <!-- ==================== SECTION 10: ERRORS & TROUBLESHOOTING ==================== -->
+        <h2 id="sec-errors">10. 错误码字典、只读白名单与常见排障</h2>
+
+        <h3>10.1 IEEE 488.2 / SCPI 错误码全表（<code>SYSTem:ERRor?</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:12%;">错误码</th><th style="width:22%;">标准分类</th><th>Astrolabe 实际触发条件与排查方法</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>0</code></td><td><code>No error</code></td><td>当前上下文错误队列为空，前序命令全部正常。</td></tr>
+              <tr><td><code>-104</code></td><td>Data type error</td><td>数值参数无法解析为合法浮点数/整数，或夹具 ID 为空、频点为负。检查科学计数法与引号格式。</td></tr>
+              <tr><td><code>-108</code></td><td>Parameter not allowed</td><td>布尔或枚举参数不在允许集合内（如 <code>VSG:PLAY:STAT MAYBE</code>、非法 <code>VSA:TRIG:SOUR</code> 或 <code>VSA:MASK:STIT</code>）。</td></tr>
+              <tr><td><code>-109</code></td><td>Missing parameter</td><td>必选参数数量不足（如 <code>ROUT:PORT1:LOSS:TABL</code> 给了奇数个参数，或 <code>CAL:IQDC</code> 少于 4 个参数）。</td></tr>
+              <tr><td><code>-113</code></td><td>Undefined header</td><td>① 拼写错误或使用了不被允许的中间截断助记符；② 误用了被禁用的 <code>CAL:RX/TX</code> 或 <code>ROUT:RX/TX</code>；③ 对纯写指令加了 <code>?</code>；④ <code>FETC:&lt;STD&gt;:&lt;METRIC&gt;?</code> 指标名不存在。</td></tr>
+              <tr><td><code>-200</code></td><td>Execution error</td><td>通用执行失败：解调未检测到有效突发、SigMF 文件不存在/损坏、SQLite 读写失败、未知标准或硬件 I/O 异常。</td></tr>
+              <tr><td><code>-222</code></td><td>Data out of range</td><td>① <strong>双向动态范围护栏</strong>：ADC 削波/过载（<code>Signal overdriven</code>）、信噪比或硬件 EVM 底噪不足（<code>Signal underdriven</code>）、TX 增益超 <code>tx_ceil</code> 或数字回退 &gt; 30 dB；② <strong>硬件越界</strong>：频率/带宽/增益/通道号超出设备能力，或 <code>VSA:COUN</code> 不在 <code>1..1024</code>、<code>INST&lt;n&gt;</code> 访问了未分配的物理通道。报错文本自带推荐修复参数！</td></tr>
+              <tr><td><code>-230</code></td><td>Data corrupt or stale</td><td>尚未成功执行 <code>&lt;STD&gt;:INIT</code> 或 <code>VSA:SPEC:STIT?</code> 就直接调用 <code>FETC:*</code>，对应查询会返回 <code>NAN</code> 或 <code>#10</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.2 IVI-6.1 HiSLIP 1.1 协议层错误帧</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>帧类型</th><th>控制码</th><th>含义与触发原因</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>FatalError (2)</code></td><td><code>1</code></td><td>帧头魔数非 <code>"HS"</code>，或载荷超过 <code>16 MiB</code>（<code>kMaxPayload</code>）。</td></tr>
+              <tr><td><code>FatalError (2)</code></td><td><code>2</code></td><td>未初始化连接即发送数据帧，或在 Sync/Async 通道上混发了对侧专属消息类型。</td></tr>
+              <tr><td><code>FatalError (2)</code></td><td><code>5</code></td><td>HiSLIP 并发 Sync 会话数已达上限（<code>64</code> 个会话）。</td></tr>
+              <tr><td><code>Error (3)</code></td><td><code>2</code></td><td>收到未知的 HiSLIP 消息类型。</td></tr>
+              <tr><td><code>Error (3)</code></td><td><code>4</code></td><td><code>AsyncInitialize</code> 传入了无效的 Session ID（0、不存在或已绑定过 Async 通道）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.3 Web 控制台只读模式 SCPI 白名单（<code>execute_read_only_line</code>）</h3>
+        <p>
+          嵌入式 Web 控制台默认锁定为只读保护模式。在未发送 <code>X-Astrolabe-Control: unlock</code>（以及可选 <code>--web-token</code>）时，<code>POST /api/v1/scpi</code> 仅允许执行<strong>全部子命令均属于严格只读查询</strong>的命令行，并静默屏蔽错误队列写入，从而保证浏览器巡检绝不干扰正在运行的产线 ATE：
+        </p>
+        <ul>
+          <li><strong>允许（RO-SAFE）</strong>：<code>*IDN?</code>、<code>*OPC?</code>、<code>HW:CAP?</code>、<code>HW:STAN?</code>、<code>HW:LIST?</code>、<code>SYST:INST?</code>、<code>SYST:STD:LIST?</code>、<code>SYST:LOG:{STAT|LEV|DIR|STATUS}?</code>、<code>ROUT:{INST|FIXT|FIXT:SEL|FIXT:LIST|INST:LIST|&lt;port&gt;:LOSS|&lt;port&gt;:LOSS:TABL}?</code>、<code>CAL:{STAT|VSA:LOSS|VSA:LOSS:EFF|VSG:LOSS|VSG:LOSS:EFF|VSG:CW}?</code>、所有 <code>VSA:*?</code>（除 <code>SPEC:STIT?</code>）、所有 <code>VSG:*?</code>（除 <code>WAVE:GEN?</code>）、<code>&lt;STD&gt;:{MODE|STAN|CONF}?</code>、所有 <code>FETC:*?</code>。</li>
+          <li><strong>拒绝（需先解锁）</strong>：任何写指令、<code>SYST:ERR?</code>（会弹出 ATE 错误队列）、<code>ROUT:INST:PAR:RUN?</code>、<code>CAL:*:MEAS?</code>、<code>CAL:COMM?</code>、<code>VSA:SPEC:STIT?</code>、<code>VSG:WAVE:GEN?</code>、<code>&lt;STD&gt;:MASK:STIT?</code>。</li>
+        </ul>
+
+        <h3>10.4 现场高频踩坑速查</h3>
+        <details class="deep-dive" open>
+          <summary>点击展开 / 折叠：5 个最常见的产线集成问题与一秒解法</summary>
+          <ol style="margin-bottom:0; font-size:13.6px;">
+            <li><strong>写入了校准点，为什么测量功率还是没变？</strong> —— 所有 <code>CAL:VSA:*</code> / <code>CAL:VSG:*</code> / <code>CAL:FREQ:*</code> 均先进入暂存区，必须执行一次 <code>CAL:COMM?</code> 才会落盘并原子热切换到生效快照。</li>
+            <li><strong>发 <code>CAL:RX:MEAS?</code> 或 <code>ROUT:TX:LOSS</code> 报 <code>-113</code>？</strong> —— Astrolabe 刻意禁用歧义命名 <code>RX/TX</code>，请统一替换为 <code>VSA</code>（仪表接收）与 <code>VSG</code>（仪表发射）。</li>
+            <li><strong>在 B200 上测 80 MHz 频谱模板或 4096-QAM 报 <code>-222</code>？</strong> —— 80 MHz 频谱须确保 <code>VSA:MASK:STIT AUTO</code> 并调用 <code>WIFI:MASK:STIT? 80,240,100e3</code>（自动分 2 段拼接）；而 4096-QAM 要求硬件残余 EVM ≤ −44 dB，B200（−38 dB）物理能力不足，须换 X410 ZBX（−50 dB）。</li>
+            <li><strong>用 <code>readline()</code> 读取 <code>FETC:SPEC:BIN?</code> 数据截断或乱码？</strong> —— 浮点二进制载荷内部可能恰好包含 <code>0x0A</code>（换行字节）！请使用 PyVISA <code>query_binary_values()</code> 或按 IEEE 488.2 头 <code>#&lt;d&gt;&lt;len&gt;</code> 精确读取字节数（参考实战 5）。</li>
+            <li><strong>多工位 <code>INST2</code> 上发 <code>VSA:CHAN 0</code> 采的是哪个物理口？</strong> —— <code>INST2</code> 默认绑定物理通道 1；在其上发送逻辑索引 <code>0</code> 会自动映射到本工位第 0 个已分配通道（即物理通道 1），发送 <code>1</code> 同样有效，但发送未分配的 <code>2</code> 会被安全拦截并报 <code>-222</code>。</li>
+          </ol>
+        </details>
+
+      </article>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("themeToggle");
+      const savedTheme = localStorage.getItem("astrolabe_scpi_theme");
+      if (savedTheme === "dark" || savedTheme === "light") {
+        root.setAttribute("data-theme", savedTheme);
+      }
+      function syncThemeBtn() {
+        const isDark = root.getAttribute("data-theme") === "dark";
+        themeBtn.textContent = isDark ? "☀ 浅色模式" : "☾ 深色模式";
+      }
+      syncThemeBtn();
+      themeBtn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("astrolabe_scpi_theme", next);
+        syncThemeBtn();
+      });
+
+      /* Auto-inject Copy button on every code block */
+      document.querySelectorAll(".pre-wrap").forEach(function (wrap) {
+        const pre = wrap.querySelector("pre");
+        if (!pre) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "copy-btn";
+        btn.textContent = "复制";
+        btn.addEventListener("click", function () {
+          const text = pre.innerText;
+          navigator.clipboard.writeText(text).then(function () {
+            btn.textContent = "已复制 ✓";
+            btn.classList.add("copied");
+            setTimeout(function () {
+              btn.textContent = "复制";
+              btn.classList.remove("copied");
+            }, 1400);
+          }).catch(function () {});
+        });
+        wrap.appendChild(btn);
+      });
+
+      /* Scroll-spy TOC */
+      const tocLinks = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = tocLinks.map(a => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const obs = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (!en.isIntersecting) return;
+          const id = "#" + en.target.id;
+          tocLinks.forEach(a => a.classList.toggle("active", a.getAttribute("href") === id));
+        });
+      }, { rootMargin: "-12% 0px -75% 0px", threshold: 0 });
+      sections.forEach(s => obs.observe(s));
+
+      /* ==================== INTERACTIVE COMMAND EXPLORER ==================== */
+      const COMMANDS = [
+        { id:"cmd-idn", cat:"SYS", syntax:"*IDN?", short:"*IDN?", mode:"QUERY", ro:true, desc:"查询仪器厂商、硬件型号、序列号与版本 (Astrolabe,<model>,<serial>,1.0.0)" },
+        { id:"cmd-cls", cat:"SYS", syntax:"*CLS", short:"*CLS", mode:"SET", ro:false, desc:"清空当前上下文的 IEEE 488.2 FIFO 错误队列" },
+        { id:"cmd-rst", cat:"SYS", syntax:"*RST", short:"*RST", mode:"SET", ro:false, desc:"作用域复位：GLOBAL 全局复位；INST<n> 仅停止本工位 TX 并复位私有状态" },
+        { id:"cmd-opc", cat:"SYS", syntax:"*OPC[?]", short:"*OPC?", mode:"BOTH", ro:true, desc:"操作完成同步；*OPC? 返回 1" },
+        { id:"cmd-syst-err", cat:"SYS", syntax:"SYSTem:ERRor?", short:"SYST:ERR?", mode:"QUERY", ro:false, desc:"弹出最旧一条错误 (<code>,\"<msg>\" 或 0,\"No error\")；非只读安全" },
+        { id:"cmd-syst-inst", cat:"SYS", syntax:"SYSTem:INSTance?", short:"SYST:INST?", mode:"QUERY", ro:true, desc:"查询当前上下文 ID、绑定物理通道、端口与生效夹具" },
+        { id:"cmd-syst-std-list", cat:"SYS", syntax:"SYSTem:STD:LIST?", short:"SYST:STD:LIST?", mode:"QUERY", ro:true, desc:"查询已注册的内置标准与外置 C-ABI 插件前缀列表" },
+        { id:"cmd-syst-log-stat", cat:"SYS", syntax:"SYSTem:LOG:STATe ON|OFF", short:"SYST:LOG:STAT ON", mode:"BOTH", ro:true, desc:"启停 24h 滚动异步日志（默认关闭；查询返回 1/0）" },
+        { id:"cmd-syst-log-lev", cat:"SYS", syntax:"SYSTem:LOG:LEVel DEBUG|INFO|WARN|ERROR", short:"SYST:LOG:LEV INFO", mode:"BOTH", ro:true, desc:"设置或查询异步日志过滤级别" },
+        { id:"cmd-syst-log-dir", cat:"SYS", syntax:"SYSTem:LOG:DIRectory \"<path>\"", short:"SYST:LOG:DIR \"./logs\"", mode:"BOTH", ro:true, desc:"设置或查询日志输出目录" },
+        { id:"cmd-syst-log-rot", cat:"SYS", syntax:"SYSTem:LOG:ROTate", short:"SYST:LOG:ROT", mode:"SET", ro:false, desc:"立即强制切分并滚动当前日志文件" },
+        { id:"cmd-syst-log-status", cat:"SYS", syntax:"SYSTem:LOG:STATUS?", short:"SYST:LOG:STATUS?", mode:"QUERY", ro:true, desc:"查询日志开关、级别、当前文件、写入数、丢弃数与滚动次数（须写全 STATUS? 以区分 STATe?）" },
+        { id:"cmd-hw-cap", cat:"SYS", syntax:"HW:CAPabilities?", short:"HW:CAP?", mode:"QUERY", ro:true, desc:"查询硬件后端、通道数、频率/带宽/增益范围、SIMD 与 FFT 引擎" },
+        { id:"cmd-hw-stan", cat:"SYS", syntax:"HW:STANdards? / HW:LIST?", short:"HW:STAN?", mode:"QUERY", ro:true, desc:"查询已注册标准前缀列表（HW:LIST? 为别名）" },
+
+        { id:"cmd-route-inst", cat:"ROUTE", syntax:"ROUTe:INSTance?", short:"ROUT:INST?", mode:"QUERY", ro:true, desc:"查询当前连接工位信息（等价于 SYST:INST?）" },
+        { id:"cmd-route-fixt", cat:"ROUTE", syntax:"ROUTe:FIXTure[:SELect] <id>", short:"ROUT:FIXT DEFAULT", mode:"BOTH", ro:true, desc:"切换或查询当前生效夹具 ID（GLOBAL 持久化落盘，INST<n> 私有覆盖）" },
+        { id:"cmd-route-fixt-list", cat:"ROUTE", syntax:"ROUTe:FIXTure:LIST?", short:"ROUT:FIXT:LIST?", mode:"QUERY", ro:true, desc:"列出数据库中所有可用夹具 ID" },
+        { id:"cmd-route-fixt-cle", cat:"ROUTE", syntax:"ROUTe:FIXTure:CLEar [<id>]", short:"ROUT:FIXT:CLE", mode:"SET", ro:false, desc:"清空指定或当前夹具下的全部端口线损" },
+        { id:"cmd-route-loss-q", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS? [<freq_hz>]", short:"ROUT:PORT1:LOSS? 5.18e9", mode:"QUERY", ro:true, desc:"带频点返回插值损耗 dB；无参返回整表 f1,l1,...（禁用 RX/TX）" },
+        { id:"cmd-route-loss-tabl", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:TABLe <f1>,<l1>[,...]", short:"ROUT:VSA1:LOSS:TABL 5.18e9,10.0", mode:"BOTH", ro:true, desc:"整表替换或查询当前夹具下某端口的频率-线损表" },
+        { id:"cmd-route-loss-add", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:ADD <f1>,<l1>[,...]", short:"ROUT:PORT1:LOSS:ADD 5.18e9,2.5", mode:"SET", ro:false, desc:"增量 Upsert 写入一个或多个频率-线损点" },
+        { id:"cmd-route-loss-cle", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:CLEar [ALL]", short:"ROUT:PORT1:LOSS:CLE", mode:"SET", ro:false, desc:"清空当前夹具（或 ALL 全部夹具）下该端口的线损表" },
+        { id:"cmd-route-inst-bind", cat:"ROUTE", syntax:"ROUTe:INST<n>:BIND <ch0>[,<ch1>,...]", short:"ROUT:INST1:BIND 0", mode:"SET", ro:false, desc:"将工位 INST1..INST64 绑定到一个或多个物理通道" },
+        { id:"cmd-route-inst-conf", cat:"ROUTE", syntax:"ROUTe:INST<n>:CONFig <STD>,<freq_hz>[,\"k=v;...\"]", short:"ROUT:INST1:CONF WIFI,5.18e9,\"bw=20\"", mode:"SET", ro:false, desc:"配置工位的通信标准、中心频点与参数（支持内嵌 fixture=）" },
+        { id:"cmd-route-inst-list", cat:"ROUTE", syntax:"ROUTe:INSTance:LIST?", short:"ROUT:INST:LIST?", mode:"QUERY", ro:true, desc:"列出所有已配置的 Multi-DUT 工位摘要 (<name>:<STD>@<freq>)" },
+        { id:"cmd-route-inst-par-run", cat:"ROUTE", syntax:"ROUTe:INSTance:PARallel:RUN[?]", short:"ROUT:INST:PAR:RUN?", mode:"BOTH", ro:false, desc:"触发多工位共享 LO 并行 DDC（或自动串行仲裁），返回 <0|1>,<count>,<note>" },
+
+        { id:"cmd-cal-vsa-loss", cat:"CAL", syntax:"CALibration:VSA:LOSS <db>|AUTO", short:"CAL:VSA:LOSS AUTO", mode:"BOTH", ro:true, desc:"设置或查询 VSA 校准专用外部线损覆盖" },
+        { id:"cmd-cal-vsa-loss-eff", cat:"CAL", syntax:"CALibration:VSA:LOSS:EFFective?", short:"CAL:VSA:LOSS:EFF?", mode:"QUERY", ro:true, desc:"查询当前 VSA 校准生效的外部线损 (dB)" },
+        { id:"cmd-cal-vsa-meas", cat:"CAL", syntax:"CALibration:VSA:MEASure[?] <sg_dbm>[,<loss>[,<gain>]]", short:"CAL:VSA:MEAS? 0.0", mode:"BOTH", ro:false, desc:"主机驱动 VSA 自动单点校准并自动检测饱和拐点 (LINEAR / SATURATED,<ceil>)" },
+        { id:"cmd-cal-vsa-poin", cat:"CAL", syntax:"CALibration:VSA:POINt <f>,<g>,<ref>[,<raw>[,<ch>]]", short:"CAL:VSA:POIN 5.18e9,30,-20,-23.25", mode:"SET", ro:false, desc:"手工写入一个 VSA 2D (频点, 增益) 校准点" },
+        { id:"cmd-cal-vsa-offs", cat:"CAL", syntax:"CALibration:VSA:OFFSet <f>,<g>,<off_db>[,<ch>]", short:"CAL:VSA:OFFS 5.18e9,30,3.25", mode:"SET", ro:false, desc:"手工直接写入 VSA 2D 功率偏移量 (dB)" },
+        { id:"cmd-cal-vsg-loss", cat:"CAL", syntax:"CALibration:VSG:LOSS <db>|AUTO", short:"CAL:VSG:LOSS AUTO", mode:"BOTH", ro:true, desc:"设置或查询 VSG 校准专用外部线损覆盖" },
+        { id:"cmd-cal-vsg-loss-eff", cat:"CAL", syntax:"CALibration:VSG:LOSS:EFFective?", short:"CAL:VSG:LOSS:EFF?", mode:"QUERY", ro:true, desc:"查询当前 VSG 校准生效的外部线损 (dB)" },
+        { id:"cmd-cal-vsg-cw", cat:"CAL", syntax:"CALibration:VSG:CW ON|OFF[,<off_hz>[,<gain>]]", short:"CAL:VSG:CW ON", mode:"BOTH", ro:true, desc:"启停原始未校准连续 CW 源 (±4.5 MHz 内，可选锁定硬件 TX 增益)" },
+        { id:"cmd-cal-vsg-meas", cat:"CAL", syntax:"CALibration:VSG:MEASure[?] <sa_dbm>[,<loss>[,<gain>]]", short:"CAL:VSG:MEAS? -19.5", mode:"BOTH", ro:false, desc:"填入频谱仪/功率计读数完成 VSG 单点自动校准与饱和拐点检测" },
+        { id:"cmd-cal-vsg-poin", cat:"CAL", syntax:"CALibration:VSG:POINt <f>,<g>,<tgt>,<meas>[,<ch>]", short:"CAL:VSG:POIN 5.18e9,50,-10,-11.5", mode:"SET", ro:false, desc:"手工写入一个 VSG 2D 校准点" },
+        { id:"cmd-cal-vsg-offs", cat:"CAL", syntax:"CALibration:VSG:OFFSet <f>,<g>,<off_db>[,<ch>]", short:"CAL:VSG:OFFS 5.18e9,50,1.5", mode:"SET", ro:false, desc:"手工直接写入 VSG 2D 功率偏移量 (dB)" },
+        { id:"cmd-cal-freq-meas", cat:"CAL", syntax:"CALibration:FREQuency:MEASure[?] [<exp_off_hz>]", short:"CAL:FREQ:MEAS? 1250.0", mode:"BOTH", ro:false, desc:"亚赫兹级自动测算晶振频偏 PPM，返回 <freq_ppm>,<measured_bb_hz>" },
+        { id:"cmd-cal-freq-ppm", cat:"CAL", syntax:"CALibration:FREQuency:PPM <ppm>", short:"CAL:FREQ:PPM 2.0", mode:"SET", ro:false, desc:"手工写入参考晶振频偏补偿值 (ppm)" },
+        { id:"cmd-cal-iqdc", cat:"CAL", syntax:"CALibration:IQDC <dci>,<dcq>,<ph>,<gi>[,<ch>]", short:"CAL:IQDC 0,0,0,0,0", mode:"SET", ro:false, desc:"写入接收通道 RX DC 偏移与 IQ 幅相不平衡补偿参数" },
+        { id:"cmd-cal-txiqdc", cat:"CAL", syntax:"CALibration:TXIQdc <dci>,<dcq>,<ph>,<gi>[,<ch>]", short:"CAL:TXIQ 0,0,0,0,0", mode:"SET", ro:false, desc:"写入发射通道 TX IQ/DC 预失真参数" },
+        { id:"cmd-cal-cle", cat:"CAL", syntax:"CALibration:CLEar", short:"CAL:CLE", mode:"SET", ro:false, desc:"清空未提交的暂存校准点" },
+        { id:"cmd-cal-comm", cat:"CAL", syntax:"CALibration:COMMit[?]", short:"CAL:COMM?", mode:"BOTH", ro:false, desc:"事务提交 SQLite WAL 并通过 Epoch-RCU 零重启热生效，返回新版本号" },
+        { id:"cmd-cal-act", cat:"CAL", syntax:"CALibration:ACTivate <version>", short:"CAL:ACT 1", mode:"SET", ro:false, desc:"零重启激活或回滚至指定历史校准版本号" },
+        { id:"cmd-cal-stat", cat:"CAL", syntax:"CALibration:STATus?", short:"CAL:STAT?", mode:"QUERY", ro:true, desc:"查询当前生效的校准版本、点数、增益天花板、夹具与 PPM 摘要" },
+
+        { id:"cmd-vsa-freq", cat:"VSA", syntax:"VSA:FREQuency <hz>", short:"VSA:FREQ 5.18e9", mode:"BOTH", ro:true, desc:"设置或查询 VSA 中心频率 (Hz，默认 2.412e9)" },
+        { id:"cmd-vsa-srat", cat:"VSA", syntax:"VSA:SRATe <sps>", short:"VSA:SRAT 20e6", mode:"BOTH", ro:true, desc:"设置或查询 VSA 基带采样率 (Sps，默认 10e6)" },
+        { id:"cmd-vsa-bw", cat:"VSA", syntax:"VSA:BANDwidth / VSA:BW <hz>", short:"VSA:BW 20e6", mode:"BOTH", ro:true, desc:"设置或查询 VSA 模拟带宽 (Hz，默认 10e6)" },
+        { id:"cmd-vsa-refl", cat:"VSA", syntax:"VSA:REFLevel <dbm>", short:"VSA:REFL -10", mode:"BOTH", ro:true, desc:"设置或查询 VSA 期望输入参考电平 (dBm，默认 0.0)" },
+        { id:"cmd-vsa-gain", cat:"VSA", syntax:"VSA:GAIN <db>|AUTO", short:"VSA:GAIN AUTO", mode:"BOTH", ro:true, desc:"手动锁定硬件 RX 增益 (dB) 或恢复 AUTO 自动换算" },
+        { id:"cmd-vsa-gain-eff", cat:"VSA", syntax:"VSA:GAIN:EFFective?", short:"VSA:GAIN:EFF?", mode:"QUERY", ro:true, desc:"查询当前生效的硬件 RX 增益 (dB)" },
+        { id:"cmd-vsa-time", cat:"VSA", syntax:"VSA:CAPTure:TIME / VSA:TIME <sec>", short:"VSA:TIME 0.001", mode:"BOTH", ro:true, desc:"设置或查询单次捕获窗口时长 (s，默认 0.001)" },
+        { id:"cmd-vsa-coun", cat:"VSA", syntax:"VSA:CAPTure:COUNt / VSA:COUNt <1..1024>", short:"VSA:COUN 10", mode:"BOTH", ro:true, desc:"设置或查询多帧平均次数 (1..1024，物理量纲聚合)" },
+        { id:"cmd-vsa-chan", cat:"VSA", syntax:"VSA:CHANnels <c0>[,<c1>,...]", short:"VSA:CHAN 0,1", mode:"BOTH", ro:true, desc:"设置或查询 VSA RX 采集通道列表 (支持 4×4 MIMO)" },
+        { id:"cmd-vsa-loss", cat:"VSA", syntax:"VSA:LOSS <db>|AUTO|<c0>,<c1>", short:"VSA:LOSS AUTO", mode:"BOTH", ro:true, desc:"设置 VSA 统一或 MIMO 分通道线损覆盖 (AUTO 查夹具表)" },
+        { id:"cmd-vsa-loss-eff", cat:"VSA", syntax:"VSA:LOSS:EFFective?", short:"VSA:LOSS:EFF?", mode:"QUERY", ro:true, desc:"查询各活动 RX 通道实际生效的外置线损 (dB)" },
+        { id:"cmd-vsa-trig-sour", cat:"VSA", syntax:"VSA:TRIGger[:SOURce] IMMEDIATE|RF_BURST|EXTERNAL", short:"VSA:TRIG:SOUR RF_BURST", mode:"BOTH", ro:true, desc:"选择采集触发源（自由/射频包络突发/外部触发）" },
+        { id:"cmd-vsa-trig-lev", cat:"VSA", syntax:"VSA:TRIGger:LEVel <dbm>", short:"VSA:TRIG:LEV -30", mode:"BOTH", ro:true, desc:"设置 RF_BURST 包络触发门限 (dBm，默认 -30.0)" },
+        { id:"cmd-vsa-mask-stit", cat:"VSA", syntax:"VSA:MASK:STITch AUTO|OFF", short:"VSA:MASK:STIT AUTO", mode:"BOTH", ro:true, desc:"启停宽带频谱/模板自动分段拼接（默认 AUTO）" },
+        { id:"cmd-vsa-mask-agai", cat:"VSA", syntax:"VSA:MASK:AGAIn ON|OFF", short:"VSA:MASK:AGAI ON", mode:"BOTH", ro:true, desc:"启停分段频谱外肩部 +20 dB 自动降底噪增益提升（默认 ON）" },
+        { id:"cmd-vsa-spec-stit", cat:"VSA", syntax:"VSA:SPECtrum:STITch[?] [<span_hz>[,<rbw_hz>]]", short:"VSA:SPEC:STIT? 80e6,100e3", mode:"BOTH", ro:false, desc:"执行分段 Welch 频谱拼接，返回 <n_segs>,<n_bins>,<peak_dbm>" },
+
+        { id:"cmd-vsg-freq", cat:"VSG", syntax:"VSG:FREQuency <hz>", short:"VSG:FREQ 5.18e9", mode:"BOTH", ro:true, desc:"设置或查询 VSG 发射中心频率 (Hz，默认 2.412e9)" },
+        { id:"cmd-vsg-pow", cat:"VSG", syntax:"VSG:POWer <dbm>", short:"VSG:POW -10.0", mode:"BOTH", ro:true, desc:"设置或查询 DUT 端面目标发射功率 (dBm，默认 -20.0)" },
+        { id:"cmd-vsg-gain", cat:"VSG", syntax:"VSG:GAIN <db>|AUTO", short:"VSG:GAIN AUTO", mode:"BOTH", ro:true, desc:"手动锁定硬件 TX 增益 (dB) 或恢复 AUTO 闭环功率" },
+        { id:"cmd-vsg-gain-eff", cat:"VSG", syntax:"VSG:GAIN:EFFective?", short:"VSG:GAIN:EFF?", mode:"QUERY", ro:true, desc:"查询当前生效的标称硬件 TX 增益 (dB)" },
+        { id:"cmd-vsg-chan", cat:"VSG", syntax:"VSG:CHANnels <c0>[,<c1>,...]", short:"VSG:CHAN 0,1", mode:"BOTH", ro:true, desc:"设置或查询 VSG 发射通道列表" },
+        { id:"cmd-vsg-loss", cat:"VSG", syntax:"VSG:LOSS <db>|AUTO|<c0>,<c1>", short:"VSG:LOSS AUTO", mode:"BOTH", ro:true, desc:"设置 VSG 统一或 MIMO 分通道线损覆盖" },
+        { id:"cmd-vsg-loss-eff", cat:"VSG", syntax:"VSG:LOSS:EFFective?", short:"VSG:LOSS:EFF?", mode:"QUERY", ro:true, desc:"查询各活动 TX 通道实际生效的外置线损 (dB)" },
+        { id:"cmd-vsg-wave-gen", cat:"VSG", syntax:"VSG:WAVEform:GENerate[?] \"<path>\",<STD>[,\"k=v;...\"]", short:"VSG:WAVE:GEN? \"./wf/t\",WIFI,\"std=11be;bw=320;mcs=13\"", mode:"BOTH", ro:false, desc:"在线合成并保存 SigMF v1.2 波形且自动预加载；查询返回 .sigmf-meta 路径" },
+        { id:"cmd-vsg-wave-load", cat:"VSG", syntax:"VSG:WAVEform:LOAD \"<path>\"", short:"VSG:WAVE:LOAD \"./wf/t\"", mode:"SET", ro:false, desc:"从磁盘加载 SigMF v1.2 波形 (cf32_le / ci16_le)" },
+        { id:"cmd-vsg-play-coun", cat:"VSG", syntax:"VSG:PLAY:COUNt <0|N>", short:"VSG:PLAY:COUN 0", mode:"BOTH", ro:true, desc:"设置重复播放次数（0=无限循环，N=精确发射 N 包后自动停止）" },
+        { id:"cmd-vsg-play-stat", cat:"VSG", syntax:"VSG:PLAY:STATe ON|OFF[,<STD>][,\"k=v;...\"]", short:"VSG:PLAY:STAT ON", mode:"BOTH", ro:true, desc:"启停射频播放（OFF 即刻静默；ON 支持直接指定标准合成或播放已加载波形）" },
+
+        { id:"cmd-std-mode", cat:"STD", syntax:"<STD>:MODE / <STD>:STANdard <mode>", short:"WIFI:MODE 11BE", mode:"BOTH", ro:true, desc:"设置或查询某通信标准的主模式（如 BT:MODE EDR3 / WIFI:MODE AUTO）" },
+        { id:"cmd-std-conf", cat:"STD", syntax:"<STD>:CONFig <mode>[,<bw>[,<mcs>[,<nss>]]] / k=v", short:"WIFI:CONF 11BE,320,13,2", mode:"BOTH", ro:true, desc:"批量配置并记忆某标准默认参数（位置简写 + k=v 混用）" },
+        { id:"cmd-std-init", cat:"STD", syntax:"<STD>:INITiate [k=v,...]", short:"WIFI:INIT", mode:"SET", ro:false, desc:"触发采集、动态范围检查与解调，支持本次临时覆盖（如 vsa_loss_db=5.0）" },
+        { id:"cmd-std-mask-stit", cat:"STD", syntax:"<STD>:MASK:STITch[?] [<bw_mhz>[,<span_mhz>[,<rbw_hz>]]]", short:"WIFI:MASK:STIT? 320,960,100e3", mode:"BOTH", ro:false, desc:"分段频谱拼接并判定标准 SEM 模板，返回 <segs>,<pass>,<margin>,<worst_off>" },
+
+        { id:"cmd-fetc-spec-bin", cat:"FETCH", syntax:"FETCh:SPECtrum:BINary?", short:"FETC:SPEC:BIN?", mode:"QUERY", ro:true, desc:"拉取拼接频谱二进制块 (#<d><len><float32_le[]>, dBm)" },
+        { id:"cmd-fetc-pass", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:PASS?", short:"FETC:WIFI:PASS?", mode:"QUERY", ro:true, desc:"查询最近测量综合通过状态 (1=PASS, 0=FAIL)" },
+        { id:"cmd-fetc-summ", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:SUMMary?", short:"FETC:WIFI:SUMM?", mode:"QUERY", ro:true, desc:"按顺序返回全部指标纯数值列表 (逗号分隔, 6 位小数)" },
+        { id:"cmd-fetc-all", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:ALL?", short:"FETC:WIFI:ALL?", mode:"QUERY", ro:true, desc:"返回带指标名与单位的完整结果串 (NAME=val unit,...)" },
+        { id:"cmd-fetc-cons", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:TRACe:CONStellation?", short:"FETC:WIFI:TRAC:CONS?", mode:"QUERY", ro:true, desc:"拉取均衡星座图二进制块 (小端交错 float32 I,Q 对)" },
+        { id:"cmd-fetc-pow", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:POWer?", short:"FETC:GPRF:POW?", mode:"QUERY", ro:true, desc:"功率组合：RMS,PEAK,PAPR (GPRF/Wi-Fi/Zigbee) 或 AVG,PEAK (BT)" },
+        { id:"cmd-fetc-ferr", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:FERRor?", short:"FETC:GPRF:FERR?", mode:"QUERY", ro:true, desc:"载波频偏 FREQ_ERROR 或蓝牙 GFSK FREQ_OFFSET (Hz)" },
+        { id:"cmd-fetc-mod", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:MODulation?", short:"FETC:BT:MOD?", mode:"QUERY", ro:true, desc:"蓝牙 GFSK 调制特性：dF1_avg, dF2_avg, dF2/dF1, dF2_pass%" },
+        { id:"cmd-fetc-devm", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:DEVM?", short:"FETC:BT:DEVM?", mode:"QUERY", ro:true, desc:"蓝牙 EDR DEVM：RMS%, Peak%, 99%" },
+        { id:"cmd-fetc-evm", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:EVM?", short:"FETC:WIFI:EVM?", mode:"QUERY", ro:true, desc:"Wi-Fi EVM：RMS_dB, RMS_%, Peak_dB" },
+        { id:"cmd-fetc-phas", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:PHASe?", short:"FETC:WIFI:PHAS?", mode:"QUERY", ro:true, desc:"Wi-Fi 相位误差：RMS_deg, Peak_deg" },
+        { id:"cmd-fetc-mask", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:MASK?", short:"FETC:WIFI:MASK?", mode:"QUERY", ro:true, desc:"频谱模板结果：MASK_PASS(0/1), MASK_MARGIN(dB)" },
+        { id:"cmd-fetc-acp", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:ACP?", short:"FETC:BT:ACP?", mode:"QUERY", ro:true, desc:"蓝牙邻道功率：ACP_ADJ1(dBm), ACP_ADJ2(dBm)" },
+        { id:"cmd-fetc-metric", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:<METRIC_NAME>?", short:"FETC:WIFI:PAYLOAD_CRC_PASS?", mode:"QUERY", ro:true, desc:"按精确指标名直取任意单值（如 EVM_STREAM0_DB / CODING_SCHEME / CHANNEL_POWER）" }
+      ];
+
+      function escHtml(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+      function formatScpiSyntax(syn) {
+        return escHtml(syn).replace(/([A-Z0-9*]+)([a-z]+)/g, '<span class="scpi-req">$1</span><span class="scpi-opt">$2</span>');
+      }
+
+      const bodyEl = document.getElementById("explorerBody");
+      const countEl = document.getElementById("explorerCount");
+      const searchEl = document.getElementById("cmdSearch");
+      const sidebarJump = document.getElementById("sidebarJump");
+      let activeCat = "ALL";
+
+      function renderExplorer() {
+        const q = (searchEl.value || "").trim().toLowerCase();
+        const rows = COMMANDS.filter(function (c) {
+          if (activeCat === "RO") { if (!c.ro) return false; }
+          else if (activeCat !== "ALL" && c.cat !== activeCat) return false;
+          if (!q) return true;
+          return (c.syntax + " " + c.short + " " + c.desc + " " + c.cat).toLowerCase().includes(q);
+        });
+        countEl.textContent = "显示 " + rows.length + " / " + COMMANDS.length + " 条指令";
+        if (rows.length === 0) {
+          bodyEl.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--ink-3);padding:18px;">未匹配到指令，请尝试其他关键词（如 VSA、CAL、EVM、LOSS）。</td></tr>';
+          return;
+        }
+        bodyEl.innerHTML = rows.map(function (c) {
+          const mb = c.mode === "SET" ? '<span class="badge b-set">SET</span>' :
+                     (c.mode === "QUERY" ? '<span class="badge b-qry">QUERY</span>' : '<span class="badge b-both">SET·QRY</span>');
+          const rb = c.ro ? '<span class="badge b-ro">RO-SAFE</span>' : '';
+          return '<tr>' +
+            '<td class="scpi-cmd">' + formatScpiSyntax(c.syntax) + '</td>' +
+            '<td>' + mb + rb + '</td>' +
+            '<td>' + escHtml(c.desc) + '</td>' +
+            '<td style="white-space:nowrap;">' +
+              '<a class="mini-btn" href="#' + c.id + '" data-jump="' + c.id + '">跳转</a>' +
+              '<button type="button" class="mini-btn" data-copy="' + escHtml(c.short) + '">复制</button>' +
+            '</td></tr>';
+        }).join("");
+      }
+
+      document.getElementById("cmdChips").addEventListener("click", function (e) {
+        const btn = e.target.closest(".chip");
+        if (!btn) return;
+        activeCat = btn.getAttribute("data-cat");
+        document.querySelectorAll("#cmdChips .chip").forEach(b => b.classList.toggle("active", b === btn));
+        renderExplorer();
+      });
+      searchEl.addEventListener("input", renderExplorer);
+      sidebarJump.addEventListener("input", function () {
+        searchEl.value = sidebarJump.value;
+        activeCat = "ALL";
+        document.querySelectorAll("#cmdChips .chip").forEach(b => b.classList.toggle("active", b.getAttribute("data-cat") === "ALL"));
+        renderExplorer();
+      });
+      sidebarJump.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          document.getElementById("sec-explorer").scrollIntoView({ behavior: "smooth" });
+        }
+      });
+
+      bodyEl.addEventListener("click", function (e) {
+        const copyBtn = e.target.closest("[data-copy]");
+        if (copyBtn) {
+          navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(function () {
+            copyBtn.textContent = "✓";
+            setTimeout(() => copyBtn.textContent = "复制", 1000);
+          }).catch(function () {});
+          return;
+        }
+        const jumpA = e.target.closest("[data-jump]");
+        if (jumpA) {
+          const target = document.getElementById(jumpA.getAttribute("data-jump"));
+          if (target) {
+            target.classList.remove("highlight-flash");
+            void target.offsetWidth;
+            target.classList.add("highlight-flash");
+            setTimeout(() => target.classList.remove("highlight-flash"), 1400);
+          }
+        }
+      });
+      renderExplorer();
+
+      /* ==================== INTERACTIVE SCPI-1999 COMPOUND PARSER SIMULATOR ==================== */
+      function splitQuotes(s, delim) {
+        const out = [];
+        let cur = "", q = "";
+        for (let i = 0; i < s.length; i++) {
+          const c = s[i];
+          if (q) {
+            cur += c;
+            if (c === q) {
+              if (i + 1 < s.length && s[i + 1] === q) { cur += s[++i]; }
+              else q = "";
+            }
+          } else if (c === '"' || c === "'") {
+            q = c; cur += c;
+          } else if (c === delim) {
+            out.push(cur.trim()); cur = "";
+          } else {
+            cur += c;
+          }
+        }
+        if (cur.trim()) out.push(cur.trim());
+        return out;
+      }
+      function stripQuotes(s) {
+        if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))) {
+          const q = s[0];
+          return s.slice(1, -1).replaceAll(q + q, q);
+        }
+        return s;
+      }
+      function matchMn(tok, pat) {
+        let sf = "", lf = "";
+        for (const ch of pat) {
+          if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch === "*") sf += ch;
+          lf += ch.toUpperCase();
+        }
+        const u = tok.toUpperCase();
+        return u === sf || u === lf;
+      }
+      function isReadOnlyCmd(c) {
+        if (!c.isQuery || !c.nodes.length) return false;
+        const n = c.nodes;
+        if (n.length === 1) return matchMn(n[0], "*IDN") || matchMn(n[0], "*OPC");
+        if (matchMn(n[0], "FETCh")) return true;
+        if (matchMn(n[0], "HW")) return n.length === 2 && (matchMn(n[1], "CAPabilities") || matchMn(n[1], "STANdards") || matchMn(n[1], "LIST"));
+        if (matchMn(n[0], "SYSTem")) {
+          if (n.length === 2 && matchMn(n[1], "INSTance")) return true;
+          if (n.length === 3 && matchMn(n[1], "STD") && matchMn(n[2], "LIST")) return true;
+          if (n.length === 3 && matchMn(n[1], "LOG")) return matchMn(n[2], "STATe") || matchMn(n[2], "LEVel") || matchMn(n[2], "DIRectory") || matchMn(n[2], "STATus");
+          return false;
+        }
+        if (matchMn(n[0], "ROUTe")) {
+          if (n.length === 2 && matchMn(n[1], "INSTance")) return true;
+          if (matchMn(n[1], "FIXTure")) return n.length === 2 || (n.length === 3 && (matchMn(n[2], "SELect") || matchMn(n[2], "LIST")));
+          if (n.length === 3 && matchMn(n[1], "INSTance") && matchMn(n[2], "LIST")) return true;
+          if (n.length >= 3 && matchMn(n[2], "LOSS")) return n.length === 3 || (n.length === 4 && matchMn(n[3], "TABLe"));
+          return false;
+        }
+        if (matchMn(n[0], "CALibration")) {
+          if (n.length === 2 && matchMn(n[1], "STATus")) return true;
+          if (matchMn(n[1], "VSA") || matchMn(n[1], "VSG")) {
+            if (n.length === 3 && matchMn(n[2], "LOSS")) return true;
+            if (n.length === 4 && matchMn(n[2], "LOSS") && matchMn(n[3], "EFFective")) return true;
+            if (n.length === 3 && matchMn(n[1], "VSG") && matchMn(n[2], "CW")) return true;
+          }
+          return false;
+        }
+        if (matchMn(n[0], "VSA")) {
+          if (n.length === 2) return ["FREQuency","SRATe","BANDwidth","BW","REFLevel","GAIN","TIME","COUNt","CHANnels","LOSS","TRIGger"].some(p => matchMn(n[1], p));
+          if (n.length === 3) {
+            return (matchMn(n[1], "CAPTure") && (matchMn(n[2], "TIME") || matchMn(n[2], "COUNt"))) ||
+                   ((matchMn(n[1], "LOSS") || matchMn(n[1], "GAIN")) && matchMn(n[2], "EFFective")) ||
+                   (matchMn(n[1], "MASK") && (matchMn(n[2], "STITch") || matchMn(n[2], "AGAIn"))) ||
+                   (matchMn(n[1], "TRIGger") && (matchMn(n[2], "SOURce") || matchMn(n[2], "LEVel")));
+          }
+          return false;
+        }
+        if (matchMn(n[0], "VSG")) {
+          if (n.length === 2) return ["FREQuency","POWer","GAIN","CHANnels","LOSS"].some(p => matchMn(n[1], p));
+          if (n.length === 3) {
+            return ((matchMn(n[1], "LOSS") || matchMn(n[1], "GAIN")) && matchMn(n[2], "EFFective")) ||
+                   (matchMn(n[1], "PLAY") && (matchMn(n[2], "COUNt") || matchMn(n[2], "STATe")));
+          }
+          return false;
+        }
+        if (["GPRF","BT","WIFI","ZIGB"].includes(n[0])) {
+          return n.length === 2 && (matchMn(n[1], "MODE") || matchMn(n[1], "STANdard") || matchMn(n[1], "CONFig"));
+        }
+        return false;
+      }
+
+      const parserInput = document.getElementById("parserInput");
+      const parserOut = document.getElementById("parserOut");
+      function runParserSim() {
+        const line = parserInput.value || "";
+        const rawParts = splitQuotes(line, ";");
+        let activePrefix = [];
+        const steps = [];
+        let allRo = true;
+        rawParts.forEach(function (part) {
+          if (!part) return;
+          const sp = part.search(/\s/);
+          let hdr = sp >= 0 ? part.slice(0, sp) : part;
+          let argStr = sp >= 0 ? part.slice(sp).trim() : "";
+          let isQuery = false;
+          if (hdr.endsWith("?")) { isQuery = true; hdr = hdr.slice(0, -1); }
+          else if (argStr.startsWith("?")) { isQuery = true; argStr = argStr.slice(1).trim(); }
+          let leadingColon = false;
+          if (hdr.startsWith(":")) { leadingColon = true; hdr = hdr.slice(1); }
+          const rawNodes = hdr.split(":").filter(Boolean).map(x => x.toUpperCase());
+          if (!rawNodes.length) return;
+          const args = argStr ? splitQuotes(argStr, ",").map(stripQuotes) : [];
+          let resolvedNodes = rawNodes.slice();
+          let note = "根路径开始";
+          if (rawNodes[0][0] === "*") {
+            note = "IEEE 488.2 通用命令（保留当前父前缀：" + (activePrefix.length ? ":" + activePrefix.join(":") : "根") + "）";
+          } else {
+            if (!leadingColon && activePrefix.length) {
+              resolvedNodes = activePrefix.concat(rawNodes);
+              note = "省略前导 ':' → 自动继承父前缀 :" + activePrefix.join(":");
+            } else if (leadingColon) {
+              note = "显式前导 ':' → 从命令树根部重新解析";
+            }
+            activePrefix = resolvedNodes.length >= 2 ? resolvedNodes.slice(0, -1) : [];
+          }
+          const cmdObj = { nodes: resolvedNodes, isQuery, args };
+          const ro = isReadOnlyCmd(cmdObj);
+          if (!ro) allRo = false;
+          steps.push({ raw: part, canonical: (resolvedNodes[0][0] === "*" ? "" : ":") + resolvedNodes.join(":") + (isQuery ? "?" : ""), args, isQuery, ro, note });
+        });
+        if (!steps.length) {
+          parserOut.innerHTML = '<span style="color:var(--ink-3);">请输入一条 SCPI 命令以查看展开结果...</span>';
+          return;
+        }
+        const summaryBadge = allRo
+          ? '<span class="badge b-ro">整行 Web 只读安全 (RO-SAFE)</span>'
+          : '<span class="badge b-warn">含写操作或队列弹出（Web 需解锁控制）</span>';
+        parserOut.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--hairline);">' +
+            '<span>共解析出 <strong>' + steps.length + '</strong> 条子命令，其中 <strong>' + steps.filter(s => s.isQuery).length + '</strong> 条有返回值（多查询响应以 <code>;</code> 拼接）</span>' +
+            summaryBadge +
+          '</div>' +
+          steps.map(function (st, idx) {
+            return '<div class="parser-step">' +
+              '<span class="step-idx">' + (idx + 1) + '</span>' +
+              '<div>' +
+                '<div><code>' + escHtml(st.canonical) + '</code>' +
+                  (st.args.length ? ' <span style="color:var(--blue);font-family:ui-monospace,monospace;font-size:12px;">args=' + escHtml(JSON.stringify(st.args)) + '</span>' : '') +
+                '</div>' +
+                '<div style="font-size:11.8px;color:var(--ink-3);margin-top:2px;">原片段：<code>' + escHtml(st.raw) + '</code> · ' + escHtml(st.note) + '</div>' +
+              '</div>' +
+              '<div>' +
+                (st.isQuery ? '<span class="badge b-qry">QUERY</span>' : '<span class="badge b-set">SET</span>') +
+                (st.ro ? '<span class="badge b-ro">RO</span>' : '') +
+              '</div></div>';
+          }).join("");
+      }
+      parserInput.addEventListener("input", runParserSim);
+      document.getElementById("parserPresets").addEventListener("click", function (e) {
+        const btn = e.target.closest(".chip");
+        if (!btn) return;
+        parserInput.value = btn.getAttribute("data-line");
+        runParserSim();
+      });
+      runParserSim();
+    })();
+  </script>
+</body>
+</html>

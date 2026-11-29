@@ -1,0 +1,2545 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Astrolabe SCPI-1999 &amp; HiSLIP 1.1 Command Reference and User Manual</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #FAF9F5;
+      --sidebar-bg: #F3F1EA;
+      --surface: #FFFFFF;
+      --subtle: #F3F1EB;
+      --hover-bg: #EAE7DE;
+      --hairline: #E7E4DA;
+      --hairline-strong: #D5D0C3;
+      --ink: #1C1B18;
+      --ink-2: #5A574E;
+      --ink-3: #8D887D;
+      --brand: #C96442;
+      --brand-soft: rgba(201, 100, 66, 0.11);
+      --ok: #2B7A57;
+      --ok-soft: rgba(43, 122, 87, 0.10);
+      --warn: #B06D10;
+      --warn-soft: rgba(176, 109, 16, 0.12);
+      --danger: #BF3B35;
+      --danger-soft: rgba(191, 59, 53, 0.10);
+      --blue: #2F649B;
+      --blue-soft: rgba(47, 100, 155, 0.10);
+      --purple: #6F4E9C;
+      --purple-soft: rgba(111, 78, 156, 0.10);
+      --code-bg: #F4F2EC;
+      --eq-bg: #FBF9F4;
+      --shadow-card: 0 1px 2px rgba(28, 25, 20, 0.03), 0 8px 24px -16px rgba(28, 25, 20, 0.09);
+    }
+    html[data-theme="dark"] {
+      --canvas: #191816;
+      --sidebar-bg: #141311;
+      --surface: #22211E;
+      --subtle: #1B1A17;
+      --hover-bg: #2B2925;
+      --hairline: #2E2C27;
+      --hairline-strong: #403D36;
+      --ink: #EFECE5;
+      --ink-2: #B3AEA2;
+      --ink-3: #807B70;
+      --brand: #DA7756;
+      --brand-soft: rgba(218, 119, 86, 0.16);
+      --ok: #52AD82;
+      --ok-soft: rgba(82, 173, 126, 0.14);
+      --warn: #DEA03C;
+      --warn-soft: rgba(222, 160, 60, 0.15);
+      --danger: #E0635D;
+      --danger-soft: rgba(224, 99, 93, 0.15);
+      --blue: #6EA8E0;
+      --blue-soft: rgba(110, 168, 224, 0.15);
+      --purple: #B193DC;
+      --purple-soft: rgba(177, 147, 220, 0.15);
+      --code-bg: #181714;
+      --eq-bg: #1E1D1A;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px -16px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout { display: flex; min-height: 100vh; }
+
+    /* Sidebar TOC */
+    .sidebar {
+      width: 292px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--hairline);
+      padding: 20px 15px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: "Iowan Old Style", "Charter", "Georgia", serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .brand-sub { font-size: 11.5px; color: var(--ink-3); }
+
+    .sidebar-search {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    .sidebar-search:focus { border-color: var(--brand); }
+
+    .toc-group-label {
+      font-size: 10.8px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin: 10px 8px 4px;
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc-list a {
+      display: block;
+      padding: 5px 10px;
+      border-radius: 7px;
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 12.8px;
+      line-height: 1.38;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .toc-list a:hover { background: var(--hover-bg); color: var(--ink); }
+    .toc-list a.active {
+      background: var(--surface);
+      color: var(--brand);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+    .toc-list a.sub { padding-left: 22px; font-size: 12px; color: var(--ink-3); }
+    .toc-list a.sub:hover, .toc-list a.sub.active { color: var(--brand); }
+
+    /* Main Column */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 52px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--hairline);
+      background: color-mix(in srgb, var(--canvas) 90%, transparent);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .breadcrumb {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .breadcrumb a { color: var(--ink-2); text-decoration: none; }
+    .breadcrumb a:hover { color: var(--brand); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+    }
+    .pill-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .pill-btn.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFBF8;
+    }
+
+    .article {
+      width: 100%;
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 36px 40px 96px;
+    }
+
+    h1, h2, h3, h4 {
+      font-family: "Iowan Old Style", "Charter", "Georgia", serif;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      scroll-margin-top: 72px;
+    }
+    h1 { font-size: 31px; line-height: 1.24; margin: 0 0 12px; font-weight: 600; }
+    h2 {
+      font-size: 24px;
+      line-height: 1.3;
+      margin: 54px 0 18px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid var(--hairline);
+      font-weight: 600;
+    }
+    h3 { font-size: 18.5px; line-height: 1.35; margin: 34px 0 12px; font-weight: 600; }
+    h4 { font-size: 15.5px; line-height: 1.4; margin: 22px 0 8px; font-weight: 600; font-family: inherit; }
+    p { margin: 0 0 14px; }
+    ul, ol { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: var(--shadow-card);
+      margin-bottom: 28px;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--brand);
+      background: var(--brand-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hero-lead { font-size: 15.5px; color: var(--ink-2); margin: 0 0 18px; }
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      border-top: 1px solid var(--hairline);
+      padding-top: 14px;
+    }
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 12px;
+      margin: 18px 0 12px;
+    }
+    .roadmap-item {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .roadmap-item strong { display: block; color: var(--brand); margin-bottom: 3px; font-size: 13.5px; }
+
+    /* Code & Copy */
+    code {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    .pre-wrap { position: relative; margin: 12px 0 18px; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 14px 18px;
+      overflow-x: auto;
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.6px;
+      line-height: 1.56;
+      margin: 0;
+    }
+    pre code { background: none; border: none; padding: 0; font-size: inherit; }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      opacity: 0.85;
+      transition: opacity 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .copy-btn:hover { opacity: 1; border-color: var(--brand); color: var(--brand); }
+    .copy-btn.copied { border-color: var(--ok); color: var(--ok); opacity: 1; }
+
+    .c-cmt { color: var(--ok); }
+    .c-kw { color: var(--brand); font-weight: 600; }
+    .c-fn { color: var(--blue); }
+    .c-str { color: var(--purple); }
+
+    /* SCPI Mnemonic Formatting */
+    .scpi-cmd {
+      font-family: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12.6px;
+      white-space: nowrap;
+    }
+    .scpi-req { color: var(--brand); font-weight: 700; }
+    .scpi-opt { color: var(--ink-3); font-weight: 400; }
+    .scpi-arg { color: var(--blue); font-style: italic; }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      line-height: 1.2;
+      vertical-align: middle;
+      margin-right: 4px;
+      white-space: nowrap;
+    }
+    .b-set { background: var(--brand-soft); color: var(--brand); }
+    .b-qry { background: var(--blue-soft); color: var(--blue); }
+    .b-both { background: var(--purple-soft); color: var(--purple); }
+    .b-ro { background: var(--ok-soft); color: var(--ok); }
+    .b-warn { background: var(--warn-soft); color: var(--warn); }
+    .b-err { background: var(--danger-soft); color: var(--danger); }
+
+    /* Callouts & Intuition Boxes */
+    .intuition {
+      border-radius: 12px;
+      padding: 15px 19px;
+      margin: 14px 0 18px;
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--hairline));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in srgb, var(--ok-soft) 55%, var(--surface));
+    }
+    .intuition-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      color: var(--ok);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout {
+      border-radius: 12px;
+      padding: 15px 18px;
+      margin: 16px 0 20px;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.8px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .callout.info { border-left: 3.5px solid var(--blue); background: color-mix(in srgb, var(--blue-soft) 45%, var(--surface)); }
+    .callout.info .callout-title { color: var(--blue); }
+    .callout.warn { border-left: 3.5px solid var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.danger { border-left: 3.5px solid var(--danger); background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface)); }
+    .callout.danger .callout-title { color: var(--danger); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 22px;
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow-card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.2px; line-height: 1.52; }
+    th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+    th { background: var(--subtle); font-weight: 600; font-size: 12.2px; color: var(--ink-2); white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr[id] { scroll-margin-top: 76px; }
+    tr.highlight-flash { background: var(--brand-soft); transition: background 800ms ease; }
+
+    /* Interactive Widgets */
+    .widget-card {
+      background: var(--surface);
+      border: 1.5px solid color-mix(in srgb, var(--brand) 38%, var(--hairline));
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 20px 0 26px;
+      box-shadow: var(--shadow-card);
+    }
+    .widget-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .widget-title {
+      font-weight: 700;
+      font-size: 14.8px;
+      color: var(--brand);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .search-input {
+      flex: 1;
+      min-width: 240px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--eq-bg);
+      color: var(--ink);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-size: 13px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--brand); }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--subtle);
+      color: var(--ink-2);
+      font-size: 11.8px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .chip:hover { border-color: var(--brand); color: var(--brand); }
+    .chip.active { background: var(--brand); border-color: var(--brand); color: #FFFBF8; }
+    .explorer-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+    }
+    .explorer-scroll table { font-size: 12.6px; }
+    .explorer-scroll th { position: sticky; top: 0; z-index: 2; }
+    .mini-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 11px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      margin-right: 4px;
+    }
+    .mini-btn:hover { border-color: var(--brand); color: var(--brand); }
+
+    .parser-out {
+      margin-top: 12px;
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      background: var(--eq-bg);
+      padding: 12px 14px;
+      font-size: 12.8px;
+    }
+    .parser-step {
+      display: grid;
+      grid-template-columns: 34px 1fr auto;
+      gap: 10px;
+      align-items: start;
+      padding: 7px 0;
+      border-bottom: 1px dashed var(--hairline);
+    }
+    .parser-step:last-child { border-bottom: none; }
+    .step-idx {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      font-family: "SF Mono", ui-monospace, monospace;
+      font-weight: 700;
+      font-size: 11.5px;
+    }
+
+    /* SVG Diagrams */
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 18px 20px 14px;
+      margin: 18px 0 26px;
+      box-shadow: var(--shadow-card);
+      overflow-x: auto;
+    }
+    .diagram-caption { font-size: 12.6px; color: var(--ink-3); text-align: center; margin-top: 10px; }
+    svg.flow {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    }
+    svg.flow .box { fill: var(--subtle); stroke: var(--hairline-strong); stroke-width: 1.25; rx: 8; }
+    svg.flow .box-brand { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-blue { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-danger { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.5; rx: 8; }
+    svg.flow .box-purple { fill: var(--purple-soft); stroke: var(--purple); stroke-width: 1.5; rx: 8; }
+    svg.flow .lbl { fill: var(--ink); font-size: 11.6px; font-weight: 600; text-anchor: middle; }
+    svg.flow .lbl-l { fill: var(--ink); font-size: 11.6px; font-weight: 600; text-anchor: start; }
+    svg.flow .sub { fill: var(--ink-2); font-size: 10.2px; text-anchor: middle; }
+    svg.flow .sub-l { fill: var(--ink-2); font-size: 10.2px; text-anchor: start; }
+    svg.flow .mono-s { fill: var(--ink); font-family: "SF Mono", ui-monospace, monospace; font-size: 10.2px; text-anchor: middle; }
+    svg.flow .arrow { stroke: var(--ink-3); stroke-width: 1.5; fill: none; }
+    svg.flow .arrow-brand { stroke: var(--brand); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-ok { stroke: var(--ok); stroke-width: 1.8; fill: none; }
+    svg.flow .arrow-blue { stroke: var(--blue); stroke-width: 1.8; fill: none; }
+    svg.flow .dash { stroke-dasharray: 4 3; }
+
+    /* Collapsible Details */
+    details.deep-dive {
+      background: var(--subtle);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 10px 15px;
+      margin: 12px 0 18px;
+    }
+    details.deep-dive summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--blue);
+      user-select: none;
+    }
+    details.deep-dive[open] summary { margin-bottom: 10px; }
+
+    /* Two-column cards */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin: 14px 0 20px;
+    }
+    .info-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+    }
+    .info-card h4 { margin-top: 0; color: var(--brand); }
+
+    @media (max-width: 980px) {
+      .layout { flex-direction: column; }
+      .sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--hairline); }
+      .article { padding: 24px 18px 64px; }
+      .topbar { padding: 0 16px; }
+    }
+    @media print {
+      .sidebar, .topbar, .copy-btn, .widget-card { display: none !important; }
+      .article { max-width: 100%; padding: 0; }
+      .table-wrap, .callout, .diagram-card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-bar">
+        <div class="brand-badge">A</div>
+        <div>
+          <div class="brand-title">Astrolabe SCPI</div>
+          <div class="brand-sub">SCPI-1999 &amp; HiSLIP 1.1 Manual</div>
+        </div>
+      </div>
+
+      <input class="sidebar-search" id="sidebarJump" type="search" placeholder="Quick find: VSA:GAIN, DEVM, LOSS..." aria-label="Quick search SCPI commands">
+
+      <nav aria-label="Table of Contents">
+        <div class="toc-group-label">Search &amp; Getting Started</div>
+        <ul class="toc-list">
+          <li><a href="#sec-explorer">0. Interactive Command Finder</a></li>
+          <li><a href="#sec-quickstart">1. Transports &amp; Syntax Rules</a></li>
+          <li><a class="sub" href="#qs-cli">1.1 CLI Flags &amp; Default Ports</a></li>
+          <li><a class="sub" href="#qs-transport">1.2 Raw TCP / HiSLIP / Multi-Station</a></li>
+          <li><a class="sub" href="#qs-syntax">1.3 SCPI-1999 Rules &amp; Binary Blocks</a></li>
+        </ul>
+
+        <div class="toc-group-label">Core Command Subtrees</div>
+        <ul class="toc-list">
+          <li><a href="#sec-sys">2. Common, System, Log &amp; HW</a></li>
+          <li><a class="sub" href="#sys-ieee">2.1 IEEE 488.2 Common (*)</a></li>
+          <li><a class="sub" href="#sys-log">2.2 SYSTem &amp; 24h Async Logger</a></li>
+          <li><a class="sub" href="#sys-hw">2.3 HW Capabilities &amp; Standards</a></li>
+          <li><a href="#sec-route">3. Routing, Fixtures &amp; Multi-DUT</a></li>
+          <li><a class="sub" href="#route-fixture">3.1 Fixtures &amp; Port Loss Tables</a></li>
+          <li><a class="sub" href="#route-multidut">3.2 Multi-DUT &amp; Shared-LO DDC</a></li>
+          <li><a href="#sec-cal">4. Atomic Hot-Calibration (CAL:)</a></li>
+          <li><a class="sub" href="#cal-vsa">4.1 VSA Auto-Cal &amp; Knee Lock</a></li>
+          <li><a class="sub" href="#cal-vsg">4.2 VSG Auto-Cal &amp; CW Source</a></li>
+          <li><a class="sub" href="#cal-freq-iq">4.3 PPM, IQ/DC &amp; RCU Hot-Swap</a></li>
+          <li><a href="#sec-vsa">5. Vector Signal Analyzer (VSA:)</a></li>
+          <li><a class="sub" href="#vsa-cmds">5.1 VSA Setup, Trigger &amp; Stitching</a></li>
+          <li><a class="sub" href="#vsa-dr">5.2 Guardrails &amp; Multi-Burst Avg</a></li>
+          <li><a href="#sec-vsg">6. Vector Signal Generator (VSG:)</a></li>
+        </ul>
+
+        <div class="toc-group-label">Standards &amp; Fetching</div>
+        <ul class="toc-list">
+          <li><a href="#sec-std">7. Standards (&lt;STD&gt;:) &amp; Parameters</a></li>
+          <li><a class="sub" href="#std-common">7.1 Common Standard Commands</a></li>
+          <li><a class="sub" href="#std-gprf">7.2 GPRF Parameters</a></li>
+          <li><a class="sub" href="#std-bt">7.3 Bluetooth BR / EDR / BLE</a></li>
+          <li><a class="sub" href="#std-wifi">7.4 Wi-Fi 1–7 (11b–11be)</a></li>
+          <li><a class="sub" href="#std-zigb">7.5 External C-ABI Plugin (ZIGB)</a></li>
+          <li><a href="#sec-fetch">8. Result &amp; Trace Fetch (FETCh:)</a></li>
+          <li><a class="sub" href="#fetch-cmds">8.1 Shortcuts &amp; Binary Blocks</a></li>
+          <li><a class="sub" href="#fetch-metrics">8.2 Master Metric Dictionary</a></li>
+        </ul>
+
+        <div class="toc-group-label">Recipes &amp; Diagnostics</div>
+        <ul class="toc-list">
+          <li><a href="#sec-recipes">9. Production Scripts (PyVISA / TCP)</a></li>
+          <li><a href="#sec-errors">10. Errors, Read-Only Guard &amp; FAQ</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <a href="../../README.md">Astrolabe</a>
+          <span>/</span>
+          <a href="../architecture/README.md">Docs</a>
+          <span>/</span>
+          <span>SCPI User Manual (English)</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="pill-btn" href="scpi_manual_zh.html">中文使用手册 →</a>
+          <button class="pill-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+        </div>
+      </header>
+
+      <article class="article">
+        <section class="hero">
+          <span class="hero-kicker">User Manual · SCPI-1999 &amp; IVI-6.1 HiSLIP 1.1 · v1.0.0</span>
+          <h1>Astrolabe SCPI Command Reference &amp; User Manual</h1>
+          <p class="hero-lead">
+            The complete, source-verified <strong>SCPI-1999 &amp; IVI-6.1 HiSLIP 1.1 programming guide</strong> for RF test engineers, factory ATE developers, and system integrators.
+            Audited directly against Astrolabe&rsquo;s C++23 router and standard modules (<code>src/scpi/</code>, <code>src/engine/</code>, <code>src/standards/</code>), covering transport endpoints, compound syntax rules, zero-restart hot calibration, Multi-DUT station isolation, VSA/VSG control, GPRF / Bluetooth / Wi-Fi 1–7 / C-ABI plugin parameters, binary trace framing, and every error code.
+          </p>
+          <div class="roadmap-grid">
+            <div class="roadmap-item"><strong>All 90 Verified SCPI Entries</strong>Exact short/long mnemonics, SET/QUERY modes, Web Read-Only flags, defaults &amp; return schemas.</div>
+            <div class="roadmap-item"><strong>2 Offline Interactive Tools</strong>Instant command explorer with filters plus a live SCPI-1999 compound-path parser simulator.</div>
+            <div class="roadmap-item"><strong>4 Vector Reference Diagrams</strong>Multi-port routing topology, SCPI path inheritance, 7-tier loss cascade, and RCU calibration loop.</div>
+            <div class="roadmap-item"><strong>6 Production Recipes</strong>Ready-to-run PyVISA &amp; Raw TCP examples for Wi-Fi 7 MIMO, auto-cal knee detection, Multi-DUT &amp; binary blocks.</div>
+          </div>
+          <div class="hero-meta">
+            <span><strong>Default Ports:</strong> Raw TCP <code>:5025</code> · HiSLIP 1.1 <code>:4880</code> · Web Console <code>:8080</code></span>
+            <span><strong>Protocols:</strong> SCPI-1999 · IEEE 488.2 · IVI-6.1 HiSLIP 1.1</span>
+            <span><strong>100% Offline:</strong> Zero external CDN · Adaptive Light / Dark</span>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 0: INTERACTIVE EXPLORER ==================== -->
+        <h2 id="sec-explorer">0. Interactive Command Finder</h2>
+        <p>
+          Type any keyword below (e.g., <code>GAIN</code>, <code>LOSS</code>, <code>DEVM</code>, <code>MASK</code>, <code>STIT</code>, <code>binary</code>, <code>saturation</code>) or click a category chip to filter all supported SCPI commands. Click <strong>Jump</strong> to scroll straight to the full reference entry, or <strong>Copy</strong> to copy its shortest valid form.
+        </p>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <div class="widget-title">⚡ Astrolabe SCPI Master Command Explorer</div>
+            <span id="explorerCount" style="font-size:12.5px; color:var(--ink-3);">Loading...</span>
+          </div>
+          <div class="filter-bar">
+            <input class="search-input" id="cmdSearch" type="search" placeholder="Search commands, aliases, return fields, or descriptions (e.g. CAL:VSA, FETC, stitch, MIMO)...">
+          </div>
+          <div class="chip-row" id="cmdChips">
+            <button type="button" class="chip active" data-cat="ALL">All</button>
+            <button type="button" class="chip" data-cat="SYS">Common / SYST / HW</button>
+            <button type="button" class="chip" data-cat="ROUTE">ROUTe / Loss / Multi-DUT</button>
+            <button type="button" class="chip" data-cat="CAL">CALibration</button>
+            <button type="button" class="chip" data-cat="VSA">VSA</button>
+            <button type="button" class="chip" data-cat="VSG">VSG</button>
+            <button type="button" class="chip" data-cat="STD">&lt;STD&gt; Standards</button>
+            <button type="button" class="chip" data-cat="FETCH">FETCh</button>
+            <button type="button" class="chip" data-cat="RO">Web Read-Only Safe</button>
+          </div>
+          <div class="explorer-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:32%;">SCPI Syntax (CAPS = required short form)</th>
+                  <th style="width:14%;">Mode / Access</th>
+                  <th>Summary &amp; Return Format</th>
+                  <th style="width:13%;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="explorerBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ==================== SECTION 1: QUICK START & TRANSPORT ==================== -->
+        <h2 id="sec-quickstart">1. Transports &amp; SCPI-1999 Syntax Rules</h2>
+
+        <h3 id="qs-cli">1.1 Starting <code>astrolabe-host</code> &amp; CLI Flags</h3>
+        <p>
+          The headless daemon <code>astrolabe-host</code> serves Raw TCP SCPI, IVI-6.1 HiSLIP 1.1, and the embedded offline Web Console from a single C++23 process. By default it boots with the hardware-faithful <code>virtual:x410</code> simulator so you can develop and validate ATE scripts offline without physical USRP hardware.
+        </p>
+
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># Start virtual X410 with GLOBAL (:5025), 4 isolated station ports (5101..5104), HiSLIP (:4880), Web (:8080) &amp; plugins</span>
+./build/default/astrolabe-host \
+  --bind 127.0.0.1 \
+  --port 5025 \
+  --inst-base-port 5101 \
+  --hislip-port 4880 \
+  --web-port 8080 \
+  --device virtual:x410 \
+  --loopback \
+  --cal-db ./astrolabe_cal.db \
+  --plugins-dir ./build/default/plugins</code></pre></div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>CLI Flag</th><th>Default</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>--bind &lt;ip&gt;</code></td><td><code>127.0.0.1</code></td><td>IPv4 bind address (use <code>0.0.0.0</code> or a dedicated NIC IP for LAN ATE access).</td></tr>
+              <tr><td><code>--port &lt;port&gt;</code></td><td><code>5025</code></td><td>Global <code>GLOBAL</code> Raw TCP Socket SCPI port; set <code>0</code> to disable.</td></tr>
+              <tr><td><code>--inst-ports &lt;list&gt;</code></td><td>Disabled</td><td>Explicit per-station TCP ports and physical channel mappings for <code>INST1..INST&lt;N&gt;</code>, e.g. <code>5101,5102,5103,5104</code> (1 ch each) or MIMO <code>5101:0+1,5102:2+3</code>.</td></tr>
+              <tr><td><code>--inst-base-port &lt;p&gt;</code></td><td>Disabled</td><td>Auto-binds one isolated station per RX channel starting at port <code>p</code> (e.g. X410 with <code>5101</code> creates <code>INST1:5101(ch=0)</code> through <code>INST4:5104(ch=3)</code>).</td></tr>
+              <tr><td><code>--hislip-port &lt;port&gt;</code></td><td><code>4880</code></td><td>Native IVI-6.1 HiSLIP 1.1 VISA port; set <code>0</code> to disable.</td></tr>
+              <tr><td><code>--web-port &lt;port&gt;</code></td><td><code>8080</code></td><td>Embedded offline Web Console HTTP/SSE port (includes SCPI terminal); set <code>0</code> to disable.</td></tr>
+              <tr><td><code>--web-token &lt;secret&gt;</code></td><td>Empty</td><td>Optional unlock token required alongside <code>X-Astrolabe-Control: unlock</code> for mutating Web API / SCPI operations.</td></tr>
+              <tr><td><code>--device &lt;spec&gt;</code></td><td><code>virtual:x410</code></td><td>RF front-end: <code>virtual:x410</code> (4×4 MIMO / 400 MHz), <code>virtual:b200</code> (SISO / 56 MHz), or <code>uhd:&lt;args&gt;</code> (requires <code>-DASTROLABE_ENABLE_UHD=ON</code>).</td></tr>
+              <tr><td><code>--cal-db &lt;path&gt;</code></td><td><code>./astrolabe_cal.db</code></td><td>Local SQLite3 WAL calibration and fixture loss database; reloaded automatically across restarts.</td></tr>
+              <tr><td><code>--plugins-dir &lt;dir&gt;</code></td><td>Empty</td><td>Directory scanned at startup for pure-C external standard plugins (<code>plugin_abi.h</code> v1).</td></tr>
+              <tr><td><code>--loopback</code></td><td>Off</td><td>Virtual devices only: enables zero-copy TX→RX RF loopback for offline end-to-end testing.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="qs-transport">1.2 Connection Transports &amp; Station Isolation (<code>GLOBAL</code> vs <code>INST&lt;n&gt;</code>)</h3>
+        <div class="intuition">
+          <div class="intuition-title">💡 Mental Model: Controlling One USRP X410 Like Four Independent Instruments</div>
+          <p style="margin-bottom:0;">
+            Think of <code>ScpiRouter</code> as a front-desk switchboard with isolated test booths. Connecting to <code>:5025</code> (or <code>hislip0</code>) enters the <code>GLOBAL</code> room with access to all RF channels. Connecting to per-station TCP ports (<code>:5101..:5104</code>) or HiSLIP subaddresses (<code>hislip1</code>, <code>INST1</code>, <code>hislip0/INST2</code>) routes into a dedicated <code>InstContext</code> with <strong>completely private VSA/VSG configs, private fixture selection, private waveform cache, private results, and a private 64-entry error queue</strong>. Four ATE worker threads can send <code>*RST</code>, retune, and toggle TX concurrently without clobbering each other while <code>HostEngine</code> arbitrates shared LO banks underneath.
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 300" width="920" height="300" role="img" aria-label="Figure 1: Astrolabe Transport and Multi-Station Routing Topology">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ink-3);"/>
+              </marker>
+              <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--brand);"/>
+              </marker>
+              <marker id="arrOk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color: var(--ok);"/>
+              </marker>
+            </defs>
+
+            <rect class="box-blue" x="16" y="18" width="222" height="54"/>
+            <text class="lbl" x="127" y="39">Raw TCP Socket (:5025)</text>
+            <text class="sub" x="127" y="57">TCPIP::&lt;host&gt;::5025::SOCKET</text>
+
+            <rect class="box-purple" x="16" y="88" width="222" height="58"/>
+            <text class="lbl" x="127" y="109">Per-INST TCP (:5101..:5104)</text>
+            <text class="sub" x="127" y="126">Pinned to INST1..INST4 channels</text>
+            <text class="sub" x="127" y="140">Up to 32 concurrent clients / port</text>
+
+            <rect class="box-brand" x="16" y="162" width="222" height="58"/>
+            <text class="lbl" x="127" y="183">IVI-6.1 HiSLIP 1.1 (:4880)</text>
+            <text class="sub" x="127" y="200">hislip0→GLOBAL · hislip1/INST1→INST1</text>
+            <text class="sub" x="127" y="214">Sync + AsyncDeviceClear TX mute</text>
+
+            <rect class="box-ok" x="16" y="236" width="222" height="48"/>
+            <text class="lbl" x="127" y="256">Web Console (:8080)</text>
+            <text class="sub" x="127" y="272">POST /api/v1/scpi (RO-safe default)</text>
+
+            <path class="arrow" d="M 238 45 L 298 120" marker-end="url(#arr)"/>
+            <path class="arrow" d="M 238 117 L 298 142" marker-end="url(#arr)"/>
+            <path class="arrow-brand" d="M 238 191 L 298 164" marker-end="url(#arrB)"/>
+            <path class="arrow-ok" d="M 238 260 L 298 186" marker-end="url(#arrOk)"/>
+
+            <rect class="box" x="300" y="32" width="194" height="236"/>
+            <text class="lbl" x="397" y="56">ScpiParser &amp; ScpiRouter</text>
+            <text class="sub" x="397" y="74">SCPI-1999 Compound Expansion</text>
+            <rect class="box-brand" x="316" y="90" width="162" height="36"/>
+            <text class="mono-s" x="397" y="112">GLOBAL InstContext</text>
+            <rect class="box-purple" x="316" y="136" width="162" height="36"/>
+            <text class="mono-s" x="397" y="158">INST1 Context (ch=0)</text>
+            <rect class="box-purple" x="316" y="182" width="162" height="36"/>
+            <text class="mono-s" x="397" y="204">INST2..4 Contexts</text>
+            <text class="sub" x="397" y="240">Isolated VSA/VSG, waveform,</text>
+            <text class="sub" x="397" y="255">fixture, results &amp; 64-err FIFO</text>
+
+            <path class="arrow-brand" d="M 494 150 L 552 150" marker-end="url(#arrB)"/>
+
+            <rect class="box-blue" x="554" y="32" width="186" height="236"/>
+            <text class="lbl" x="647" y="56">HostEngine Core</text>
+            <rect class="box" x="568" y="74" width="158" height="36"/>
+            <text class="sub" x="647" y="96">RX Channel / LO Arbiter</text>
+            <rect class="box" x="568" y="120" width="158" height="36"/>
+            <text class="sub" x="647" y="142">Dynamic Range Guard (-222)</text>
+            <rect class="box" x="568" y="166" width="158" height="36"/>
+            <text class="sub" x="647" y="188">Epoch-RCU Cal Snapshot</text>
+            <rect class="box" x="568" y="212" width="158" height="36"/>
+            <text class="sub" x="647" y="234">Baseband Stds &amp; C-ABI</text>
+
+            <path class="arrow" d="M 740 150 L 780 150" marker-end="url(#arr)"/>
+
+            <rect class="box-warn" x="782" y="66" width="122" height="168"/>
+            <text class="lbl" x="843" y="114">IRfDevice HAL</text>
+            <text class="sub" x="843" y="136">Virtual B200/X410</text>
+            <text class="sub" x="843" y="154">or Ettus UHD</text>
+            <text class="sub" x="843" y="182">SQLite3 WAL</text>
+            <text class="sub" x="843" y="198">astrolabe_cal.db</text>
+          </svg>
+          <div class="diagram-caption">Figure 1: Four transport surfaces routed through ScpiRouter to GLOBAL or isolated INST&lt;n&gt; contexts backed by HostEngine.</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Transport</th><th>VISA Resource / Endpoint</th><th>Framing &amp; Limits</th><th>Key Runtime Guarantees</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Raw TCP Socket</strong></td>
+                <td><code>TCPIP::127.0.0.1::5025::SOCKET</code><br><code>TCPIP::127.0.0.1::5101::SOCKET</code></td>
+                <td>Newline-terminated (<code>\n</code> / <code>\r\n</code>); max line <code>1 MiB</code>; <code>15 s</code> partial-line Slowloris deadline; max <code>32</code> concurrent clients per listener.</td>
+                <td>Zero protocol overhead; works directly with PyVISA <code>SOCKET</code>, raw Python/C/Go sockets, or <code>nc</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>IVI-6.1 HiSLIP 1.1</strong></td>
+                <td><code>TCPIP::127.0.0.1::hislip0::INSTR</code><br><code>TCPIP::127.0.0.1::hislip1::INSTR</code><br><code>TCPIP::127.0.0.1::INST2::INSTR</code><br><code>TCPIP::127.0.0.1::hislip0/INST2,4880::INSTR</code></td>
+                <td>16-byte big-endian header (<code>"HS"</code> + MsgType + Ctrl + Param + Len64); max payload <code>16 MiB</code>; up to <code>64</code> Sync/Async session pairs (128 sockets).</td>
+                <td>Native NI-VISA / Keysight IO / PyVISA support. <code>AsyncDeviceClear</code> uses a monotonic <code>clear_epoch</code> guard to halt active RF TX on <strong>this session&rsquo;s station only</strong> without resetting settings or disrupting sibling stations.</td>
+              </tr>
+              <tr>
+                <td><strong>Web Console SCPI</strong></td>
+                <td><code>POST http://127.0.0.1:8080/api/v1/scpi</code><br>JSON: <code>{"inst_id":"GLOBAL","command":"*IDN?"}</code></td>
+                <td>HTTP/1.1 JSON; <code>2 MiB</code> body cap; <code>15 s</code> request deadline.</td>
+                <td>Locked to <strong>strictly read-only queries</strong> by default (see Section 10.3) without mutating or popping the live ATE <code>SYST:ERR?</code> queue.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="qs-syntax">1.3 SCPI-1999 Syntax Rules, Compound Inheritance &amp; Binary Blocks</h3>
+        <ul>
+          <li><strong>Case-Insensitive Short &amp; Long Mnemonics</strong>: Every node is case-insensitive. Throughout this manual, <span class="scpi-req">UPPERCASE</span> marks the required short form and <span class="scpi-opt">lowercase</span> marks the optional long suffix. Thus <code>VSA:FREQuency</code> accepts strictly <code>VSA:FREQ</code> or <code>VSA:FREQUENCY</code> (partial truncations like <code>VSA:FREQU</code> trigger <code>-113</code>).</li>
+          <li><strong>Compound Commands (<code>;</code>) &amp; Path Inheritance (SCPI-1999 §6.2.4)</strong>: Multiple commands may be chained with <code>;</code> on one line; multiple query replies are joined with <code>;</code> followed by a single <code>\n</code>.
+            <ul>
+              <li>A <strong>leading colon <code>:</code></strong> resets parsing back to the root of the command tree (e.g. <code>VSA:FREQ 5.18e9; :VSG:POW -10</code>).</li>
+              <li>Omitting the leading <code>:</code> (for non-<code>*</code> commands) <strong>inherits the parent header path</strong> of the preceding command (e.g. <code>VSA:FREQ 5.18e9; SRAT 20e6; BW 20e6</code> resolves to <code>:VSA:FREQ</code>, <code>:VSA:SRAT</code>, <code>:VSA:BW</code>).</li>
+              <li>IEEE 488.2 common commands (<code>*IDN?</code>, <code>*OPC?</code>, <code>*CLS</code>) preserve the active parent prefix.</li>
+            </ul>
+          </li>
+          <li><strong>Quoted Strings &amp; Escaping</strong>: Arguments containing <code>;</code> or <code>,</code> (such as <code>"std=11be;bw=320;mcs=13"</code> or file paths) must be wrapped in <code>"..."</code> or <code>'...'</code>. Double a quote character (<code>""</code>) inside a quoted string to embed a literal quote.</li>
+          <li><strong>Booleans &amp; AUTO Modes</strong>:
+            <ul>
+              <li>Boolean switches (<code>SYST:LOG:STAT</code>, <code>VSA:MASK:AGAI</code>, <code>VSG:PLAY:STAT</code>, <code>CAL:VSG:CW</code>) accept <code>ON</code> | <code>1</code> | <code>TRUE</code> and <code>OFF</code> | <code>0</code> | <code>FALSE</code>; any other token returns <code>-108</code>.</li>
+              <li>Loss override commands (<code>VSA:LOSS</code>, <code>VSG:LOSS</code>, <code>CAL:VSA:LOSS</code>, <code>CAL:VSG:LOSS</code>) accept <code>AUTO</code> | <code>TABLE</code> | <code>TABL</code> | <code>OFF</code> to fall back to the active fixture table; gain overrides (<code>VSA:GAIN</code>, <code>VSG:GAIN</code>) accept <code>AUTO</code> | <code>OFF</code>.</li>
+            </ul>
+          </li>
+          <li><strong>IEEE 488.2 Definite-Length Binary Blocks (<code>FETC:SPEC:BIN?</code> &amp; <code>FETC:&lt;STD&gt;:TRAC:CONS?</code>)</strong>: Encoded as <code>#&lt;d&gt;&lt;byte_len&gt;&lt;raw_bytes&gt;</code> (plus trailing <code>\n</code> on wire). For example, 1,024 little-endian <code>float32</code> values occupy 4,096 bytes (4 digits) → <code>#44096</code> followed by 4,096 raw bytes. Empty results emit <code>#10</code>; blocks ≥ 1 GB fall back to indefinite <code>#0</code>.</li>
+        </ul>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 218" width="920" height="218" role="img" aria-label="Figure 2: SCPI Compound Path Inheritance and IEEE 488.2 Binary Block Framing">
+            <rect class="box" x="14" y="14" width="464" height="190"/>
+            <text class="lbl-l" x="30" y="38">A. Compound Path Inheritance (SCPI-1999 §6.2.4)</text>
+            <rect class="box-brand" x="30" y="52" width="432" height="30"/>
+            <text class="mono-s" x="246" y="71">VSA:FREQ 6.265e9; SRAT 320e6; :WIFI:CONF 11BE,320; INIT</text>
+
+            <rect class="box-blue" x="30" y="96" width="98" height="42"/>
+            <text class="mono-s" x="79" y="114">:VSA:FREQ</text>
+            <text class="sub" x="79" y="130">prefix → VSA</text>
+
+            <path class="arrow-brand" d="M 128 117 L 142 117" marker-end="url(#arrB)"/>
+            <rect class="box-ok" x="144" y="96" width="98" height="42"/>
+            <text class="mono-s" x="193" y="114">:VSA:SRAT</text>
+            <text class="sub" x="193" y="130">inherits VSA:</text>
+
+            <path class="arrow" d="M 242 117 L 256 117" marker-end="url(#arr)"/>
+            <rect class="box-purple" x="258" y="96" width="102" height="42"/>
+            <text class="mono-s" x="309" y="114">:WIFI:CONF</text>
+            <text class="sub" x="309" y="130">: resets → WIFI</text>
+
+            <path class="arrow-brand" d="M 360 117 L 374 117" marker-end="url(#arrB)"/>
+            <rect class="box-ok" x="376" y="96" width="86" height="42"/>
+            <text class="mono-s" x="419" y="114">:WIFI:INIT</text>
+            <text class="sub" x="419" y="130">inherits WIFI:</text>
+
+            <text class="sub-l" x="30" y="162">• '?' may attach to the header (VSA:FREQ?) or lead args (VSA:FREQ ?)</text>
+            <text class="sub-l" x="30" y="180">• Multi-query lines return ';'-joined replies, e.g. "6265000000.00;320000000.00\n"</text>
+            <text class="sub-l" x="30" y="196">• Semicolons &amp; commas inside quotes are preserved intact</text>
+
+            <rect class="box" x="494" y="14" width="412" height="190"/>
+            <text class="lbl-l" x="510" y="38">B. IEEE 488.2 Binary Block (#&lt;d&gt;&lt;len&gt;&lt;bytes&gt;)</text>
+
+            <rect class="box-brand" x="512" y="64" width="42" height="44"/>
+            <text class="mono-s" x="533" y="84">#</text>
+            <text class="sub" x="533" y="100">Start</text>
+
+            <rect class="box-warn" x="560" y="64" width="52" height="44"/>
+            <text class="mono-s" x="586" y="84">4</text>
+            <text class="sub" x="586" y="100">Digits d</text>
+
+            <rect class="box-blue" x="618" y="64" width="84" height="44"/>
+            <text class="mono-s" x="660" y="84">4096</text>
+            <text class="sub" x="660" y="100">Byte len</text>
+
+            <rect class="box-ok" x="708" y="64" width="136" height="44"/>
+            <text class="mono-s" x="776" y="84">float32 LE × N</text>
+            <text class="sub" x="776" y="100">4096 raw bytes</text>
+
+            <rect class="box" x="850" y="64" width="40" height="44"/>
+            <text class="mono-s" x="870" y="84">\n</text>
+            <text class="sub" x="870" y="100">Term</text>
+
+            <text class="sub-l" x="512" y="136">• FETC:SPEC:BIN? → little-endian float32[] power bins (dBm)</text>
+            <text class="sub-l" x="512" y="156">• FETC:&lt;STD&gt;:TRAC:CONS? → interleaved float32 LE (I0, Q0, I1, Q1, ...)</text>
+            <text class="sub-l" x="512" y="176">• Empty spectrum cache emits #10 and pushes error -230</text>
+            <text class="sub-l" x="512" y="194">• Tip: Never use readline() on binary blocks; read exact byte count</text>
+          </svg>
+          <div class="diagram-caption">Figure 2: Astrolabe SCPI-1999 compound path expansion and IEEE 488.2 arbitrary binary block layout.</div>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-head">
+            <div class="widget-title">🧪 Interactive SCPI Compound-Line Parser Simulator</div>
+            <span style="font-size:12px; color:var(--ink-3);">Mirrors <code>ScpiParser::resolve_compound_commands()</code> &amp; <code>is_read_only_line()</code></span>
+          </div>
+          <div class="chip-row" id="parserPresets">
+            <button type="button" class="chip" data-line="VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; :WIFI:CONF 11BE,320,13,2; INIT; :FETC:WIFI:EVM?">Wi-Fi 7 MIMO Chain</button>
+            <button type="button" class="chip" data-line="ROUT:FIXT CAL_CABLE; :ROUT:VSA1:LOSS:TABL 5.18e9,10.0; :CAL:VSA:MEAS? 0.0; :CAL:COMM?">Auto-Cal Sequence</button>
+            <button type="button" class="chip" data-line='VSG:FREQ 2.441e9; POW -10.0; WAVE:GEN? "wf/ble2m",BT,"mode=ble2m;payload=prbs9;len=37"; PLAY:STAT ON'>VSG Synth &amp; Play</button>
+            <button type="button" class="chip" data-line="*IDN?; :HW:CAP?; :VSA:FREQ?; LOSS:EFF?; :FETC:WIFI:PASS?">Web Read-Only Safe</button>
+            <button type="button" class="chip" data-line="SYST:ERR?; :VSA:FREQ?">Pops Error Queue (Non-RO)</button>
+          </div>
+          <div class="filter-bar">
+            <input class="search-input" id="parserInput" type="text" value="VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; :WIFI:CONF 11BE,320,13,2; INIT; :FETC:WIFI:EVM?">
+          </div>
+          <div class="parser-out" id="parserOut"></div>
+        </div>
+
+        <!-- ==================== SECTION 2: COMMON, SYSTEM, LOGGING & HW ==================== -->
+        <h2 id="sec-sys">2. Common, System, Logging &amp; Hardware (<code>*</code> / <code>SYSTem:</code> / <code>HW:</code>)</h2>
+
+        <h3 id="sys-ieee">2.1 IEEE 488.2 Common Commands</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:28%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-idn">
+                <td class="scpi-cmd"><span class="scpi-req">*IDN?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns instrument identity: <code>Astrolabe,&lt;model_name&gt;,&lt;serial&gt;,1.0.0</code>.<br>Example: <code>Astrolabe,Virtual USRP X410,SIM-X410-0001,1.0.0</code>.</td>
+              </tr>
+              <tr id="cmd-cls">
+                <td class="scpi-cmd"><span class="scpi-req">*CLS</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Clears the IEEE 488.2 FIFO error queue of the <strong>current context</strong> (<code>GLOBAL</code> or current <code>INST&lt;n&gt;</code>) without touching sibling stations.</td>
+              </tr>
+              <tr id="cmd-rst">
+                <td class="scpi-cmd"><span class="scpi-req">*RST</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td><strong>Scoped instrument reset</strong>:
+                  <ul style="margin:6px 0 0;">
+                    <li>On <code>GLOBAL</code>: halts all TX, calls <code>HostEngine::reset()</code> to restore default VSA/VSG configs, and clears temporary cal overrides, spectrum cache, and standard params (committed calibration versions and fixture loss tables in <code>astrolabe_cal.db</code> are preserved).</li>
+                    <li>On <code>INST&lt;n&gt;</code>: stops TX <strong>only on this station&rsquo;s bound channels</strong>, resets private VSA/VSG state while keeping its channel bindings &amp; private fixture, and never disturbs sibling stations.</li>
+                  </ul>
+                </td>
+              </tr>
+              <tr id="cmd-opc">
+                <td class="scpi-cmd"><span class="scpi-req">*OPC</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Operation complete synchronization. Because Astrolabe executes SCPI commands synchronously in order, <code>*OPC?</code> returns <code>1</code> immediately once all prior commands complete.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sys-log">2.2 <code>SYSTem:</code> Error Queue, Station Identity &amp; 24-Hour Async Logger</h3>
+        <div class="callout warn">
+          <div class="callout-title">⚠️ Key Invariants: Logger Is OFF by Default; <code>SYST:ERR?</code> Is Not Read-Only</div>
+          <ul style="margin-bottom:0;">
+            <li><strong>Zero Hot-Path Overhead</strong>: <code>AsyncLogger</code> starts <strong>OFF</strong> by default (~0.3 ns relaxed atomic check). Toggle live via <code>SYST:LOG:STAT ON</code>; rotates strictly every <strong>24 hours UTC</strong> (<code>astrolabe_YYYY-MM-DD.log</code>), retains up to 14 files, and buffers up to 8,192 entries asynchronously.</li>
+            <li><strong><code>SYSTem:ERRor?</code> Pops the Queue</strong>: Locked Web Console sessions forbid <code>SYST:ERR?</code> so browser inspection never steals errors intended for the live ATE controller.</li>
+          </ul>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:30%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-syst-err">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">ERR</span><span class="scpi-opt">or</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-warn">POPS FIFO</span></td>
+                <td>Pops and returns the oldest queued error as <code>&lt;code&gt;,"&lt;message&gt;"</code>, or <code>0,"No error"</code> when empty. Queue capacity: <code>64</code> entries per context.</td>
+              </tr>
+              <tr id="cmd-syst-inst">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns active context binding: <code>&lt;inst_id&gt;,ch=&lt;c0+c1&gt;,port=&lt;port&gt;,fixture=&lt;fixture_id&gt;</code>.<br>Example: <code>INST1,ch=0,port=5101,fixture=DEFAULT</code> (alias: <code>ROUTe:INSTance?</code>).</td>
+              </tr>
+              <tr id="cmd-syst-std-list">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">STD</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns comma-separated registered standard &amp; C-ABI plugin prefixes, e.g. <code>ZIGB,WIFI,BT,GPRF</code>.</td>
+              </tr>
+              <tr id="cmd-syst-log-stat">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">ON|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Enables or disables global async logging (default <code>0</code> / OFF). Accepts <code>ON|OFF|1|0|TRUE|FALSE</code>; query returns <code>1</code> or <code>0</code>. Invalid boolean pushes <code>-108</code>.</td>
+              </tr>
+              <tr id="cmd-syst-log-lev">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">LEV</span><span class="scpi-opt">el</span> <span class="scpi-arg">&lt;lvl&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries log verbosity: <code>DEBUG</code> | <code>INFO</code> | <code>WARN</code> | <code>ERROR</code>. Invalid value pushes <code>-222</code>.</td>
+              </tr>
+              <tr id="cmd-syst-log-dir">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">DIR</span><span class="scpi-opt">ectory</span> <span class="scpi-arg">"&lt;path&gt;"</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries the log directory (auto-created if absent). Always quote paths.</td>
+              </tr>
+              <tr id="cmd-syst-log-rot">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">ROT</span><span class="scpi-opt">ate</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Forces an immediate log file rotation (in addition to automatic daily UTC 00:00 rotation).</td>
+              </tr>
+              <tr id="cmd-syst-log-status">
+                <td class="scpi-cmd"><span class="scpi-req">SYST</span><span class="scpi-opt">em</span>:<span class="scpi-req">LOG</span>:<span class="scpi-req">STATUS?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns logger telemetry: <code>enabled=&lt;0|1&gt;,level=&lt;lvl&gt;,dir=&lt;dir&gt;,file=&lt;file&gt;,written=&lt;n&gt;,dropped=&lt;n&gt;,rotations=&lt;n&gt;</code>.<br><em>Note: Use the full word <code>STATUS?</code> because the short form <code>SYST:LOG:STAT?</code> matches <code>STATe?</code> first (returning <code>1</code> or <code>0</code>).</em></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sys-hw">2.3 <code>HW:</code> Hardware Capabilities &amp; Loaded Standards</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:30%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Return Format &amp; Description</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-hw-cap">
+                <td class="scpi-cmd"><span class="scpi-req">HW</span>:<span class="scpi-req">CAP</span><span class="scpi-opt">abilities</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns hardware capabilities and active DSP engines:<br>
+                  <code>backend=&lt;b&gt;,model=&lt;m&gt;,serial=&lt;s&gt;,rx_ch=&lt;n&gt;,tx_ch=&lt;n&gt;,min_hz=&lt;f&gt;,max_hz=&lt;f&gt;,max_bw_hz=&lt;bw&gt;,flat_bw_hz=&lt;fbw&gt;,rx_gain_db=&lt;min&gt;..&lt;max&gt;,tx_gain_db=&lt;min&gt;..&lt;max&gt;,simd=&lt;simd&gt;,fft=&lt;fft&gt;</code><br>
+                  Example (Virtual X410): <code>rx_ch=4,tx_ch=4,min_hz=1000000,max_hz=7200000000,max_bw_hz=400000000,flat_bw_hz=320000000</code>.
+                </td>
+              </tr>
+              <tr id="cmd-hw-stan">
+                <td class="scpi-cmd"><span class="scpi-req">HW</span>:<span class="scpi-req">STAN</span><span class="scpi-opt">dards</span><span class="scpi-req">?</span><br><span class="scpi-req">HW</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns comma-separated registered standard prefixes (same as <code>SYST:STD:LIST?</code>; <code>HW:LIST?</code> is a supported alias), e.g. <code>GPRF,BT,WIFI,ZIGB</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 3: ROUTE, FIXTURES & MULTI-DUT ==================== -->
+        <h2 id="sec-route">3. Routing, Fixture Path-Loss &amp; Multi-DUT (<code>ROUTe:</code>)</h2>
+
+        <h3 id="route-fixture">3.1 Fixture Selection &amp; Port Loss Tables (<code>ROUTe:FIXTure</code> / <code>ROUTe:&lt;port&gt;:LOSS</code>)</h3>
+        <div class="callout danger">
+          <div class="callout-title">🚫 Direction Safety Rule: <code>ROUT:RX:LOSS</code> &amp; <code>ROUT:TX:LOSS</code> Are Rejected (<code>-113</code>)</div>
+          <p style="margin-bottom:0;">
+            Because &ldquo;RX&rdquo; and &ldquo;TX&rdquo; are notoriously ambiguous between DUT perspective and instrument perspective, Astrolabe explicitly rejects all <code>RX*</code> / <code>TX*</code> port tokens with <code>-113</code>. Always use instrument-role ports: <code>VSA&lt;n&gt;</code> (instrument receive), <code>VSG&lt;n&gt;</code> (instrument transmit), or shared bidirectional <code>PORT&lt;n&gt;</code> (where <code>n = channel_index + 1</code>, so channel 0 maps to <code>PORT1</code> / <code>VSA1</code> / <code>VSG1</code>). Unnumbered <code>PORT</code> / <code>VSA</code> / <code>VSG</code> automatically resolves to the active context&rsquo;s primary channel.
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 205" width="920" height="205" role="img" aria-label="Figure 3: Seven-Tier Fixture Path-Loss Resolution Precedence Cascade">
+            <text class="lbl-l" x="18" y="24">Effective Path-Loss Resolution Order (highest → lowest; piecewise-linear frequency interpolation with endpoint clamping)</text>
+
+            <rect class="box-brand" x="18" y="42" width="118" height="62"/>
+            <text class="lbl" x="77" y="65">1. Per-Test Arg</text>
+            <text class="mono-s" x="77" y="83">vsa_loss_db=</text>
+            <text class="sub" x="77" y="97">vsg_loss_db / loss</text>
+
+            <path class="arrow-brand" d="M 136 73 L 154 73" marker-end="url(#arrB)"/>
+            <rect class="box-purple" x="156" y="42" width="116" height="62"/>
+            <text class="lbl" x="214" y="65">2. Per-Ch List</text>
+            <text class="mono-s" x="214" y="83">VSA:LOSS c0,c1</text>
+            <text class="sub" x="214" y="97">MIMO per-antenna</text>
+
+            <path class="arrow" d="M 272 73 L 290 73" marker-end="url(#arr)"/>
+            <rect class="box-blue" x="292" y="42" width="112" height="62"/>
+            <text class="lbl" x="348" y="65">3. Scalar Override</text>
+            <text class="mono-s" x="348" y="83">VSA:LOSS 12.5</text>
+            <text class="sub" x="348" y="97">AUTO clears it</text>
+
+            <path class="arrow" d="M 404 73 L 422 73" marker-end="url(#arr)"/>
+            <rect class="box-ok" x="424" y="42" width="114" height="62"/>
+            <text class="lbl" x="481" y="65">4. Role Port</text>
+            <text class="mono-s" x="481" y="83">VSA&lt;n&gt; / VSG&lt;n&gt;</text>
+            <text class="sub" x="481" y="97">Split RX/TX path</text>
+
+            <path class="arrow" d="M 538 73 L 556 73" marker-end="url(#arr)"/>
+            <rect class="box-ok" x="558" y="42" width="106" height="62"/>
+            <text class="lbl" x="611" y="65">5. Shared Port</text>
+            <text class="mono-s" x="611" y="83">PORT&lt;n&gt;</text>
+            <text class="sub" x="611" y="97">Bidirectional cable</text>
+
+            <path class="arrow" d="M 664 73 L 682 73" marker-end="url(#arr)"/>
+            <rect class="box-warn" x="684" y="42" width="114" height="62"/>
+            <text class="lbl" x="741" y="65">6. Primary Port</text>
+            <text class="mono-s" x="741" y="83">VSA1/VSG1→PORT1</text>
+            <text class="sub" x="741" y="97">Channel fallback</text>
+
+            <path class="arrow" d="M 798 73 L 816 73" marker-end="url(#arr)"/>
+            <rect class="box" x="818" y="42" width="84" height="62"/>
+            <text class="lbl" x="860" y="65">7. Default</text>
+            <text class="mono-s" x="860" y="83">0.0 dB</text>
+            <text class="sub" x="860" y="97">No offset</text>
+
+            <rect class="box" x="18" y="124" width="884" height="66"/>
+            <text class="lbl-l" x="34" y="146">Sign Convention (positive loss_db = cable/fixture attenuation in dB, referenced to the DUT antenna plane):</text>
+            <text class="sub-l" x="34" y="166">• VSA Receive: P_DUT = P_VSA_port + loss_db (with 10 dB cable loss, −20 dBm at VSA port reports −10 dBm at DUT)</text>
+            <text class="sub-l" x="34" y="182">• VSG Transmit: P_VSG_port = P_target_DUT + loss_db (with 10 dB cable loss, targeting −20 dBm at DUT drives −10 dBm at VSG port)</text>
+          </svg>
+          <div class="diagram-caption">Figure 3: Seven-tier fixture loss resolution cascade and DUT reference-plane sign conventions.</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-route-inst">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns active context info: <code>&lt;inst_id&gt;,ch=&lt;c0+c1&gt;,port=&lt;port&gt;,fixture=&lt;fixture_id&gt;</code> (identical to <code>SYST:INST?</code>).</td>
+              </tr>
+              <tr id="cmd-route-fixt">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>[:<span class="scpi-req">SEL</span><span class="scpi-opt">ect</span>] <span class="scpi-arg">&lt;id&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Selects or queries the active fixture ID (uppercased, default <code>DEFAULT</code>). On <code>GLOBAL</code>, persisted to <code>astrolabe_cal.db</code> and hot-reloaded via RCU; on <code>INST&lt;n&gt;</code>, sets that station&rsquo;s private fixture override.</td>
+              </tr>
+              <tr id="cmd-route-fixt-list">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns sorted comma-separated list of all known fixture IDs (always includes the active fixture), e.g. <code>CAL_CABLE,DEFAULT,JIG_A</code>.</td>
+              </tr>
+              <tr id="cmd-route-fixt-cle">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">FIXT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span> [<span class="scpi-arg">&lt;id&gt;</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Clears all port loss entries for the specified fixture (or the active fixture if omitted) and refreshes the live snapshot immediately.</td>
+              </tr>
+              <tr id="cmd-route-loss-q">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS?</span> [<span class="scpi-arg">&lt;freq_hz&gt;</span>]</td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td><code>&lt;port&gt;</code> is <code>PORT&lt;n&gt;</code>, <code>VSA&lt;n&gt;</code>, <code>VSG&lt;n&gt;</code>, or shorthand <code>PORT</code>/<code>VSA</code>/<code>VSG</code>.<br>
+                  • With <code>&lt;freq_hz&gt;</code>: returns piecewise-linearly interpolated loss in dB (4 decimals), e.g. <code>2.5000</code>;<br>
+                  • Without argument: returns full stored table as <code>f1,l1,f2,l2,...</code>.
+                </td>
+              </tr>
+              <tr id="cmd-route-loss-tabl">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">TABL</span><span class="scpi-opt">e</span> <span class="scpi-arg">&lt;f1&gt;,&lt;l1&gt;[,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td><strong>Replaces</strong> the full frequency-loss table for <code>&lt;port&gt;</code> under the active fixture (must provide even pairs <code>&lt;freq_hz&gt;,&lt;loss_db&gt;</code> with <code>freq_hz ≥ 0</code>), persisting and hot-reloading immediately. Query returns <code>f1,l1,f2,l2,...</code>.</td>
+              </tr>
+              <tr id="cmd-route-loss-add">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">ADD</span> <span class="scpi-arg">&lt;f1&gt;,&lt;l1&gt;[,...]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td><strong>Upserts</strong> one or more <code>&lt;freq_hz&gt;,&lt;loss_db&gt;</code> points into <code>&lt;port&gt;</code> under the active fixture without removing other frequencies.</td>
+              </tr>
+              <tr id="cmd-route-loss-cle">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-arg">&lt;port&gt;</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span> [<span class="scpi-arg">ALL</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Clears loss entries for <code>&lt;port&gt;</code> in the active fixture, or across every fixture when <code>ALL</code> is passed.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="route-multidut">3.2 Multi-DUT Station Binding &amp; Shared-LO Parallel DDC (<code>ROUTe:INST*</code>)</h3>
+        <p>
+          Alongside multi-port/multi-subaddress isolation, a single <code>GLOBAL</code> controller can bind multiple DUT stations and trigger <code>ROUT:INST:PAR:RUN?</code>. When all stations use disjoint channels, identical sample rates and gain modes, fit within hardware <code>usable_flat_bw_hz</code>, and stay within ≤ 64M wideband samples and <code>decim ≤ 256</code>, <code>HostEngine</code> performs a <strong>single wideband multi-channel capture followed by parallel polyphase DDC + demodulation</strong>; otherwise it transparently serializes with an explanatory arbitration note.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-route-inst-bind">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-arg">&lt;n&gt;</span>:<span class="scpi-req">BIND</span> <span class="scpi-arg">&lt;ch0&gt;[,&lt;ch1&gt;,...]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Binds station <code>INST&lt;n&gt;</code> (<code>n ∈ [1, 64]</code>) to 1 or more 0-based physical channels (e.g. <code>ROUT:INST1:BIND 0</code> or 2×2 MIMO <code>ROUT:INST1:BIND 0,1</code>) and registers its isolated <code>InstContext</code>.</td>
+              </tr>
+              <tr id="cmd-route-inst-conf">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-arg">&lt;n&gt;</span>:<span class="scpi-req">CONF</span><span class="scpi-opt">ig</span> <span class="scpi-arg">&lt;STD&gt;,&lt;freq_hz&gt;[,"k=v;..."]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Configures station <code>INST&lt;n&gt;</code>&rsquo;s standard, center frequency (<code>&gt; 0</code> Hz), and semicolon-separated parameters (supports inline <code>fixture=&lt;id&gt;</code>).<br>Example: <code>ROUT:INST2:CONF WIFI,5.24e9,"mode=11ax;bw=20;mcs=7"</code>.</td>
+              </tr>
+              <tr id="cmd-route-inst-list">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span>:<span class="scpi-req">LIST?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Lists all configured stations separated by semicolons: <code>INST1:WIFI@5180000000;INST2:BT@2441000000</code>.</td>
+              </tr>
+              <tr id="cmd-route-inst-par-run">
+                <td class="scpi-cmd"><span class="scpi-req">ROUT</span><span class="scpi-opt">e</span>:<span class="scpi-req">INST</span><span class="scpi-opt">ance</span>:<span class="scpi-req">PAR</span><span class="scpi-opt">allel</span>:<span class="scpi-req">RUN</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Runs all bound stations using the shared-LO parallel DDC arbiter. Query returns <code>&lt;parallel_0_1&gt;,&lt;station_count&gt;,&lt;arbitration_note&gt;</code> (e.g. <code>1,2,Parallel Multi-DUT capture (shared LO window OK)</code>).<br>After completion, fetch results on <code>GLOBAL</code> via <code>FETC:INST1:POW?</code> / <code>FETC:INST2:EVM?</code>, or on each <code>INST&lt;n&gt;</code> endpoint via <code>FETC:&lt;STD&gt;:*</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 4: CALIBRATION ==================== -->
+        <h2 id="sec-cal">4. Atomic Hot-Calibration &amp; Saturation Knee Lock (<code>CALibration:</code>)</h2>
+
+        <div class="callout info">
+          <div class="callout-title">⚡ Zero-Restart RCU Calibration Architecture</div>
+          <p style="margin-bottom:0;">
+            Calibrate each physical hardware serial once prior to production deployment. Records persist per <code>(backend_type, device_serial)</code> inside SQLite3 WAL (<code>astrolabe_cal.db</code>) and auto-load on every startup. Individual calibration measurements accumulate in a <strong>staging buffer</strong> without perturbing live captures; invoking <code>CAL:COMM?</code> commits atomically and swaps an immutable 2D index snapshot via lock-free Epoch-RCU (<code>AtomicSnapshot&lt;T&gt;</code>) with <strong>zero restarts</strong>. Legacy ambiguous headers <code>CAL:RX:*</code> / <code>CAL:TX:*</code> are rejected with <code>-113</code> — always use <code>CAL:VSA:*</code> and <code>CAL:VSG:*</code>.
+          </p>
+        </div>
+
+        <div class="diagram-card">
+          <svg class="flow" viewBox="0 0 920 206" width="920" height="206" role="img" aria-label="Figure 4: Zero-Restart Atomic Calibration Workflow and Saturation Knee Detection">
+            <rect class="box-blue" x="16" y="34" width="150" height="72"/>
+            <text class="lbl" x="91" y="58">1. De-Embed Cable</text>
+            <text class="mono-s" x="91" y="76">ROUT:FIXT CAL_CABLE</text>
+            <text class="mono-s" x="91" y="92">ROUT:VSA1:LOSS:TABL</text>
+
+            <path class="arrow-brand" d="M 166 70 L 194 70" marker-end="url(#arrB)"/>
+
+            <rect class="box-brand" x="196" y="18" width="210" height="104"/>
+            <text class="lbl" x="301" y="42">2. Host-Driven Sweeps</text>
+            <text class="mono-s" x="301" y="62">CAL:VSA:MEAS? &lt;sg_dbm&gt;</text>
+            <text class="mono-s" x="301" y="80">CAL:VSG:CW ON → VSG:MEAS?</text>
+            <text class="mono-s" x="301" y="98">CAL:FREQ:MEAS? [&lt;off_hz&gt;]</text>
+            <text class="sub" x="301" y="114">Staged without disturbing live traffic</text>
+
+            <path class="arrow-brand" d="M 406 70 L 434 70" marker-end="url(#arrB)"/>
+
+            <rect class="box-warn" x="436" y="18" width="214" height="104"/>
+            <text class="lbl" x="543" y="42">3. Saturation Knee Guard</text>
+            <text class="sub" x="543" y="62">Compares ±5 MHz lower-gain points:</text>
+            <text class="sub" x="543" y="78">≥1 dB jump &amp; ≥45% slope loss</text>
+            <text class="sub" x="543" y="94">or ADC clip → drops point, locks ceiling</text>
+            <text class="mono-s" x="543" y="112">Returns ,SATURATED,&lt;max_gain&gt;</text>
+
+            <path class="arrow-ok" d="M 650 70 L 678 70" marker-end="url(#arrOk)"/>
+
+            <rect class="box-ok" x="680" y="24" width="224" height="92"/>
+            <text class="lbl" x="792" y="48">4. Commit &amp; RCU Hot-Swap</text>
+            <text class="mono-s" x="792" y="68">CAL:COMM? → new version</text>
+            <text class="sub" x="792" y="86">SQLite WAL + pre-indexed 2D tables</text>
+            <text class="sub" x="792" y="102">Atomic swap active on very next burst</text>
+
+            <rect class="box" x="16" y="140" width="888" height="50"/>
+            <text class="sub-l" x="32" y="162">• <strong>Discard &amp; Rollback</strong>: Call <code>CAL:CLE</code> to discard uncommitted staged points; call <code>CAL:ACT &lt;ver&gt;</code> to roll back live to any saved version.</text>
+            <text class="sub-l" x="32" y="180">• <strong>Runtime Ceiling Enforcement</strong>: Locked <code>rx_ceil</code> / <code>tx_ceil</code> tables guard production captures automatically (+0.25 dB UHD DSA quantization slack).</text>
+          </svg>
+          <div class="diagram-caption">Figure 4: End-to-end zero-restart 2D calibration loop with automatic compression knee detection and Epoch-RCU swap.</div>
+        </div>
+
+        <h3 id="cal-vsa">4.1 VSA Receive Calibration (<code>CALibration:VSA:*</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-vsa-loss">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries a calibration-only external cable loss override for VSA (dB). Pass <code>AUTO|TABLE|TABL|OFF</code> to follow the active fixture table. Query returns a number (4 decimals) or <code>AUTO</code>.</td>
+              </tr>
+              <tr id="cmd-cal-vsa-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns the effective external cable loss (dB, 4 decimals) applied during VSA calibration at the current <code>VSA:FREQ</code>.</td>
+              </tr>
+              <tr id="cmd-cal-vsa-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">&lt;sg_dbm&gt;[,&lt;loss&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td><strong>Host-driven VSA single-point auto-calibration</strong>: feed a known CW tone of <code>&lt;sg_dbm&gt;</code> from an external signal generator. Host captures raw uncalibrated IQ, computes <code>port_ref = sg_dbm - ext_loss_db</code> and <code>offset = port_ref - raw_dbm</code>, runs saturation knee detection, and stages the point. Supports named <code>gain=&lt;db&gt;</code> / <code>gain_db=&lt;db&gt;</code> and <code>AUTO</code> for optional args.<br>
+                  <strong>Query response (6 or 7 fields):</strong><br>
+                  • Linear region: <code>&lt;offset_db&gt;,&lt;raw_dbm&gt;,&lt;port_ref_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,LINEAR</code><br>
+                  • Saturation knee detected (non-fatal): <code>&lt;offset_db&gt;,&lt;raw_dbm&gt;,&lt;port_ref_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,SATURATED,&lt;max_linear_gain_db&gt;</code><br>
+                  <em>Note: Clipping on the initial gain point or signal &lt; thermal floor +10 dB returns <code>ERROR</code> and pushes <code>-222</code>.</em>
+                </td>
+              </tr>
+              <tr id="cmd-cal-vsa-poin">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">POIN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;ref&gt;[,&lt;raw&gt;[,&lt;ch&gt;]]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Manually stages one VSA 2D calibration point: <code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;port_ref_dbm&gt;[,&lt;raw_meas_dbm&gt;[,&lt;ch&gt;]]</code> (defaults: <code>raw=0</code>, <code>ch=primary VSA ch</code>).</td>
+              </tr>
+              <tr id="cmd-cal-vsa-offs">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSA</span>:<span class="scpi-req">OFFS</span><span class="scpi-opt">et</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;off_db&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Directly stages a known VSA power offset (dB): <code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;offset_db&gt;[,&lt;ch&gt;]</code>. Ideal for importing pre-characterized tables.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cal-vsg">4.2 VSG Transmit Calibration (<code>CALibration:VSG:*</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-vsg-loss">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries a calibration-only external cable loss override for VSG (dB); pass <code>AUTO|TABLE|TABL|OFF</code> to use the active fixture table.</td>
+              </tr>
+              <tr id="cmd-cal-vsg-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns effective external cable loss (dB, 4 decimals) applied during VSG calibration at current <code>VSG:FREQ</code>.</td>
+              </tr>
+              <tr id="cmd-cal-vsg-cw">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">CW</span> <span class="scpi-arg">ON|OFF[,&lt;off_hz&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Starts or stops a <strong>raw uncalibrated continuous CW tone</strong> (bypasses active TX calibration &amp; fixture loss). Optional <code>&lt;tone_offset_hz&gt;</code> must be within <code>±4.5 MHz</code> (10 MSps baseband); optional <code>&lt;gain_db&gt;</code> (or <code>gain=&lt;db&gt;</code>) locks TX hardware gain and is auto-inherited by subsequent <code>CAL:VSG:MEAS?</code> calls. Query returns <code>1</code> or <code>0</code>.</td>
+              </tr>
+              <tr id="cmd-cal-vsg-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">&lt;sa_dbm&gt;[,&lt;loss&gt;[,&lt;gain&gt;]]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td><strong>Host-driven VSG single-point auto-calibration</strong>: supply the reading from an external spectrum analyzer / power meter <code>&lt;sa_dbm&gt;</code>. Host adds <code>ext_loss_db</code> to obtain <code>port_actual = sa_dbm + ext_loss_db</code>, computes <code>offset = target_dbm - port_actual</code>, checks TX saturation knee, and stages the point. Supports named <code>gain=&lt;db&gt;</code> / <code>AUTO</code>.<br>
+                  <strong>Query response:</strong> <code>&lt;offset_db&gt;,&lt;port_actual_dbm&gt;,&lt;target_dbm&gt;,&lt;ext_loss_db&gt;,&lt;gain_db&gt;,LINEAR</code> or trailing <code>,SATURATED,&lt;max_linear_gain_db&gt;</code>.
+                </td>
+              </tr>
+              <tr id="cmd-cal-vsg-poin">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">POIN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;tgt&gt;,&lt;meas&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Manually stages a VSG 2D calibration point: <code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;target_dbm&gt;,&lt;port_meas_dbm&gt;[,&lt;ch&gt;]</code> (at least 4 args).</td>
+              </tr>
+              <tr id="cmd-cal-vsg-offs">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">VSG</span>:<span class="scpi-req">OFFS</span><span class="scpi-opt">et</span> <span class="scpi-arg">&lt;f&gt;,&lt;g&gt;,&lt;off_db&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Directly stages a known VSG power offset (dB): <code>&lt;freq_hz&gt;,&lt;gain_db&gt;,&lt;offset_db&gt;[,&lt;ch&gt;]</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cal-freq-iq">4.3 Frequency PPM, IQ/DC Compensation &amp; Version Lifecycle</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-cal-freq-meas">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span>:<span class="scpi-req">MEAS</span><span class="scpi-opt">ure</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;exp_off_hz&gt;</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Inject a reference CW tone at offset <code>expected_offset_hz</code> (default <code>0.0</code> Hz) from <code>VSA:FREQ</code>. Host estimates sub-Hz baseband frequency and stages <code>ppm = (expected - measured) / center_freq × 1e6</code>.<br>Query returns: <code>&lt;freq_ppm&gt;,&lt;measured_bb_hz&gt;</code> (6 and 3 decimals).</td>
+              </tr>
+              <tr id="cmd-cal-freq-ppm">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span>:<span class="scpi-req">PPM</span> <span class="scpi-arg">&lt;ppm&gt;</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Manually stages a crystal reference frequency offset (in ppm).</td>
+              </tr>
+              <tr id="cmd-cal-iqdc">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">IQDC</span> <span class="scpi-arg">&lt;dci&gt;,&lt;dcq&gt;,&lt;ph&gt;,&lt;gi&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Stages RX DC offset and 2×2 IQ imbalance coefficients: <code>dc_i</code>, <code>dc_q</code>, quadrature phase error <code>phase_rad</code> (rad), <code>gain_imbal</code>, optional <code>ch</code>.</td>
+              </tr>
+              <tr id="cmd-cal-txiqdc">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">TXIQ</span><span class="scpi-opt">dc</span> <span class="scpi-arg">&lt;dci&gt;,&lt;dcq&gt;,&lt;ph&gt;,&lt;gi&gt;[,&lt;ch&gt;]</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Stages TX IQ/DC pre-distortion coefficients: <code>dc_i</code>, <code>dc_q</code>, <code>phase_rad</code>, <code>gain_imbal</code>, optional <code>ch</code>.</td>
+              </tr>
+              <tr id="cmd-cal-cle">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">CLE</span><span class="scpi-opt">ar</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Discards all uncommitted staged calibration points without affecting the currently active version.</td>
+              </tr>
+              <tr id="cmd-cal-comm">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">COMM</span><span class="scpi-opt">it</span>[<span class="scpi-req">?</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Transactionally commits staged points to SQLite WAL, compiles a zero-allocation 2D index snapshot, and hot-swaps via Epoch-RCU. Query returns the new integer version (or <code>0</code> on error).</td>
+              </tr>
+              <tr id="cmd-cal-act">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">ACT</span><span class="scpi-opt">ivate</span> <span class="scpi-arg">&lt;version&gt;</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Activates or rolls back live to a historical calibration version in <code>astrolabe_cal.db</code> with zero restart.</td>
+              </tr>
+              <tr id="cmd-cal-stat">
+                <td class="scpi-cmd"><span class="scpi-req">CAL</span><span class="scpi-opt">ibration</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">us</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns active snapshot summary (or <code>uncalibrated</code>):<br>
+                  <code>ver=&lt;v&gt;,backend=&lt;b&gt;,model=&lt;m&gt;,vsa_pts=&lt;n&gt;,vsg_pts=&lt;n&gt;,rx_ceil=&lt;n&gt;,tx_ceil=&lt;n&gt;,fixture=&lt;f&gt;,fixture_pts=&lt;n&gt;,freq_ppm=&lt;ppm&gt;</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 5: VSA ==================== -->
+        <h2 id="sec-vsa">5. Vector Signal Analyzer (<code>VSA:</code>)</h2>
+
+        <h3 id="vsa-cmds">5.1 VSA Configuration, Triggering, Loss &amp; Segmented Spectrum Stitching</h3>
+        <p>
+          <code>VSA:*</code> controls receive center frequency, sample rate, analog bandwidth, reference level / manual RX gain, capture duration, multi-burst averaging count, trigger mode, MIMO channels, and wideband spectrum stitching. Defaults after startup or <code>*RST</code>: <code>2.412 GHz</code>, <code>10 MSps</code>, <code>10 MHz BW</code>, <code>REFL = 0 dBm</code>, <code>GAIN = AUTO</code>, <code>TIME = 0.001 s</code>, <code>COUNT = 1</code>, <code>TRIG = IMMEDIATE (-30 dBm)</code>, <code>MASK:STIT = AUTO</code>, <code>MASK:AGAI = 1</code>, <code>CHAN = 0</code>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:31%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Default / Range / Return Format &amp; Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-vsa-freq">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Default <code>2.412e9</code> Hz (must be <code>&gt; 0</code>, else <code>-222</code>). Query returns Hz with 2 decimals.</td>
+              </tr>
+              <tr id="cmd-vsa-srat">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">SRAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">&lt;sps&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Complex baseband sample rate (default <code>10e6</code> Sps, <code>&gt; 0</code>). Wi-Fi OFDM requires a <code>2^k</code> multiple (1×/2×/4×) of nominal BW; 802.11b requires an integer multiple of 11 MHz (22–176 MSps); Bluetooth requires ≥ 4× symbol rate (fractional cellular rates like 15.36/30.72/61.44 MSps are cubic-resampled automatically).</td>
+              </tr>
+              <tr id="cmd-vsa-bw">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">BAND</span><span class="scpi-opt">width</span> <span class="scpi-arg">&lt;hz&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">BW</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Analog IF/baseband filter bandwidth (default <code>10e6</code> Hz, <code>&gt; 0</code>). <code>VSA:BW</code> is an accepted short alias.</td>
+              </tr>
+              <tr id="cmd-vsa-refl">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">REFL</span><span class="scpi-opt">evel</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Expected input reference level at the DUT plane (default <code>0.0</code> dBm). When <code>VSA:GAIN</code> is <code>AUTO</code>, the HAL computes RX gain from <code>REFL</code> and checks <code>REFL + PAPR</code> peak headroom before capture. Query returns 3 decimals.</td>
+              </tr>
+              <tr id="cmd-vsa-gain">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">GAIN</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Locks explicit hardware RX analog gain (dB; must lie within hardware <code>rx_gain_db</code>, else <code>-222</code>), or passes <code>AUTO|OFF</code> to follow <code>VSA:REFL</code>. Manual gain skips pre-capture <code>REFL</code> bounds and relies on calibrated <code>rx_ceil</code> + post-capture ADC clipping checks. Query returns 2 decimals or <code>AUTO</code>.</td>
+              </tr>
+              <tr id="cmd-vsa-gain-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">GAIN</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns the effective hardware RX gain (dB, 2 decimals) — either the locked manual gain or the nominal gain derived from <code>VSA:REFL</code>.</td>
+              </tr>
+              <tr id="cmd-vsa-time">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CAPT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">TIME</span> <span class="scpi-arg">&lt;sec&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">TIME</span> <span class="scpi-arg">&lt;sec&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Capture duration in seconds (default <code>0.001</code> s = 1 ms, <code>&gt; 0</code>). Query returns 6 decimals.</td>
+              </tr>
+              <tr id="cmd-vsa-coun">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CAPT</span><span class="scpi-opt">ure</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;n&gt;</span><br><span class="scpi-req">VSA</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;n&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Multi-burst averaging count in <code>1..1024</code> (default <code>1</code>; out-of-range pushes <code>-222</code>). For <code>&gt; 1</code>, captures pipeline through a lock-free SPSC ring + parallel <code>ThreadPool</code> demodulators with physics-aware aggregation (Section 5.2).</td>
+              </tr>
+              <tr id="cmd-vsa-chan">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">CHAN</span><span class="scpi-opt">nels</span> <span class="scpi-arg">&lt;c0&gt;[,&lt;c1&gt;,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries 0-based RX channel list (e.g. <code>VSA:CHAN 0,1</code> for 2×2 MIMO).<br>
+                  <em>Station mapping</em>: On an isolated <code>INST&lt;n&gt;</code> context, logical indices <code>0..k-1</code> or assigned physical channels map safely to that station&rsquo;s hardware channels; accessing unassigned channels pushes <code>-222</code>.
+                </td>
+              </tr>
+              <tr id="cmd-vsa-loss">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO|&lt;c0&gt;,&lt;c1&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets VSA external path-loss override (dB):<br>
+                  • Single <code>AUTO|TABLE|TABL|OFF</code>: clears override and interpolates the active fixture loss table;<br>
+                  • Single number (e.g. <code>12.5</code>): uniform scalar override for all RX channels;<br>
+                  • Comma-separated list (e.g. <code>10.5,11.2</code> or <code>10.5,AUTO</code>): per-channel MIMO overrides aligned with <code>VSA:CHAN</code>.
+                </td>
+              </tr>
+              <tr id="cmd-vsa-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns effective external path loss (dB, 4 decimals) per active RX channel, comma-separated (e.g. <code>10.5000,11.2000</code>).</td>
+              </tr>
+              <tr id="cmd-vsa-trig-sour">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">TRIG</span><span class="scpi-opt">ger</span>[:<span class="scpi-req">SOUR</span><span class="scpi-opt">ce</span>] <span class="scpi-arg">&lt;src&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Selects capture trigger source (default <code>IMMEDIATE</code>):<br>
+                  • <code>IMMEDIATE</code> (aliases: <code>IMM</code>, <code>FREE</code>): immediate free-run capture;<br>
+                  • <code>RF_BURST</code> (aliases: <code>RFBURST</code>, <code>RFB</code>, <code>BURST</code>): envelope burst detector (extends capture up to 2× duration, capped at 50 ms / 64M samples; triggers via 16-sample sliding power with 16-sample pre-guard);<br>
+                  • <code>EXTERNAL</code> (alias: <code>EXT</code>): external hardware trigger.
+                </td>
+              </tr>
+              <tr id="cmd-vsa-trig-lev">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">TRIG</span><span class="scpi-opt">ger</span>:<span class="scpi-req">LEV</span><span class="scpi-opt">el</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td><code>RF_BURST</code> envelope trigger threshold at DUT plane (default <code>-30.0</code> dBm). Query returns 3 decimals.</td>
+              </tr>
+              <tr id="cmd-vsa-mask-stit">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span> <span class="scpi-arg">AUTO|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Controls automatic multi-segment spectrum stitching (accepts <code>AUTO|ON|1</code> or <code>OFF|0</code>, default <code>AUTO</code>). Setting <code>OFF</code> rejects spans wider than hardware <code>usable_flat_bw_hz</code>. Query returns <code>AUTO</code> or <code>OFF</code>.</td>
+              </tr>
+              <tr id="cmd-vsa-mask-agai">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">AGAI</span><span class="scpi-opt">n</span> <span class="scpi-arg">ON|OFF</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Outer-shoulder auto-gain boost during stitched sweeps (default <code>1</code> / ON): grants up to +20 dB extra RX gain (or −20 dB ref level) on out-of-band shoulder segments, clamped by calibrated <code>rx_ceil</code> to lower the noise floor without clipping the carrier. Query returns <code>1</code> or <code>0</code>.</td>
+              </tr>
+              <tr id="cmd-vsa-spec-stit">
+                <td class="scpi-cmd"><span class="scpi-req">VSA</span>:<span class="scpi-req">SPEC</span><span class="scpi-opt">trum</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;span&gt;[,&lt;rbw&gt;]</span>][,<span class="scpi-arg">loss_db=&lt;db&gt;</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Captures a wideband stitched Welch PSD centered at <code>VSA:FREQ</code> (defaults: <code>span = VSA:BW</code>, <code>rbw = 100 kHz</code>; optional named override <code>loss_db=</code> / <code>vsa_loss_db=</code> / <code>loss=</code>). Stores result for <code>FETC:SPEC:BIN?</code>.<br>Query returns: <code>&lt;n_segments&gt;,&lt;n_bins&gt;,&lt;peak_dbm&gt;</code> (e.g. <code>2,1200,-10.024</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="vsa-dr">5.2 Bidirectional Dynamic Range Guardrails &amp; Multi-Burst Averaging</h3>
+        <div class="card-grid">
+          <div class="info-card">
+            <h4>🛡️ Three-Stage RX Guardrails (IEEE 488.2 <code>-222</code>)</h4>
+            <ol style="margin-bottom:0; font-size:13.3px;">
+              <li><strong>Pre-Capture</strong>: Validates <code>REFL</code> bounds, <code>REFL + PAPR ≤ rx_max_peak_input_dbm</code> (in auto-gain mode), and hardware <code>typical_evm_floor_db ≤ signal.required_evm_floor_db</code> (e.g. blocks 4096-QAM −44 dB on a −38 dB B200).</li>
+              <li><strong>Calibrated Gain Ceiling</strong>: Rejects RX gain exceeding locked <code>rx_ceil</code> (+0.25 dB UHD step slack).</li>
+              <li><strong>Post-Capture</strong>: Verifies live ADC <code>is_saturated</code> flags, peak connector power, and that signal power clears both thermal and ADC quantization noise floors + required SNR, returning actionable <code>VSA:REFL</code> / <code>VSA:GAIN</code> recommendations in the error string.</li>
+            </ol>
+          </div>
+          <div class="info-card">
+            <h4>📊 Physics-Aware Aggregation (<code>VSA:COUNt &gt; 1</code>)</h4>
+            <ul style="margin-bottom:0; font-size:13.3px;">
+              <li><strong>Power in dBm</strong> (e.g. <code>POWER_RMS</code>): averaged in linear mW, then converted back via <code>10·log10()</code>.</li>
+              <li><strong>EVM dB &amp; %</strong>: <code>EVM_*_DB</code> averaged in linear power ratio; <code>EVM_*_PCT</code> aggregated via RMS <code>√(mean(v²))</code>.</li>
+              <li><strong>Peak metrics</strong> (<code>PEAK</code> / <code>MAX</code>): worst-case <code>max</code> across all bursts.</li>
+              <li><strong>Margins &amp; Mask Pass</strong> (<code>MARGIN</code> / <code>MASK_PASS</code>): worst-case <code>min</code>; overall <code>PASS</code> is logical AND across all bursts.</li>
+              <li><strong>Discrete fields</strong> (<code>DETECTED_*</code>): preserved from first burst; remaining quantities (e.g. <code>FREQ_ERROR</code>) use arithmetic mean.</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- ==================== SECTION 6: VSG ==================== -->
+        <h2 id="sec-vsg">6. Vector Signal Generator (<code>VSG:</code>)</h2>
+        <p>
+          <code>VSG:*</code> configures transmit frequency, DUT-plane power, manual TX gain, channels, external path loss, SigMF v1.2 waveform generation/loading, packet repeat count, and RF playback. Defaults: <code>2.412 GHz</code>, <code>POW = -20.0 dBm</code>, <code>GAIN = AUTO</code>, <code>PLAY:COUN = 0</code> (continuous), <code>CHAN = 0</code>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:32%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Defaults, Arguments &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-vsg-freq">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">FREQ</span><span class="scpi-opt">uency</span> <span class="scpi-arg">&lt;hz&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Transmit carrier frequency (default <code>2.412e9</code> Hz, <code>&gt; 0</code>). Query returns 2 decimals.</td>
+              </tr>
+              <tr id="cmd-vsg-pow">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">POW</span><span class="scpi-opt">er</span> <span class="scpi-arg">&lt;dbm&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Target average RF power at the DUT reference plane (default <code>-20.0</code> dBm). HAL adds effective VSG fixture loss and runs a 24-step monotonic bisection (&lt; 1e−5 dB error) against the 2D TX cal table with automatic high-PAPR digital backoff. Query returns 3 decimals.</td>
+              </tr>
+              <tr id="cmd-vsg-gain">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">GAIN</span> <span class="scpi-arg">&lt;db&gt;|AUTO</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Locks explicit hardware TX gain (dB; validated against <code>tx_gain_db</code>), or passes <code>AUTO|OFF</code> for closed-loop power control. Query returns 2 decimals or <code>AUTO</code>.</td>
+              </tr>
+              <tr id="cmd-vsg-gain-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">GAIN</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns effective nominal TX gain (dB, 2 decimals), incorporating <code>VSG:POW + effective_loss</code> in AUTO mode.</td>
+              </tr>
+              <tr id="cmd-vsg-chan">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">CHAN</span><span class="scpi-opt">nels</span> <span class="scpi-arg">&lt;c0&gt;[,&lt;c1&gt;,...]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries 0-based TX channel list. Respects station channel isolation on <code>INST&lt;n&gt;</code>.</td>
+              </tr>
+              <tr id="cmd-vsg-loss">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span> <span class="scpi-arg">&lt;db&gt;|AUTO|&lt;c0&gt;,&lt;c1&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries VSG external path-loss override (dB); mirrors <code>VSA:LOSS</code> (<code>AUTO|TABLE|TABL|OFF</code>, scalar, or MIMO per-channel list).</td>
+              </tr>
+              <tr id="cmd-vsg-loss-eff">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">LOSS</span>:<span class="scpi-req">EFF</span><span class="scpi-opt">ective</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns effective external path loss (dB, 4 decimals) per active TX channel, comma-separated.</td>
+              </tr>
+              <tr id="cmd-vsg-wave-gen">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">WAVE</span><span class="scpi-opt">form</span>:<span class="scpi-req">GEN</span><span class="scpi-opt">erate</span>[<span class="scpi-req">?</span>] <span class="scpi-arg">"&lt;path&gt;",&lt;STD&gt;[,"k=v;..."]</span></td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Synthesizes a compliant unit-RMS baseband waveform, writes a SigMF v1.2 pair (<code>&lt;stem&gt;.sigmf-meta</code> + <code>.sigmf-data</code>, <code>cf32_le</code>), and <strong>auto-loads it into the current context&rsquo;s VSG buffer</strong>. Query returns the written <code>.sigmf-meta</code> path.<br>Example: <code>VSG:WAVE:GEN? "./wf/eht320",WIFI,"std=11be;bw=320;mcs=13;nss=2;len=4096"</code></td>
+              </tr>
+              <tr id="cmd-vsg-wave-load">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">WAVE</span><span class="scpi-opt">form</span>:<span class="scpi-req">LOAD</span> <span class="scpi-arg">"&lt;path&gt;"</span></td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Loads an offline SigMF v1.2 waveform (pass stem, <code>.sigmf-meta</code>, or <code>.sigmf-data</code>; supports both <code>cf32_le</code> and <code>ci16_le</code>).</td>
+              </tr>
+              <tr id="cmd-vsg-play-coun">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">PLAY</span>:<span class="scpi-req">COUN</span><span class="scpi-opt">t</span> <span class="scpi-arg">&lt;0|N&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Repeat packet count: <code>0</code> = continuous loop (default); <code>N &gt; 0</code> = transmit exactly <code>N</code> packets and stop automatically (ideal for PER / RX sensitivity sweeps).</td>
+              </tr>
+              <tr id="cmd-vsg-play-stat">
+                <td class="scpi-cmd"><span class="scpi-req">VSG</span>:<span class="scpi-req">PLAY</span>:<span class="scpi-req">STAT</span><span class="scpi-opt">e</span> <span class="scpi-arg">ON|OFF[,&lt;STD&gt;][,"k=v;..."]</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Starts or stops RF transmission; query returns live hardware TX state (<code>1</code> or <code>0</code>).<br>
+                  • <strong><code>OFF</code> / <code>0</code></strong>: immediately increments per-channel <code>ch_stop_epoch</code> and sends an EOB mute packet without waiting on waveform synthesis locks (scoped to station channels on <code>INST&lt;n&gt;</code>).<br>
+                  • <strong><code>ON</code> / <code>1</code> source priority</strong>: (1) explicit <code>&lt;STD&gt;</code> arg (e.g. <code>VSG:PLAY:STAT ON,GPRF,"offset_hz=1e6"</code>) synthesizes &amp; plays on the fly; (2) otherwise plays the currently loaded waveform; (3) otherwise synthesizes a 0 Hz GPRF CW tone. Supports inline <code>vsg_loss_db=&lt;db|c0|c1&gt;</code> / <code>loss_db=</code> overrides.<br>
+                  <em>TX Guardrails</em>: Rejects analog gain &gt; <code>tx_ceil</code> (overload) or digital DAC backoff &gt; 30 dB below <code>tx_min_gain_db</code> (underload) with <code>-222</code>.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 7: STANDARDS ==================== -->
+        <h2 id="sec-std">7. Dynamic Standard Modules (<code>&lt;STD&gt;:</code>) &amp; Parameters</h2>
+        <p>
+          Every built-in standard (<code>GPRF</code>, <code>BT</code>, <code>WIFI</code>) and runtime-loaded external C-ABI plugin (e.g. <code>ZIGB</code>) registers under its own root SCPI prefix via <code>StandardRegistry</code> and exposes four uniform control commands.
+        </p>
+
+        <h3 id="std-common">7.1 Common Standard Commands</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">Command Syntax</th><th style="width:14%;">Mode / Access</th><th>Arguments, Return Format &amp; Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-std-mode">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">MODE</span> <span class="scpi-arg">&lt;mode&gt;</span><br><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">STAN</span><span class="scpi-opt">dard</span> <span class="scpi-arg">&lt;mode&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Sets or queries the primary <code>mode</code> parameter for <code>&lt;STD&gt;</code> (defaults to <code>AUTO</code> when unset). Examples: <code>BT:MODE EDR3</code>, <code>WIFI:MODE 11BE</code>, <code>GPRF:MODE GATED</code>.</td>
+              </tr>
+              <tr id="cmd-std-conf">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">CONF</span><span class="scpi-opt">ig</span> <span class="scpi-arg">&lt;args...&gt;</span></td>
+                <td><span class="badge b-both">SET·QRY</span><span class="badge b-ro">RO-SAFE(Q)</span></td>
+                <td>Stores persistent default parameters for <code>&lt;STD&gt;</code> in the current context (inherited by subsequent <code>INIT</code> calls). Accepts both <strong>positional shorthand</strong> and <strong><code>k=v</code> pairs</strong>:<br>
+                  • First 4 bare positional args map to <code>[0]=mode</code>, <code>[1]=bw</code>, <code>[2]=mcs</code>, <code>[3]=nss</code> (e.g. <code>WIFI:CONF 11BE,320,13,2</code>);<br>
+                  • Any <code>k=v</code> arg writes directly into the map (e.g. <code>WIFI:CONF 11AX,80,ru=242,ru_idx=0,gi=0.8</code>).<br>
+                  Query returns semicolon-separated pairs, e.g. <code>bw=320;mcs=13;mode=11BE;nss=2</code>.
+                </td>
+              </tr>
+              <tr id="cmd-std-init">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">INIT</span><span class="scpi-opt">iate</span> [<span class="scpi-arg">k=v,...</span>]</td>
+                <td><span class="badge b-set">SET</span></td>
+                <td>Triggers a VSA capture, dynamic range checks, and demodulation, caching results for <code>FETCh:&lt;STD&gt;:*</code>. Optional <code>k=v</code> args apply to this run only (including per-test <code>vsa_loss_db=&lt;db|c0|c1|AUTO&gt;</code>, <code>loss_db=</code>, <code>mcs=</code>, etc.).</td>
+              </tr>
+              <tr id="cmd-std-mask-stit">
+                <td class="scpi-cmd"><span class="scpi-arg">&lt;STD&gt;</span>:<span class="scpi-req">MASK</span>:<span class="scpi-req">STIT</span><span class="scpi-opt">ch</span>[<span class="scpi-req">?</span>] [<span class="scpi-arg">&lt;bw_mhz&gt;[,&lt;span_mhz&gt;[,&lt;rbw_hz&gt;]]</span>][,<span class="scpi-arg">k=v</span>]</td>
+                <td><span class="badge b-both">SET·QRY</span></td>
+                <td>Captures a wideband stitched spectrum and evaluates the standard&rsquo;s Spectral Emission Mask (SEM).<br>
+                  • Positional defaults: <code>bw_mhz = 80</code>, <code>span_mhz = bw_mhz</code> (note: <strong>MHz</strong>! E.g. 320 MHz Wi-Fi 7 over 960 MHz span → <code>WIFI:MASK:STIT? 320,960,100e3</code>), <code>rbw_hz = 100e3</code>;<br>
+                  • Accepts optional <code>k=v</code> overrides (e.g. <code>std=11be</code>, <code>vsa_loss_db=10.0</code>).<br>
+                  <strong>Query returns:</strong> <code>&lt;stitched_segments&gt;,&lt;pass_0_1&gt;,&lt;mask_margin_db&gt;,&lt;worst_offset_hz&gt;</code> (and updates spectrum cache for <code>FETC:SPEC:BIN?</code>).
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-gprf">7.2 GPRF Parameters (<code>GPRF:*</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Scope</th><th>Parameter Key</th><th>Valid Values / Default</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>RX Demod</td><td><code>mode</code></td><td>Continuous (default); <code>GATED</code> | <code>BURST</code></td><td>Computes <code>POWER_RMS</code> and <code>PAPR</code> over samples above the power gate threshold.</td></tr>
+              <tr><td>RX Demod</td><td><code>gate_dbm</code></td><td>Float dBm (default <code>peak − 20 dB</code> in gated mode)</td><td>Explicit power gate threshold; also emits <code>GATED_POWER_RMS</code> metric.</td></tr>
+              <tr><td>RX Demod</td><td><code>chan_bw_hz</code></td><td>Positive Hz (optional)</td><td>Enables Hann-windowed FFT integrated channel power and emits <code>CHANNEL_POWER</code>.</td></tr>
+              <tr><td>RX Guard</td><td><code>papr_db</code> / <code>min_snr_db</code> / <code>req_evm_db</code></td><td>Defaults: <code>0</code> / <code>10</code> / <code>-15</code> dB</td><td>Overrides signal dynamic-range requirements checked against hardware capabilities.</td></tr>
+              <tr><td>TX Wave</td><td><code>srate</code> / <code>duration_s</code></td><td>Defaults: <code>10e6</code> Sps / <code>0.001</code> s</td><td>Sample rate (≤ 1.28 GSps) and duration (≤ 1 s; total samples ≤ 33,554,432).</td></tr>
+              <tr><td>TX Wave</td><td><code>offset_hz</code> / <code>offset2_hz</code></td><td>Defaults: <code>0.0</code> / <code>1e6</code> Hz</td><td>Baseband CW tone offset(s); setting <code>offset2_hz</code> generates a unit-RMS dual-tone waveform.</td></tr>
+              <tr><td>TX Wave</td><td><code>tones</code> / <code>spacing_hz</code> / <code>mode</code></td><td><code>tones ∈ [1, 64]</code> (default <code>1</code>); <code>spacing_hz = 1e6</code>; <code>mode=DUAL|TWO_TONE</code></td><td>3–64 tones use Newman crest-factor-reducing phases, strictly normalized to unit-RMS.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-bt">7.3 Bluetooth Mode Aliases &amp; Parameters (<code>BT:*</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Parameter Key</th><th>Valid Values / Aliases (Case-Insensitive)</th><th>Default</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>mode</code></td>
+                <td>
+                  • <strong>Classic BR</strong>: <code>BR</code> / <code>DH1</code> / <code>DH5</code> / <code>1M</code> / <code>GFSK</code><br>
+                  • <strong>EDR 2M (π/4-DQPSK)</strong>: <code>EDR2</code> / <code>EDR</code> / <code>2DH1</code> / <code>2DH5</code> / <code>2M_EDR</code><br>
+                  • <strong>EDR 3M (8DPSK)</strong>: <code>EDR3</code> / <code>3DH1</code> / <code>3DH5</code> / <code>3M_EDR</code><br>
+                  • <strong>BLE 1M / 2M</strong>: <code>BLE</code> / <code>BLE1M</code> / <code>LE1M</code>; <code>BLE2M</code> / <code>LE2M</code><br>
+                  • <strong>BLE Coded (S=2/8)</strong>: <code>BLE_CODED_S2</code> / <code>CODEDS2</code>; <code>BLE_CODED_S8</code> / <code>CODEDS8</code>
+                </td>
+                <td><code>BLE1M</code></td>
+                <td>Shared across RX demodulation and TX synthesis. BLE Coded runs an 8-state Viterbi CI decoder and reports <code>CODING_SCHEME</code>.</td>
+              </tr>
+              <tr><td><code>payload</code> (TX)</td><td><code>PRBS9</code> (default); <code>11110000</code>/<code>0F</code>/<code>F0</code>/<code>F1</code> (Δf1); <code>1010</code>/<code>10101010</code>/<code>ALT</code>/<code>F2</code> (Δf2)</td><td><code>PRBS9</code></td><td>Standard Bluetooth RF-PHY test payload pattern.</td></tr>
+              <tr><td><code>len</code> (TX)</td><td>BLE: <code>1..255</code> B; BR/EDR: <code>1..4096</code> B</td><td><code>37</code></td><td>Payload length in bytes.</td></tr>
+              <tr><td><code>idle_us</code> (TX)</td><td><code>0..100000</code> μs</td><td><code>150.0</code></td><td>Inter-packet idle gap in microseconds.</td></tr>
+              <tr><td><code>srate</code> (TX)</td><td><code>[4×sym_rate, 128e6]</code> Sps</td><td>BLE2M: <code>16e6</code><br>Others: <code>8e6</code></td><td>Supports fractional rates (15.36 / 30.72 / 61.44 MSps) via Catmull-Rom cubic resampling.</td></tr>
+              <tr><td><code>whiten</code> (TX)</td><td><code>1</code> / <code>TRUE</code> (off: <code>0</code>)</td><td><code>0</code></td><td>Enables BLE channel-19 data whitening.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-wifi">7.4 Wi-Fi 1–7 Aliases &amp; Parameters (<code>WIFI:*</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Parameter Key</th><th>Valid Values / Aliases</th><th>Default</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>mode</code> / <code>std</code></td>
+                <td>
+                  • <code>AUTO</code> (blind RX auto-detection across 11b–11be)<br>
+                  • <code>11B</code> / <code>802.11B</code> / <code>B</code> / <code>DSSS</code> / <code>CCK</code><br>
+                  • <code>11A</code> / <code>11G</code> / <code>11AG</code> / <code>NONHT</code> / <code>LEGACY</code><br>
+                  • <code>11N</code> / <code>HT</code> · <code>11AC</code> / <code>VHT</code> · <code>11AX</code> / <code>HE</code> · <code>11BE</code> / <code>EHT</code>
+                </td>
+                <td>RX: <code>AUTO</code><br>TX: <code>11AC</code></td>
+                <td>In <code>AUTO</code> mode, RX decodes L-SIG/RL-SIG/HT-SIG/VHT-SIG/HE-SIG/U-SIG+EHT-SIG blindly to infer standard, BW, MCS, and NSS.</td>
+              </tr>
+              <tr><td><code>bw</code></td><td><code>20</code> | <code>40</code> | <code>80</code> | <code>160</code> | <code>320</code> (MHz)</td><td><code>20</code></td><td>OFDM channel bandwidth (320 MHz for 11be; stitched SEM defaults to 80 MHz).</td></tr>
+              <tr><td><code>mcs</code></td><td>11a/g: <code>0..7</code>; 11n: <code>0..31</code>; 11ac: <code>0..9</code>; 11ax: <code>0..11</code>; 11be: <code>0..13</code> (MCS12/13=4096-QAM); 11b: <code>0..3</code> (1/2/5.5/11 Mbps)</td><td><code>7</code></td><td>Modulation &amp; coding index. Passing <code>mcs</code> on RX also tightens the dynamic range guardrail&rsquo;s <code>required_evm_floor_db</code> (e.g. −44 dB for MCS 12/13).</td></tr>
+              <tr><td><code>rate</code> (11b TX)</td><td><code>1</code> | <code>2</code> | <code>5.5</code> | <code>11</code> (Mbps)</td><td><code>11.0</code></td><td>802.11b DSSS/CCK data rate (takes precedence over <code>mcs</code>).</td></tr>
+              <tr><td><code>nss</code></td><td><code>1</code> | <code>2</code> | <code>3</code> | <code>4</code></td><td><code>1</code> (inferred from MCS on 11n)</td><td>Number of spatial streams (must align with active <code>VSA:CHAN</code> / <code>VSG:CHAN</code>).</td></tr>
+              <tr><td><code>gi</code></td><td>11n/ac: <code>0.8</code> | <code>0.4</code> (<code>short</code>); 11ax/be: <code>0.8</code> | <code>1.6</code> | <code>3.2</code> (μs)</td><td>11ax/be: <code>1.6</code><br>Others: <code>0.8</code></td><td>Guard interval (cyclic prefix) duration.</td></tr>
+              <tr><td><code>ltf</code> (11ax/be)</td><td><code>1</code> | <code>2</code> | <code>4</code></td><td>Auto per GI</td><td>HE/EHT-LTF compression factor (1× LTF is disallowed for HE-MU PPDUs).</td></tr>
+              <tr><td><code>coding</code></td><td><code>BCC</code> | <code>LDPC</code></td><td>11ax/be: <code>LDPC</code><br>Others: <code>BCC</code></td><td>Channel FEC (supports punctured BCC Viterbi and all 12 IEEE Annex F 648/1296/1944 QC-LDPC matrices + HE/EHT <code>D_TM</code> tone mapping).</td></tr>
+              <tr><td><code>ru</code> / <code>ru_idx</code></td><td><code>ru</code>: <code>26</code> | <code>52</code> | <code>106</code> | <code>242</code> | <code>484</code> | <code>996</code>; <code>ru_idx</code>: 0-based RU index</td><td><code>0</code> (full BW)</td><td>11ax / 11be Partial-RU OFDMA allocation (HE-MU and HE-TB).</td></tr>
+              <tr><td><code>ppdu</code> (11ax TX)</td><td><code>SU</code> | <code>MU</code>/<code>HE_MU</code> | <code>TB</code>/<code>HE_TB</code></td><td>Auto</td><td>Selects 11ax PPDU frame format (160 MHz HE-MU requires an explicit partial RU).</td></tr>
+              <tr><td><code>paid</code> (11ac TX)</td><td><code>0..511</code></td><td><code>0</code></td><td>VHT-SIG-A Partial AID.</td></tr>
+              <tr><td><code>len</code> / <code>idle_us</code> / <code>srate</code></td><td>11a/g: <code>1..4091</code> B; 11n: <code>1..65531</code> B; 11ac/ax/be: <code>1..65535</code> B; 11b: <code>1..8192</code> B; <code>idle_us ∈ [0, 100000]</code></td><td>OFDM: <code>256</code> B / <code>20</code> μs / nominal BW<br>11b: <code>128</code> B / <code>50</code> μs / <code>44e6</code></td><td>OFDM <code>srate</code> must be a power-of-2 multiple of nominal BW (≤ 1.28 GSps); 11b <code>srate</code> must be an integer multiple of 11 MHz (22–176 MSps).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-zigb">7.5 External Pure-C11 Plugin Example: Zigbee (<code>ZIGB:*</code>)</h3>
+        <p>
+          Launching with <code>--plugins-dir ./build/default/plugins</code> dynamically loads <code>plugins/sample_zigbee</code> (zero C++ runtime linkage; IEEE 802.15.4 2.4 GHz O-QPSK demodulator). Supported parameters via <code>ZIGB:CONF</code> or <code>ZIGB:INIT</code>:
+        </p>
+        <ul>
+          <li><code>max_evm_pct</code>: pass limit in % (default <code>35.0</code> %, IEEE 802.15.4 §12.3.4);</li>
+          <li><code>max_freq_err_hz</code>: pass limit for <code>|FREQ_ERROR|</code> in Hz (default <code>98000.0</code> Hz ≈ 40 ppm at 2.45 GHz);</li>
+          <li><code>require_mod</code>: set to <code>1</code> to fail unmodulated CW tones by requiring phase-modulation variance (default <code>0</code>).</li>
+        </ul>
+
+        <!-- ==================== SECTION 8: FETCH ==================== -->
+        <h2 id="sec-fetch">8. Result &amp; Binary Trace Fetching (<code>FETCh:</code>)</h2>
+        <p>
+          Every query in the <code>FETCh:</code> subtree is strictly <code>RO-SAFE</code> and reads cached results without triggering a new capture. <code>&lt;TARGET&gt;</code> can be any registered standard prefix (<code>GPRF</code>, <code>BT</code>, <code>WIFI</code>, <code>ZIGB</code>) or — on <code>GLOBAL</code> after <code>ROUT:INST:PAR:RUN?</code> — a station ID (<code>INST1</code>, <code>INST2</code>, …). If no result is cached yet, scalar fetches return <code>NAN</code> (binary spectrum returns <code>#10</code>) and push error <code>-230</code>.
+        </p>
+
+        <h3 id="fetch-cmds">8.1 Composite Shortcuts &amp; Binary Block Queries</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:33%;">Command Syntax</th><th style="width:12%;">Access</th><th>Return Format &amp; Field Order</th></tr>
+            </thead>
+            <tbody>
+              <tr id="cmd-fetc-spec-bin">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-req">SPEC</span><span class="scpi-opt">trum</span>:<span class="scpi-req">BIN</span><span class="scpi-opt">ary</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns the last stitched spectrum (<code>VSA:SPEC:STIT?</code> or <code>&lt;STD&gt;:MASK:STIT?</code>) as an IEEE 488.2 definite-length binary block <code>#&lt;d&gt;&lt;len&gt;&lt;float32_le[]&gt;</code> in dBm (4 bytes/bin). Empty cache emits <code>#10</code> + <code>-230</code>.</td>
+              </tr>
+              <tr id="cmd-fetc-pass">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">PASS?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Overall verdict: <code>1</code> (PASS) or <code>0</code> (FAIL).</td>
+              </tr>
+              <tr id="cmd-fetc-summ">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">SUMM</span><span class="scpi-opt">ary</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Comma-separated numeric values of all metrics in standard order (6 decimals) for fast ATE parsing.</td>
+              </tr>
+              <tr id="cmd-fetc-all">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">ALL?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Human-readable labeled list: <code>NAME1=val1 unit1,NAME2=val2 unit2,...</code>.</td>
+              </tr>
+              <tr id="cmd-fetc-cons">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">TRAC</span><span class="scpi-opt">e</span>:<span class="scpi-req">CONS</span><span class="scpi-opt">tellation</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Returns equalized constellation symbols as an IEEE 488.2 binary block containing interleaved little-endian <code>float32</code> pairs <code>(I0, Q0, I1, Q1, ...)</code> (8 bytes/symbol).</td>
+              </tr>
+              <tr id="cmd-fetc-pow">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">POW</span><span class="scpi-opt">er</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>• GPRF / Wi-Fi / Zigbee: <code>&lt;POWER_RMS&gt;,&lt;POWER_PEAK&gt;,&lt;PAPR&gt;</code> (3 values, 4 decimals; <code>0.0000</code> if PAPR absent);<br>• Bluetooth: <code>&lt;POWER_AVG&gt;,&lt;POWER_PEAK&gt;</code> (2 values, 4 decimals).</td>
+              </tr>
+              <tr id="cmd-fetc-ferr">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">FERR</span><span class="scpi-opt">or</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Carrier frequency error in Hz (4 decimals): returns <code>FREQ_ERROR</code> if present, otherwise Bluetooth GFSK <code>FREQ_OFFSET</code> (ICFT).</td>
+              </tr>
+              <tr id="cmd-fetc-mod">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">MOD</span><span class="scpi-opt">ulation</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Bluetooth GFSK modulation 4-tuple: <code>&lt;DELTA_F1_AVG&gt;,&lt;DELTA_F2_AVG&gt;,&lt;DELTA_F2_F1_RATIO&gt;,&lt;DELTA_F2_PASS_PCT&gt;</code>.</td>
+              </tr>
+              <tr id="cmd-fetc-devm">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">DEVM?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Bluetooth EDR differential EVM 3-tuple (%): <code>&lt;DEVM_RMS_PCT&gt;,&lt;DEVM_PEAK_PCT&gt;,&lt;DEVM_99_PCT&gt;</code>.</td>
+              </tr>
+              <tr id="cmd-fetc-evm">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">EVM?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Wi-Fi EVM 3-tuple: <code>&lt;EVM_RMS_DB&gt;,&lt;EVM_RMS_PCT&gt;,&lt;EVM_PEAK_DB&gt;</code> (4 decimals).</td>
+              </tr>
+              <tr id="cmd-fetc-phas">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">PHAS</span><span class="scpi-opt">e</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Wi-Fi phase error 2-tuple (deg): <code>&lt;PHASE_ERROR_RMS&gt;,&lt;PHASE_ERROR_PEAK&gt;</code>.</td>
+              </tr>
+              <tr id="cmd-fetc-mask">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">MASK?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Spectral mask 2-tuple: <code>&lt;MASK_PASS_0_1&gt;,&lt;MASK_MARGIN_DB&gt;</code> (3 decimals; positive margin = passing).</td>
+              </tr>
+              <tr id="cmd-fetc-acp">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-req">ACP?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td>Bluetooth adjacent channel power 2-tuple (dBm): <code>&lt;ACP_ADJ1&gt;,&lt;ACP_ADJ2&gt;</code> (±2 MHz / ±3 MHz).</td>
+              </tr>
+              <tr id="cmd-fetc-metric">
+                <td class="scpi-cmd"><span class="scpi-req">FETC</span><span class="scpi-opt">h</span>:<span class="scpi-arg">&lt;TARGET&gt;</span>:<span class="scpi-arg">&lt;METRIC_NAME&gt;</span><span class="scpi-req">?</span></td>
+                <td><span class="badge b-qry">QUERY</span><span class="badge b-ro">RO-SAFE</span></td>
+                <td><strong>Direct metric lookup</strong> (6 decimals), e.g. <code>FETC:WIFI:PAYLOAD_CRC_PASS?</code>, <code>FETC:WIFI:EVM_STREAM0_DB?</code>, <code>FETC:BT:OMEGA_I?</code>, <code>FETC:GPRF:CHANNEL_POWER?</code>. Unknown metric returns <code>NAN</code> and pushes <code>-113</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="fetch-metrics">8.2 Master Metric Dictionary (for <code>FETC:&lt;TARGET&gt;:&lt;METRIC_NAME&gt;?</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:18%;">Standard / PHY</th><th>Direct Fetchable Metric Names (and Units)</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>GPRF</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>PAPR</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>GATED_POWER_RMS</code> (dBm, when gated), <code>CHANNEL_POWER</code> (dBm, when <code>chan_bw_hz</code> set)</td>
+              </tr>
+              <tr>
+                <td><strong>BT GFSK</strong><br><span style="font-size:11.5px; color:var(--ink-3);">BR / BLE 1M / 2M / Coded</span></td>
+                <td><code>POWER_AVG</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>POWER_DENSITY</code> (dBm/100kHz), <code>BW_20DB</code> (Hz), <code>ACP_ADJ1</code> (dBm), <code>ACP_ADJ2</code> (dBm), <code>FREQ_OFFSET</code> (Hz), <code>FREQ_DRIFT</code> (Hz), <code>FREQ_DRIFT_RATE</code> (Hz/50us), <code>DELTA_F1_AVG</code> (Hz), <code>DELTA_F2_AVG</code> (Hz), <code>DELTA_F2_MAX</code> (Hz), <code>DELTA_F2_F1_RATIO</code>, <code>DELTA_F2_PASS_PCT</code> (%), <code>CODING_SCHEME</code> (2 or 8, BLE Coded only)</td>
+              </tr>
+              <tr>
+                <td><strong>BT EDR</strong><br><span style="font-size:11.5px; color:var(--ink-3);">EDR2 / EDR3</span></td>
+                <td><code>POWER_AVG</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>GFSK_POWER</code> (dBm), <code>DPSK_POWER</code> (dBm), <code>EDR_REL_POWER</code> (dB), <code>OMEGA_I</code> (Hz), <code>OMEGA_0</code> (Hz), <code>OMEGA_TOTAL</code> (Hz), <code>DEVM_RMS_PCT</code> (%), <code>DEVM_PEAK_PCT</code> (%), <code>DEVM_99_PCT</code> (%), <code>ACP_ADJ1</code> (dBm), <code>ACP_ADJ2</code> (dBm)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi 11b</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>EVM_RMS_DB</code> (dB), <code>EVM_RMS_PCT</code> (%), <code>EVM_PEAK_DB</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>PHASE_ERROR_RMS</code> (deg), <code>PHASE_ERROR_PEAK</code> (deg), <code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi OFDM</strong><br><span style="font-size:11.5px; color:var(--ink-3);">11a/g/n/ac/ax/be</span></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>EVM_RMS_DB</code> (dB), <code>EVM_RMS_PCT</code> (%), <code>EVM_PEAK_DB</code> (dB), <code>FREQ_ERROR</code> (Hz), <code>CLK_ERROR_PPM</code> (ppm), <code>PHASE_ERROR_RMS</code> (deg), <code>PHASE_ERROR_PEAK</code> (deg), <code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>SPECTRAL_FLATNESS</code> (dB), <code>LO_LEAKAGE</code> (dB), <code>DETECTED_BW_MHZ</code> (MHz), <code>DETECTED_MCS</code>, <code>DETECTED_NSS</code>, <code>SIG_CRC_PASS</code> (0/1), <code>PAYLOAD_CRC_PASS</code> (0/1), <code>EVM_STREAM0_DB</code>..<code>EVM_STREAM3_DB</code> (dB)</td>
+              </tr>
+              <tr>
+                <td><strong>Wi-Fi Stitched Mask</strong></td>
+                <td><code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>MASK_WORST_OFFSET</code> (Hz), <code>MASK_REF_PEAK</code> (dBm), <code>STITCHED_SEGMENTS</code></td>
+              </tr>
+              <tr>
+                <td><strong>Zigbee (C-ABI)</strong></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>FREQ_ERROR</code> (Hz), <code>EVM_RMS_PCT</code> (%)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ==================== SECTION 9: RECIPES ==================== -->
+        <h2 id="sec-recipes">9. Production Recipes (PyVISA &amp; Raw TCP)</h2>
+
+        <h3>Recipe 1: Wi-Fi 7 320 MHz 4096-QAM 2×2 MIMO over HiSLIP 1.1 + Binary Constellation</h3>
+        <div class="pre-wrap"><pre><code><span class="c-kw">import</span> pyvisa
+
+rm = pyvisa.ResourceManager(<span class="c-str">"@py"</span>)
+inst = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip0::INSTR"</span>)
+inst.timeout = 10000
+
+<span class="c-fn">print</span>(<span class="c-str">"IDN:"</span>, inst.query(<span class="c-str">"*IDN?"</span>).strip())
+
+<span class="c-cmt"># 1. Configure 2x2 MIMO 6 GHz 320 MHz VSA &amp; VSG (using --loopback or external DUT)</span>
+inst.write(<span class="c-str">"VSA:FREQ 6.265e9; SRAT 320e6; BW 320e6; REFL 5; TIME 0.00025; CHAN 0,1"</span>)
+inst.write(<span class="c-str">"VSG:FREQ 6.265e9; POW -10.0; CHAN 0,1"</span>)
+meta_path = inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/eht320_2x2",WIFI,"std=11be;bw=320;mcs=13;nss=2;gi=0.8;len=8192;srate=320e6;idle_us=30"'</span>).strip()
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON"</span>)
+
+<span class="c-cmt"># 2. Blind auto-demodulate and fetch overall EVM, per-stream EVM, and PSDU FCS-32</span>
+inst.write(<span class="c-str">"WIFI:MODE AUTO; :WIFI:INIT mcs=13"</span>)
+evm_db, evm_pct, evm_pk = inst.query(<span class="c-str">"FETC:WIFI:EVM?"</span>).strip().split(<span class="c-str">","</span>)
+s0 = inst.query(<span class="c-str">"FETC:WIFI:EVM_STREAM0_DB?"</span>).strip()
+s1 = inst.query(<span class="c-str">"FETC:WIFI:EVM_STREAM1_DB?"</span>).strip()
+crc_ok = inst.query(<span class="c-str">"FETC:WIFI:PAYLOAD_CRC_PASS?"</span>).strip()
+<span class="c-fn">print</span>(f<span class="c-str">"EVM={evm_db} dB ({evm_pct}%), S0={s0} dB, S1={s1} dB, CRC={crc_ok}"</span>)
+
+<span class="c-cmt"># 3. Fetch IEEE 488.2 binary constellation (little-endian interleaved float32: I, Q)</span>
+iq_vals = inst.query_binary_values(<span class="c-str">"FETC:WIFI:TRAC:CONS?"</span>, datatype=<span class="c-str">"f"</span>, is_big_endian=False)
+points = <span class="c-fn">list</span>(<span class="c-fn">zip</span>(iq_vals[0::2], iq_vals[1::2]))
+<span class="c-fn">print</span>(f<span class="c-str">"Constellation symbols: {len(points)}, first={points[0]}"</span>)
+
+inst.write(<span class="c-str">"VSG:PLAY:STAT OFF"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Error queue:"</span>, inst.query(<span class="c-str">"SYST:ERR?"</span>).strip())</code></pre></div>
+
+        <h3>Recipe 2: Stepped-Gain Auto-Calibration with Saturation Knee Handling &amp; RCU Hot-Swap</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># External SG outputs -10 dBm through a 10.0 dB calibration cable at 5.18 GHz (-20 dBm at VSA port)</span>
+inst.write(<span class="c-str">"ROUT:FIXT CAL_CABLE; :ROUT:VSA1:LOSS:TABL 5.18e9,10.0; :ROUT:VSG1:LOSS:TABL 5.18e9,8.0"</span>)
+inst.write(<span class="c-str">"VSA:FREQ 5.18e9; SRAT 10e6; BW 10e6; TIME 0.002"</span>)
+
+<span class="c-cmt"># 1. Sweep RX gain smoothly; advance to next frequency as soon as saturation knee locks</span>
+<span class="c-kw">for</span> gain_db <span class="c-kw">in</span> <span class="c-fn">range</span>(0, 75, 5):
+    parts = inst.query(f<span class="c-str">"CAL:VSA:MEAS? -10.0,AUTO,{gain_db}"</span>).strip().split(<span class="c-str">","</span>)
+    <span class="c-kw">if</span> parts[5] == <span class="c-str">"SATURATED"</span>:
+        <span class="c-fn">print</span>(f<span class="c-str">"Linear knee reached! Locked rx_ceil = {parts[6]} dB; advancing frequency"</span>)
+        <span class="c-kw">break</span>
+    <span class="c-fn">print</span>(f<span class="c-str">"gain={gain_db} dB -> offset={parts[0]} dB (LINEAR)"</span>)
+
+<span class="c-cmt"># 2. Sub-Hz reference crystal frequency PPM calibration (+1250 Hz expected offset)</span>
+ppm, bb_hz = inst.query(<span class="c-str">"CAL:FREQ:MEAS? 1250.0"</span>).strip().split(<span class="c-str">","</span>)
+
+<span class="c-cmt"># 3. VSG TX calibration: emit raw CW and feed external SA reading</span>
+inst.write(<span class="c-str">"VSG:FREQ 5.18e9; POW -10.0; :CAL:VSG:CW ON,0,50.0"</span>)
+sa_reading_dbm = -19.5  <span class="c-cmt"># Read from external spectrum analyzer or power meter</span>
+vsg_resp = inst.query(f<span class="c-str">"CAL:VSG:MEAS? {sa_reading_dbm}"</span>).strip()
+inst.write(<span class="c-str">"CAL:VSG:CW OFF"</span>)
+
+<span class="c-cmt"># 4. Commit atomically (zero restart) and switch back to production fixture</span>
+new_ver = inst.query(<span class="c-str">"CAL:COMM?"</span>).strip()
+inst.write(<span class="c-str">"ROUT:FIXT DEFAULT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Active version:"</span>, new_ver, <span class="c-str">"Summary:"</span>, inst.query(<span class="c-str">"CAL:STAT?"</span>).strip())</code></pre></div>
+
+        <h3>Recipe 3: Multi-Fixture Loss Tables &amp; MIMO Per-Channel Loss Overrides</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># Select production fixture JIG_A and populate 2 MIMO RX port loss tables</span>
+inst.write(<span class="c-str">"ROUT:FIXT JIG_A"</span>)
+inst.write(<span class="c-str">"ROUT:VSA1:LOSS:TABL 2.4e9,1.2,5.18e9,2.5,6.0e9,3.8"</span>)
+inst.write(<span class="c-str">"ROUT:VSA2:LOSS:TABL 2.4e9,1.4,5.18e9,2.8,6.0e9,4.1"</span>)
+
+<span class="c-cmt"># Query piecewise-linear interpolated loss at 5.59 GHz</span>
+<span class="c-fn">print</span>(<span class="c-str">"VSA1 @ 5.59 GHz:"</span>, inst.query(<span class="c-str">"ROUT:VSA1:LOSS? 5.59e9"</span>).strip())
+
+<span class="c-cmt"># Override ch 0 manually to 5.0 dB while keeping ch 1 on the fixture table</span>
+inst.write(<span class="c-str">"VSA:FREQ 5.18e9; CHAN 0,1; LOSS 5.0,AUTO"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Effective per-ch loss:"</span>, inst.query(<span class="c-str">"VSA:LOSS:EFF?"</span>).strip())  <span class="c-cmt"># 5.0000,2.8000</span>
+
+<span class="c-cmt"># One-shot per-test MIMO override using '|' separator (does not mutate persistent config)</span>
+inst.write(<span class="c-str">"WIFI:INIT vsa_loss_db=6.0|6.5"</span>)</code></pre></div>
+
+        <h3>Recipe 4: Two Multi-DUT Parallel Testing Architectures</h3>
+        <div class="card-grid">
+          <div class="info-card">
+            <h4>Mode A: Isolated Station Ports / HiSLIP Subaddresses</h4>
+            <div class="pre-wrap"><pre><code><span class="c-cmt"># Launch: astrolabe-host --inst-base-port 5101 --hislip-port 4880</span>
+<span class="c-cmt"># Connect 4 ATE threads to :5101..:5104 or hislip1..hislip4</span>
+s1 = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip1::INSTR"</span>)
+s2 = rm.open_resource(<span class="c-str">"TCPIP::127.0.0.1::hislip2::INSTR"</span>)
+<span class="c-fn">print</span>(s1.query(<span class="c-str">"SYST:INST?"</span>))  <span class="c-cmt"># INST1,ch=0,port=5101,...</span>
+<span class="c-fn">print</span>(s2.query(<span class="c-str">"SYST:INST?"</span>))  <span class="c-cmt"># INST2,ch=1,port=5102,...</span>
+<span class="c-cmt"># Independent *RST, tuning, VSG, and error queues per thread!</span></code></pre></div>
+          </div>
+          <div class="info-card">
+            <h4>Mode B: Single-Connection Shared-LO Parallel DDC</h4>
+            <div class="pre-wrap"><pre><code><span class="c-cmt"># Bind multiple stations on GLOBAL (:5025) for one-shot wideband DDC</span>
+g.write(<span class="c-str">"ROUT:INST1:BIND 0; :ROUT:INST1:CONF WIFI,5.18e9,\"mode=11ax;bw=20\""</span>)
+g.write(<span class="c-str">"ROUT:INST2:BIND 1; :ROUT:INST2:CONF WIFI,5.24e9,\"mode=11ax;bw=20\""</span>)
+<span class="c-fn">print</span>(g.query(<span class="c-str">"ROUT:INST:PAR:RUN?"</span>))
+<span class="c-cmt"># Output: 1,2,Parallel Multi-DUT capture (shared LO window OK)</span>
+<span class="c-fn">print</span>(<span class="c-str">"DUT1:"</span>, g.query(<span class="c-str">"FETC:INST1:EVM?"</span>))
+<span class="c-fn">print</span>(<span class="c-str">"DUT2:"</span>, g.query(<span class="c-str">"FETC:INST2:EVM?"</span>))</code></pre></div>
+          </div>
+        </div>
+
+        <h3>Recipe 5: 960 MHz Stitched Wi-Fi 7 Spectral Mask + Raw TCP Binary Decoding</h3>
+        <div class="pre-wrap"><pre><code><span class="c-kw">import</span> socket, struct
+
+<span class="c-kw">def</span> <span class="c-fn">recv_exact</span>(sock, n):
+    buf = b<span class="c-str">""</span>
+    <span class="c-kw">while</span> <span class="c-fn">len</span>(buf) &lt; n:
+        c = sock.recv(n - <span class="c-fn">len</span>(buf))
+        <span class="c-kw">if not</span> c: <span class="c-kw">raise</span> EOFError()
+        buf += c
+    <span class="c-kw">return</span> buf
+
+<span class="c-kw">def</span> <span class="c-fn">query_bin_float32</span>(sock, cmd):
+    sock.sendall((cmd + <span class="c-str">"\n"</span>).encode())
+    hdr = recv_exact(sock, 2)
+    <span class="c-kw">assert</span> hdr[:1] == b<span class="c-str">"#"</span>
+    n_digits = <span class="c-fn">int</span>(<span class="c-fn">chr</span>(hdr[1]))
+    n_bytes = <span class="c-fn">int</span>(recv_exact(sock, n_digits).decode())
+    raw = recv_exact(sock, n_bytes + 1)[:n_bytes]  <span class="c-cmt"># trailing '\n'</span>
+    <span class="c-kw">return</span> struct.unpack(f<span class="c-str">"&lt;{n_bytes // 4}f"</span>, raw)
+
+<span class="c-kw">with</span> socket.create_connection((<span class="c-str">"127.0.0.1"</span>, 5025)) <span class="c-kw">as</span> s:
+    s.sendall(b<span class="c-str">"VSA:FREQ 6.265e9; REFL 0; MASK:STIT AUTO; MASK:AGAI ON; :WIFI:MODE 11BE\n"</span>)
+    s.sendall(b<span class="c-str">"WIFI:MASK:STIT? 320,960,100e3\n"</span>)  <span class="c-cmt"># 320 MHz BW across 960 MHz span (3-segment stitch on X410)</span>
+    <span class="c-fn">print</span>(<span class="c-str">"SEM (segs,pass,margin,worst_off):"</span>, s.recv(4096).decode().strip())
+    psd_dbm = query_bin_float32(s, <span class="c-str">"FETC:SPEC:BIN?"</span>)
+    <span class="c-fn">print</span>(f<span class="c-str">"Stitched bins: {len(psd_dbm)}, peak={max(psd_dbm):.2f} dBm"</span>)</code></pre></div>
+
+        <h3>Recipe 6: Bluetooth EDR 3M &amp; BLE Coded (S=8) Closed-Loop Test</h3>
+        <div class="pre-wrap"><pre><code><span class="c-cmt"># Bluetooth EDR3 (8DPSK) DEVM &amp; relative power</span>
+inst.write(<span class="c-str">"VSA:FREQ 2.441e9; SRAT 8e6; BW 8e6; REFL 0; TIME 0.0012"</span>)
+inst.write(<span class="c-str">"VSG:FREQ 2.441e9; POW -10.0; PLAY:COUN 100"</span>)
+inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/bt_edr3",BT,"mode=edr3;payload=prbs9;len=120;srate=8e6;idle_us=100"'</span>)
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON; :BT:MODE EDR3; :BT:INIT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"EDR3 DEVM (rms,peak,99%):"</span>, inst.query(<span class="c-str">"FETC:BT:DEVM?"</span>).strip())
+<span class="c-fn">print</span>(<span class="c-str">"EDR3 RelPwr/Omega:"</span>, inst.query(<span class="c-str">"FETC:BT:EDR_REL_POWER?; OMEGA_TOTAL?"</span>).strip())
+
+<span class="c-cmt"># BLE Coded S=8 coding indicator &amp; GFSK deviation</span>
+inst.query(<span class="c-str">'VSG:WAVE:GEN? "./wf/ble_s8",BT,"mode=BLE_CODED_S8;payload=11110000;len=37;srate=8e6;idle_us=150"'</span>)
+inst.write(<span class="c-str">"VSG:PLAY:STAT ON; :BT:MODE BLE_CODED_S8; :BT:INIT"</span>)
+<span class="c-fn">print</span>(<span class="c-str">"Coding Scheme:"</span>, inst.query(<span class="c-str">"FETC:BT:CODING_SCHEME?"</span>).strip())  <span class="c-cmt"># 8.000000</span>
+<span class="c-fn">print</span>(<span class="c-str">"Mod (dF1,dF2,ratio,pass%):"</span>, inst.query(<span class="c-str">"FETC:BT:MOD?"</span>).strip())
+inst.write(<span class="c-str">"VSG:PLAY:STAT OFF"</span>)</code></pre></div>
+
+        <!-- ==================== SECTION 10: ERRORS & TROUBLESHOOTING ==================== -->
+        <h2 id="sec-errors">10. Error Codes, Read-Only Guard &amp; Troubleshooting</h2>
+
+        <h3>10.1 IEEE 488.2 / SCPI Error Code Reference (<code>SYSTem:ERRor?</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th style="width:12%;">Code</th><th style="width:22%;">Category</th><th>Exact Triggers in Astrolabe &amp; Remediation</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>0</code></td><td><code>No error</code></td><td>Error queue for the current context is empty.</td></tr>
+              <tr><td><code>-104</code></td><td>Data type error</td><td>Argument failed numeric parsing, fixture ID was empty, or frequency was negative. Check scientific notation and quoting.</td></tr>
+              <tr><td><code>-108</code></td><td>Parameter not allowed</td><td>Invalid boolean or enum keyword (e.g. <code>VSG:PLAY:STAT MAYBE</code>, unknown <code>VSA:TRIG:SOUR</code>, or invalid <code>VSA:MASK:STIT</code>).</td></tr>
+              <tr><td><code>-109</code></td><td>Missing parameter</td><td>Too few arguments (e.g. odd arg count in <code>ROUT:PORT1:LOSS:TABL</code> or fewer than 4 args in <code>CAL:IQDC</code>).</td></tr>
+              <tr><td><code>-113</code></td><td>Undefined header</td><td>(1) Typo or invalid mid-word mnemonic truncation; (2) Rejected ambiguous <code>CAL:RX/TX</code> or <code>ROUT:RX/TX</code> header; (3) Querying a write-only command; (4) Unknown metric name in <code>FETC:&lt;STD&gt;:&lt;METRIC&gt;?</code>.</td></tr>
+              <tr><td><code>-200</code></td><td>Execution error</td><td>Demodulation failure (no valid burst), missing/corrupt SigMF file, SQLite I/O failure, unknown standard, or HAL runtime error.</td></tr>
+              <tr><td><code>-222</code></td><td>Data out of range</td><td>(1) <strong>Dynamic range guardrails</strong>: ADC clipping/overload (<code>Signal overdriven</code>), insufficient SNR or hardware EVM floor (<code>Signal underdriven</code>), TX gain &gt; <code>tx_ceil</code>, or TX digital backoff &gt; 30 dB; (2) <strong>Hardware bounds</strong>: out-of-range frequency/BW/gain/channel, <code>VSA:COUN</code> outside <code>1..1024</code>, or unassigned channel on <code>INST&lt;n&gt;</code>. Error messages include recommended <code>VSA:REFL</code> / <code>VSA:GAIN</code> fixes!</td></tr>
+              <tr><td><code>-230</code></td><td>Data corrupt or stale</td><td>Called <code>FETC:*</code> before any successful <code>&lt;STD&gt;:INIT</code> or <code>VSA:SPEC:STIT?</code>; returns <code>NAN</code> (or <code>#10</code> for binary spectrum).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.2 IVI-6.1 HiSLIP 1.1 Protocol Error Frames</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Message Type</th><th>Control Code</th><th>Meaning &amp; Cause</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>FatalError (2)</code></td><td><code>1</code></td><td>Missing <code>"HS"</code> prologue or payload exceeds <code>16 MiB</code> (<code>kMaxPayload</code>).</td></tr>
+              <tr><td><code>FatalError (2)</code></td><td><code>2</code></td><td>Data received on an uninitialized connection, or Sync/Async message sent on the wrong channel role.</td></tr>
+              <tr><td><code>FatalError (2)</code></td><td><code>5</code></td><td>Maximum concurrent HiSLIP Sync session limit (<code>64</code>) reached.</td></tr>
+              <tr><td><code>Error (3)</code></td><td><code>2</code></td><td>Unrecognized HiSLIP message type.</td></tr>
+              <tr><td><code>Error (3)</code></td><td><code>4</code></td><td><code>AsyncInitialize</code> referenced an invalid, zero, or already-bound Session ID.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.3 Web Console Read-Only SCPI Whitelist (<code>execute_read_only_line</code>)</h3>
+        <p>
+          The embedded Web Console boots in a read-only safe state. Without <code>X-Astrolabe-Control: unlock</code> (and optional <code>--web-token</code>), <code>POST /api/v1/scpi</code> executes only lines where <strong>every compound sub-command</strong> is strictly read-only, while suppressing writes to the live ATE error queue:
+        </p>
+        <ul>
+          <li><strong>Permitted (RO-SAFE)</strong>: <code>*IDN?</code>, <code>*OPC?</code>, <code>HW:CAP?</code>, <code>HW:STAN?</code>, <code>HW:LIST?</code>, <code>SYST:INST?</code>, <code>SYST:STD:LIST?</code>, <code>SYST:LOG:{STAT|LEV|DIR|STATUS}?</code>, <code>ROUT:{INST|FIXT|FIXT:SEL|FIXT:LIST|INST:LIST|&lt;port&gt;:LOSS|&lt;port&gt;:LOSS:TABL}?</code>, <code>CAL:{STAT|VSA:LOSS|VSA:LOSS:EFF|VSG:LOSS|VSG:LOSS:EFF|VSG:CW}?</code>, all <code>VSA:*?</code> (except <code>SPEC:STIT?</code>), all <code>VSG:*?</code> (except <code>WAVE:GEN?</code>), <code>&lt;STD&gt;:{MODE|STAN|CONF}?</code>, and all <code>FETC:*?</code>.</li>
+          <li><strong>Blocked until Unlocked</strong>: All setters, <code>SYST:ERR?</code> (pops ATE FIFO queue), <code>ROUT:INST:PAR:RUN?</code>, <code>CAL:*:MEAS?</code>, <code>CAL:COMM?</code>, <code>VSA:SPEC:STIT?</code>, <code>VSG:WAVE:GEN?</code>, and <code>&lt;STD&gt;:MASK:STIT?</code>.</li>
+        </ul>
+
+        <h3>10.4 Top 5 Integration Pitfalls &amp; Instant Fixes</h3>
+        <details class="deep-dive" open>
+          <summary>Toggle: 5 most common ATE integration gotchas and how to fix them</summary>
+          <ol style="margin-bottom:0; font-size:13.6px;">
+            <li><strong>Staged calibration points didn&rsquo;t change measured power?</strong> — All <code>CAL:VSA:*</code>, <code>CAL:VSG:*</code>, and <code>CAL:FREQ:*</code> calls stage points in memory. You must run <code>CAL:COMM?</code> to persist and atomically RCU-swap the live snapshot.</li>
+            <li><strong><code>CAL:RX:MEAS?</code> or <code>ROUT:TX:LOSS</code> returns <code>-113</code>?</strong> — Ambiguous <code>RX/TX</code> headers are deliberately rejected. Use <code>VSA</code> (instrument RX) and <code>VSG</code> (instrument TX) consistently.</li>
+            <li><strong>80 MHz SEM or 4096-QAM fails with <code>-222</code> on USRP B200?</strong> — Ensure <code>VSA:MASK:STIT AUTO</code> and call <code>WIFI:MASK:STIT? 80,240,100e3</code> for 2-segment stitching; 4096-QAM requires ≤ −44 dB hardware residual EVM, which exceeds B200&rsquo;s −38 dB floor (use X410 ZBX at −50 dB).</li>
+            <li><strong>Truncated/garbled data when reading <code>FETC:SPEC:BIN?</code> with <code>readline()</code>?</strong> — Binary IEEE 754 floats frequently contain byte <code>0x0A</code> (<code>'\n'</code>). Always use PyVISA <code>query_binary_values()</code> or parse the exact byte count from <code>#&lt;d&gt;&lt;len&gt;</code> (see Recipe 5).</li>
+            <li><strong>Which physical channel does <code>VSA:CHAN 0</code> use on <code>INST2</code>?</strong> — On an isolated station like <code>INST2</code> (assigned physical channel <code>1</code>), logical index <code>0</code> maps to that station&rsquo;s first assigned channel (physical ch <code>1</code>); passing <code>1</code> directly also works, while requesting unassigned ch <code>2</code> is blocked with <code>-222</code>.</li>
+          </ol>
+        </details>
+
+      </article>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("themeToggle");
+      const savedTheme = localStorage.getItem("astrolabe_scpi_theme");
+      if (savedTheme === "dark" || savedTheme === "light") {
+        root.setAttribute("data-theme", savedTheme);
+      }
+      function syncThemeBtn() {
+        const isDark = root.getAttribute("data-theme") === "dark";
+        themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
+      }
+      syncThemeBtn();
+      themeBtn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("astrolabe_scpi_theme", next);
+        syncThemeBtn();
+      });
+
+      /* Auto-inject Copy button on every code block */
+      document.querySelectorAll(".pre-wrap").forEach(function (wrap) {
+        const pre = wrap.querySelector("pre");
+        if (!pre) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "copy-btn";
+        btn.textContent = "Copy";
+        btn.addEventListener("click", function () {
+          navigator.clipboard.writeText(pre.innerText).then(function () {
+            btn.textContent = "Copied ✓";
+            btn.classList.add("copied");
+            setTimeout(function () {
+              btn.textContent = "Copy";
+              btn.classList.remove("copied");
+            }, 1400);
+          }).catch(function () {});
+        });
+        wrap.appendChild(btn);
+      });
+
+      /* Scroll-spy TOC */
+      const tocLinks = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = tocLinks.map(a => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const obs = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (!en.isIntersecting) return;
+          const id = "#" + en.target.id;
+          tocLinks.forEach(a => a.classList.toggle("active", a.getAttribute("href") === id));
+        });
+      }, { rootMargin: "-12% 0px -75% 0px", threshold: 0 });
+      sections.forEach(s => obs.observe(s));
+
+      /* ==================== INTERACTIVE COMMAND EXPLORER ==================== */
+      const COMMANDS = [
+        { id:"cmd-idn", cat:"SYS", syntax:"*IDN?", short:"*IDN?", mode:"QUERY", ro:true, desc:"Instrument identification: Astrolabe,<model>,<serial>,1.0.0" },
+        { id:"cmd-cls", cat:"SYS", syntax:"*CLS", short:"*CLS", mode:"SET", ro:false, desc:"Clear current context IEEE 488.2 FIFO error queue" },
+        { id:"cmd-rst", cat:"SYS", syntax:"*RST", short:"*RST", mode:"SET", ro:false, desc:"Scoped reset: GLOBAL resets engine; INST<n> stops only its TX & resets private state" },
+        { id:"cmd-opc", cat:"SYS", syntax:"*OPC[?]", short:"*OPC?", mode:"BOTH", ro:true, desc:"Operation complete sync; *OPC? returns 1" },
+        { id:"cmd-syst-err", cat:"SYS", syntax:"SYSTem:ERRor?", short:"SYST:ERR?", mode:"QUERY", ro:false, desc:"Pop oldest error (<code>,\"<msg>\" or 0,\"No error\"); NOT read-only safe" },
+        { id:"cmd-syst-inst", cat:"SYS", syntax:"SYSTem:INSTance?", short:"SYST:INST?", mode:"QUERY", ro:true, desc:"Query current context ID, physical channels, bound port & active fixture" },
+        { id:"cmd-syst-std-list", cat:"SYS", syntax:"SYSTem:STD:LIST?", short:"SYST:STD:LIST?", mode:"QUERY", ro:true, desc:"List all registered built-in and C-ABI plugin standard prefixes" },
+        { id:"cmd-syst-log-stat", cat:"SYS", syntax:"SYSTem:LOG:STATe ON|OFF", short:"SYST:LOG:STAT ON", mode:"BOTH", ro:true, desc:"Toggle 24h rotating async logger (OFF by default; query returns 1/0)" },
+        { id:"cmd-syst-log-lev", cat:"SYS", syntax:"SYSTem:LOG:LEVel DEBUG|INFO|WARN|ERROR", short:"SYST:LOG:LEV INFO", mode:"BOTH", ro:true, desc:"Set or query async logger verbosity level" },
+        { id:"cmd-syst-log-dir", cat:"SYS", syntax:"SYSTem:LOG:DIRectory \"<path>\"", short:"SYST:LOG:DIR \"./logs\"", mode:"BOTH", ro:true, desc:"Set or query log output directory" },
+        { id:"cmd-syst-log-rot", cat:"SYS", syntax:"SYSTem:LOG:ROTate", short:"SYST:LOG:ROT", mode:"SET", ro:false, desc:"Force immediate log file rotation" },
+        { id:"cmd-syst-log-status", cat:"SYS", syntax:"SYSTem:LOG:STATUS?", short:"SYST:LOG:STATUS?", mode:"QUERY", ro:true, desc:"Query logger enabled, level, active file, written, dropped & rotations (use full STATUS? to distinguish from STATe?)" },
+        { id:"cmd-hw-cap", cat:"SYS", syntax:"HW:CAPabilities?", short:"HW:CAP?", mode:"QUERY", ro:true, desc:"Query hardware backend, channels, freq/BW/gain ranges, SIMD & FFT engine" },
+        { id:"cmd-hw-stan", cat:"SYS", syntax:"HW:STANdards? / HW:LIST?", short:"HW:STAN?", mode:"QUERY", ro:true, desc:"List registered standard prefixes (HW:LIST? alias)" },
+
+        { id:"cmd-route-inst", cat:"ROUTE", syntax:"ROUTe:INSTance?", short:"ROUT:INST?", mode:"QUERY", ro:true, desc:"Query active station identity (alias of SYST:INST?)" },
+        { id:"cmd-route-fixt", cat:"ROUTE", syntax:"ROUTe:FIXTure[:SELect] <id>", short:"ROUT:FIXT DEFAULT", mode:"BOTH", ro:true, desc:"Select or query active fixture ID (persisted on GLOBAL, private on INST<n>)" },
+        { id:"cmd-route-fixt-list", cat:"ROUTE", syntax:"ROUTe:FIXTure:LIST?", short:"ROUT:FIXT:LIST?", mode:"QUERY", ro:true, desc:"List all fixture IDs stored in calibration DB" },
+        { id:"cmd-route-fixt-cle", cat:"ROUTE", syntax:"ROUTe:FIXTure:CLEar [<id>]", short:"ROUT:FIXT:CLE", mode:"SET", ro:false, desc:"Clear all port loss tables for specified or active fixture" },
+        { id:"cmd-route-loss-q", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS? [<freq_hz>]", short:"ROUT:PORT1:LOSS? 5.18e9", mode:"QUERY", ro:true, desc:"With freq: interpolated loss dB; no arg: full f,l table (RX/TX rejected)" },
+        { id:"cmd-route-loss-tabl", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:TABLe <f1>,<l1>[,...]", short:"ROUT:VSA1:LOSS:TABL 5.18e9,10.0", mode:"BOTH", ro:true, desc:"Replace or query full frequency-loss table for a port in active fixture" },
+        { id:"cmd-route-loss-add", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:ADD <f1>,<l1>[,...]", short:"ROUT:PORT1:LOSS:ADD 5.18e9,2.5", mode:"SET", ro:false, desc:"Upsert one or more frequency-loss points into active fixture" },
+        { id:"cmd-route-loss-cle", cat:"ROUTE", syntax:"ROUTe:<PORTn|VSAn|VSGn>:LOSS:CLEar [ALL]", short:"ROUT:PORT1:LOSS:CLE", mode:"SET", ro:false, desc:"Clear port loss table in active fixture (or ALL fixtures)" },
+        { id:"cmd-route-inst-bind", cat:"ROUTE", syntax:"ROUTe:INST<n>:BIND <ch0>[,<ch1>,...]", short:"ROUT:INST1:BIND 0", mode:"SET", ro:false, desc:"Bind station INST1..INST64 to one or more physical channels" },
+        { id:"cmd-route-inst-conf", cat:"ROUTE", syntax:"ROUTe:INST<n>:CONFig <STD>,<freq_hz>[,\"k=v;...\"]", short:"ROUT:INST1:CONF WIFI,5.18e9,\"bw=20\"", mode:"SET", ro:false, desc:"Configure station standard, center frequency & params (supports fixture=)" },
+        { id:"cmd-route-inst-list", cat:"ROUTE", syntax:"ROUTe:INSTance:LIST?", short:"ROUT:INST:LIST?", mode:"QUERY", ro:true, desc:"List configured Multi-DUT stations (<name>:<STD>@<freq>)" },
+        { id:"cmd-route-inst-par-run", cat:"ROUTE", syntax:"ROUTe:INSTance:PARallel:RUN[?]", short:"ROUT:INST:PAR:RUN?", mode:"BOTH", ro:false, desc:"Run shared-LO parallel DDC (or serialized fallback); returns <0|1>,<n>,<note>" },
+
+        { id:"cmd-cal-vsa-loss", cat:"CAL", syntax:"CALibration:VSA:LOSS <db>|AUTO", short:"CAL:VSA:LOSS AUTO", mode:"BOTH", ro:true, desc:"Set or query calibration-only VSA cable loss override" },
+        { id:"cmd-cal-vsa-loss-eff", cat:"CAL", syntax:"CALibration:VSA:LOSS:EFFective?", short:"CAL:VSA:LOSS:EFF?", mode:"QUERY", ro:true, desc:"Query effective external loss applied during VSA calibration (dB)" },
+        { id:"cmd-cal-vsa-meas", cat:"CAL", syntax:"CALibration:VSA:MEASure[?] <sg_dbm>[,<loss>[,<gain>]]", short:"CAL:VSA:MEAS? 0.0", mode:"BOTH", ro:false, desc:"Host-driven VSA single-point auto-cal with saturation knee detection" },
+        { id:"cmd-cal-vsa-poin", cat:"CAL", syntax:"CALibration:VSA:POINt <f>,<g>,<ref>[,<raw>[,<ch>]]", short:"CAL:VSA:POIN 5.18e9,30,-20,-23.25", mode:"SET", ro:false, desc:"Manually stage a 2D (freq, gain) VSA calibration point" },
+        { id:"cmd-cal-vsa-offs", cat:"CAL", syntax:"CALibration:VSA:OFFSet <f>,<g>,<off_db>[,<ch>]", short:"CAL:VSA:OFFS 5.18e9,30,3.25", mode:"SET", ro:false, desc:"Directly stage a known 2D VSA power offset (dB)" },
+        { id:"cmd-cal-vsg-loss", cat:"CAL", syntax:"CALibration:VSG:LOSS <db>|AUTO", short:"CAL:VSG:LOSS AUTO", mode:"BOTH", ro:true, desc:"Set or query calibration-only VSG cable loss override" },
+        { id:"cmd-cal-vsg-loss-eff", cat:"CAL", syntax:"CALibration:VSG:LOSS:EFFective?", short:"CAL:VSG:LOSS:EFF?", mode:"QUERY", ro:true, desc:"Query effective external loss applied during VSG calibration (dB)" },
+        { id:"cmd-cal-vsg-cw", cat:"CAL", syntax:"CALibration:VSG:CW ON|OFF[,<off_hz>[,<gain>]]", short:"CAL:VSG:CW ON", mode:"BOTH", ro:true, desc:"Toggle raw uncalibrated continuous CW tone (±4.5 MHz, optional TX gain lock)" },
+        { id:"cmd-cal-vsg-meas", cat:"CAL", syntax:"CALibration:VSG:MEASure[?] <sa_dbm>[,<loss>[,<gain>]]", short:"CAL:VSG:MEAS? -19.5", mode:"BOTH", ro:false, desc:"Feed external SA reading for VSG auto-cal & TX saturation knee detection" },
+        { id:"cmd-cal-vsg-poin", cat:"CAL", syntax:"CALibration:VSG:POINt <f>,<g>,<tgt>,<meas>[,<ch>]", short:"CAL:VSG:POIN 5.18e9,50,-10,-11.5", mode:"SET", ro:false, desc:"Manually stage a 2D VSG calibration point" },
+        { id:"cmd-cal-vsg-offs", cat:"CAL", syntax:"CALibration:VSG:OFFSet <f>,<g>,<off_db>[,<ch>]", short:"CAL:VSG:OFFS 5.18e9,50,1.5", mode:"SET", ro:false, desc:"Directly stage a known 2D VSG power offset (dB)" },
+        { id:"cmd-cal-freq-meas", cat:"CAL", syntax:"CALibration:FREQuency:MEASure[?] [<exp_off_hz>]", short:"CAL:FREQ:MEAS? 1250.0", mode:"BOTH", ro:false, desc:"Sub-Hz crystal PPM auto-calibration; returns <freq_ppm>,<measured_bb_hz>" },
+        { id:"cmd-cal-freq-ppm", cat:"CAL", syntax:"CALibration:FREQuency:PPM <ppm>", short:"CAL:FREQ:PPM 2.0", mode:"SET", ro:false, desc:"Manually stage crystal frequency offset compensation (ppm)" },
+        { id:"cmd-cal-iqdc", cat:"CAL", syntax:"CALibration:IQDC <dci>,<dcq>,<ph>,<gi>[,<ch>]", short:"CAL:IQDC 0,0,0,0,0", mode:"SET", ro:false, desc:"Stage RX DC offset and 2x2 IQ imbalance compensation parameters" },
+        { id:"cmd-cal-txiqdc", cat:"CAL", syntax:"CALibration:TXIQdc <dci>,<dcq>,<ph>,<gi>[,<ch>]", short:"CAL:TXIQ 0,0,0,0,0", mode:"SET", ro:false, desc:"Stage TX IQ/DC pre-distortion coefficients" },
+        { id:"cmd-cal-cle", cat:"CAL", syntax:"CALibration:CLEar", short:"CAL:CLE", mode:"SET", ro:false, desc:"Discard all uncommitted staged calibration points" },
+        { id:"cmd-cal-comm", cat:"CAL", syntax:"CALibration:COMMit[?]", short:"CAL:COMM?", mode:"BOTH", ro:false, desc:"Commit to SQLite WAL & Epoch-RCU hot-swap (zero restart); returns version" },
+        { id:"cmd-cal-act", cat:"CAL", syntax:"CALibration:ACTivate <version>", short:"CAL:ACT 1", mode:"SET", ro:false, desc:"Activate or roll back live to a historical calibration version" },
+        { id:"cmd-cal-stat", cat:"CAL", syntax:"CALibration:STATus?", short:"CAL:STAT?", mode:"QUERY", ro:true, desc:"Query active calibration version, point counts, ceilings, fixture & PPM" },
+
+        { id:"cmd-vsa-freq", cat:"VSA", syntax:"VSA:FREQuency <hz>", short:"VSA:FREQ 5.18e9", mode:"BOTH", ro:true, desc:"Set or query VSA center frequency (Hz, default 2.412e9)" },
+        { id:"cmd-vsa-srat", cat:"VSA", syntax:"VSA:SRATe <sps>", short:"VSA:SRAT 20e6", mode:"BOTH", ro:true, desc:"Set or query VSA baseband sample rate (Sps, default 10e6)" },
+        { id:"cmd-vsa-bw", cat:"VSA", syntax:"VSA:BANDwidth / VSA:BW <hz>", short:"VSA:BW 20e6", mode:"BOTH", ro:true, desc:"Set or query VSA analog bandwidth (Hz, default 10e6)" },
+        { id:"cmd-vsa-refl", cat:"VSA", syntax:"VSA:REFLevel <dbm>", short:"VSA:REFL -10", mode:"BOTH", ro:true, desc:"Set or query expected DUT input reference level (dBm, default 0.0)" },
+        { id:"cmd-vsa-gain", cat:"VSA", syntax:"VSA:GAIN <db>|AUTO", short:"VSA:GAIN AUTO", mode:"BOTH", ro:true, desc:"Lock manual hardware RX gain (dB) or restore AUTO from REFL" },
+        { id:"cmd-vsa-gain-eff", cat:"VSA", syntax:"VSA:GAIN:EFFective?", short:"VSA:GAIN:EFF?", mode:"QUERY", ro:true, desc:"Query effective hardware RX gain applied at capture (dB)" },
+        { id:"cmd-vsa-time", cat:"VSA", syntax:"VSA:CAPTure:TIME / VSA:TIME <sec>", short:"VSA:TIME 0.001", mode:"BOTH", ro:true, desc:"Set or query capture window duration (s, default 0.001)" },
+        { id:"cmd-vsa-coun", cat:"VSA", syntax:"VSA:CAPTure:COUNt / VSA:COUNt <1..1024>", short:"VSA:COUN 10", mode:"BOTH", ro:true, desc:"Set or query multi-burst averaging count (1..1024, physics-aware)" },
+        { id:"cmd-vsa-chan", cat:"VSA", syntax:"VSA:CHANnels <c0>[,<c1>,...]", short:"VSA:CHAN 0,1", mode:"BOTH", ro:true, desc:"Set or query RX channel list (up to 4x4 MIMO)" },
+        { id:"cmd-vsa-loss", cat:"VSA", syntax:"VSA:LOSS <db>|AUTO|<c0>,<c1>", short:"VSA:LOSS AUTO", mode:"BOTH", ro:true, desc:"Set scalar or per-channel MIMO VSA external loss override" },
+        { id:"cmd-vsa-loss-eff", cat:"VSA", syntax:"VSA:LOSS:EFFective?", short:"VSA:LOSS:EFF?", mode:"QUERY", ro:true, desc:"Query effective external loss per active RX channel (dB)" },
+        { id:"cmd-vsa-trig-sour", cat:"VSA", syntax:"VSA:TRIGger[:SOURce] IMMEDIATE|RF_BURST|EXTERNAL", short:"VSA:TRIG:SOUR RF_BURST", mode:"BOTH", ro:true, desc:"Select capture trigger source (free-run, RF envelope burst, or external)" },
+        { id:"cmd-vsa-trig-lev", cat:"VSA", syntax:"VSA:TRIGger:LEVel <dbm>", short:"VSA:TRIG:LEV -30", mode:"BOTH", ro:true, desc:"Set RF_BURST trigger power threshold (dBm, default -30.0)" },
+        { id:"cmd-vsa-mask-stit", cat:"VSA", syntax:"VSA:MASK:STITch AUTO|OFF", short:"VSA:MASK:STIT AUTO", mode:"BOTH", ro:true, desc:"Enable or disable automatic multi-segment spectrum stitching (default AUTO)" },
+        { id:"cmd-vsa-mask-agai", cat:"VSA", syntax:"VSA:MASK:AGAIn ON|OFF", short:"VSA:MASK:AGAI ON", mode:"BOTH", ro:true, desc:"Toggle +20 dB outer-shoulder auto-gain boost during stitched sweeps (default ON)" },
+        { id:"cmd-vsa-spec-stit", cat:"VSA", syntax:"VSA:SPECtrum:STITch[?] [<span_hz>[,<rbw_hz>]]", short:"VSA:SPEC:STIT? 80e6,100e3", mode:"BOTH", ro:false, desc:"Capture stitched Welch PSD; returns <n_segs>,<n_bins>,<peak_dbm>" },
+
+        { id:"cmd-vsg-freq", cat:"VSG", syntax:"VSG:FREQuency <hz>", short:"VSG:FREQ 5.18e9", mode:"BOTH", ro:true, desc:"Set or query VSG transmit center frequency (Hz, default 2.412e9)" },
+        { id:"cmd-vsg-pow", cat:"VSG", syntax:"VSG:POWer <dbm>", short:"VSG:POW -10.0", mode:"BOTH", ro:true, desc:"Set or query target DUT-plane TX power (dBm, default -20.0)" },
+        { id:"cmd-vsg-gain", cat:"VSG", syntax:"VSG:GAIN <db>|AUTO", short:"VSG:GAIN AUTO", mode:"BOTH", ro:true, desc:"Lock manual hardware TX gain (dB) or restore AUTO power control" },
+        { id:"cmd-vsg-gain-eff", cat:"VSG", syntax:"VSG:GAIN:EFFective?", short:"VSG:GAIN:EFF?", mode:"QUERY", ro:true, desc:"Query effective nominal TX hardware gain (dB)" },
+        { id:"cmd-vsg-chan", cat:"VSG", syntax:"VSG:CHANnels <c0>[,<c1>,...]", short:"VSG:CHAN 0,1", mode:"BOTH", ro:true, desc:"Set or query TX channel list" },
+        { id:"cmd-vsg-loss", cat:"VSG", syntax:"VSG:LOSS <db>|AUTO|<c0>,<c1>", short:"VSG:LOSS AUTO", mode:"BOTH", ro:true, desc:"Set scalar or per-channel MIMO VSG external loss override" },
+        { id:"cmd-vsg-loss-eff", cat:"VSG", syntax:"VSG:LOSS:EFFective?", short:"VSG:LOSS:EFF?", mode:"QUERY", ro:true, desc:"Query effective external loss per active TX channel (dB)" },
+        { id:"cmd-vsg-wave-gen", cat:"VSG", syntax:"VSG:WAVEform:GENerate[?] \"<path>\",<STD>[,\"k=v;...\"]", short:"VSG:WAVE:GEN? \"./wf/t\",WIFI,\"std=11be;bw=320;mcs=13\"", mode:"BOTH", ro:false, desc:"Synthesize & save SigMF v1.2 waveform and auto-load it; returns .sigmf-meta path" },
+        { id:"cmd-vsg-wave-load", cat:"VSG", syntax:"VSG:WAVEform:LOAD \"<path>\"", short:"VSG:WAVE:LOAD \"./wf/t\"", mode:"SET", ro:false, desc:"Load offline SigMF v1.2 waveform (cf32_le / ci16_le)" },
+        { id:"cmd-vsg-play-coun", cat:"VSG", syntax:"VSG:PLAY:COUNt <0|N>", short:"VSG:PLAY:COUN 0", mode:"BOTH", ro:true, desc:"Packet repeat count (0 = continuous loop, N = exact packets then stop)" },
+        { id:"cmd-vsg-play-stat", cat:"VSG", syntax:"VSG:PLAY:STATe ON|OFF[,<STD>][,\"k=v;...\"]", short:"VSG:PLAY:STAT ON", mode:"BOTH", ro:true, desc:"Start or immediately mute RF playback (supports inline standard synth & loss override)" },
+
+        { id:"cmd-std-mode", cat:"STD", syntax:"<STD>:MODE / <STD>:STANdard <mode>", short:"WIFI:MODE 11BE", mode:"BOTH", ro:true, desc:"Set or query primary mode for a standard (e.g. BT:MODE EDR3, WIFI:MODE AUTO)" },
+        { id:"cmd-std-conf", cat:"STD", syntax:"<STD>:CONFig <mode>[,<bw>[,<mcs>[,<nss>]]] / k=v", short:"WIFI:CONF 11BE,320,13,2", mode:"BOTH", ro:true, desc:"Persist default parameters for a standard (positional shorthand + k=v)" },
+        { id:"cmd-std-init", cat:"STD", syntax:"<STD>:INITiate [k=v,...]", short:"WIFI:INIT", mode:"SET", ro:false, desc:"Execute capture, guardrails & demodulation with optional one-shot k=v overrides" },
+        { id:"cmd-std-mask-stit", cat:"STD", syntax:"<STD>:MASK:STITch[?] [<bw_mhz>[,<span_mhz>[,<rbw_hz>]]]", short:"WIFI:MASK:STIT? 320,960,100e3", mode:"BOTH", ro:false, desc:"Run stitched wideband SEM check; returns <segs>,<pass>,<margin>,<worst_off>" },
+
+        { id:"cmd-fetc-spec-bin", cat:"FETCH", syntax:"FETCh:SPECtrum:BINary?", short:"FETC:SPEC:BIN?", mode:"QUERY", ro:true, desc:"Fetch stitched spectrum as IEEE 488.2 binary block (float32 LE, dBm)" },
+        { id:"cmd-fetc-pass", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:PASS?", short:"FETC:WIFI:PASS?", mode:"QUERY", ro:true, desc:"Overall PASS/FAIL verdict (1 = PASS, 0 = FAIL)" },
+        { id:"cmd-fetc-summ", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:SUMMary?", short:"FETC:WIFI:SUMM?", mode:"QUERY", ro:true, desc:"Comma-separated numeric values of all metrics (6 decimals)" },
+        { id:"cmd-fetc-all", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:ALL?", short:"FETC:WIFI:ALL?", mode:"QUERY", ro:true, desc:"Labeled metric list: NAME=val unit,..." },
+        { id:"cmd-fetc-cons", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:TRACe:CONStellation?", short:"FETC:WIFI:TRAC:CONS?", mode:"QUERY", ro:true, desc:"Fetch equalized constellation as binary block (interleaved float32 LE I,Q)" },
+        { id:"cmd-fetc-pow", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:POWer?", short:"FETC:GPRF:POW?", mode:"QUERY", ro:true, desc:"Power tuple: RMS,PEAK,PAPR (GPRF/Wi-Fi/Zigbee) or AVG,PEAK (BT)" },
+        { id:"cmd-fetc-ferr", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:FERRor?", short:"FETC:GPRF:FERR?", mode:"QUERY", ro:true, desc:"Carrier frequency error FREQ_ERROR or BT GFSK FREQ_OFFSET (Hz)" },
+        { id:"cmd-fetc-mod", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:MODulation?", short:"FETC:BT:MOD?", mode:"QUERY", ro:true, desc:"Bluetooth GFSK modulation: dF1_avg, dF2_avg, dF2/dF1, dF2_pass%" },
+        { id:"cmd-fetc-devm", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:DEVM?", short:"FETC:BT:DEVM?", mode:"QUERY", ro:true, desc:"Bluetooth EDR DEVM: RMS%, Peak%, 99%" },
+        { id:"cmd-fetc-evm", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:EVM?", short:"FETC:WIFI:EVM?", mode:"QUERY", ro:true, desc:"Wi-Fi EVM: RMS_dB, RMS_%, Peak_dB" },
+        { id:"cmd-fetc-phas", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:PHASe?", short:"FETC:WIFI:PHAS?", mode:"QUERY", ro:true, desc:"Wi-Fi phase error: RMS_deg, Peak_deg" },
+        { id:"cmd-fetc-mask", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:MASK?", short:"FETC:WIFI:MASK?", mode:"QUERY", ro:true, desc:"Spectral mask: MASK_PASS(0/1), MASK_MARGIN(dB)" },
+        { id:"cmd-fetc-acp", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:ACP?", short:"FETC:BT:ACP?", mode:"QUERY", ro:true, desc:"Bluetooth adjacent channel power: ACP_ADJ1(dBm), ACP_ADJ2(dBm)" },
+        { id:"cmd-fetc-metric", cat:"FETCH", syntax:"FETCh:<STD|INSTn>:<METRIC_NAME>?", short:"FETC:WIFI:PAYLOAD_CRC_PASS?", mode:"QUERY", ro:true, desc:"Direct lookup of any named metric (EVM_STREAM0_DB, CODING_SCHEME, CHANNEL_POWER, etc.)" }
+      ];
+
+      function escHtml(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+      function formatScpiSyntax(syn) {
+        return escHtml(syn).replace(/([A-Z0-9*]+)([a-z]+)/g, '<span class="scpi-req">$1</span><span class="scpi-opt">$2</span>');
+      }
+
+      const bodyEl = document.getElementById("explorerBody");
+      const countEl = document.getElementById("explorerCount");
+      const searchEl = document.getElementById("cmdSearch");
+      const sidebarJump = document.getElementById("sidebarJump");
+      let activeCat = "ALL";
+
+      function renderExplorer() {
+        const q = (searchEl.value || "").trim().toLowerCase();
+        const rows = COMMANDS.filter(function (c) {
+          if (activeCat === "RO") { if (!c.ro) return false; }
+          else if (activeCat !== "ALL" && c.cat !== activeCat) return false;
+          if (!q) return true;
+          return (c.syntax + " " + c.short + " " + c.desc + " " + c.cat).toLowerCase().includes(q);
+        });
+        countEl.textContent = "Showing " + rows.length + " / " + COMMANDS.length + " commands";
+        if (rows.length === 0) {
+          bodyEl.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--ink-3);padding:18px;">No matching commands. Try keywords like VSA, CAL, EVM, LOSS, or DEVM.</td></tr>';
+          return;
+        }
+        bodyEl.innerHTML = rows.map(function (c) {
+          const mb = c.mode === "SET" ? '<span class="badge b-set">SET</span>' :
+                     (c.mode === "QUERY" ? '<span class="badge b-qry">QUERY</span>' : '<span class="badge b-both">SET·QRY</span>');
+          const rb = c.ro ? '<span class="badge b-ro">RO-SAFE</span>' : '';
+          return '<tr>' +
+            '<td class="scpi-cmd">' + formatScpiSyntax(c.syntax) + '</td>' +
+            '<td>' + mb + rb + '</td>' +
+            '<td>' + escHtml(c.desc) + '</td>' +
+            '<td style="white-space:nowrap;">' +
+              '<a class="mini-btn" href="#' + c.id + '" data-jump="' + c.id + '">Jump</a>' +
+              '<button type="button" class="mini-btn" data-copy="' + escHtml(c.short) + '">Copy</button>' +
+            '</td></tr>';
+        }).join("");
+      }
+
+      document.getElementById("cmdChips").addEventListener("click", function (e) {
+        const btn = e.target.closest(".chip");
+        if (!btn) return;
+        activeCat = btn.getAttribute("data-cat");
+        document.querySelectorAll("#cmdChips .chip").forEach(b => b.classList.toggle("active", b === btn));
+        renderExplorer();
+      });
+      searchEl.addEventListener("input", renderExplorer);
+      sidebarJump.addEventListener("input", function () {
+        searchEl.value = sidebarJump.value;
+        activeCat = "ALL";
+        document.querySelectorAll("#cmdChips .chip").forEach(b => b.classList.toggle("active", b.getAttribute("data-cat") === "ALL"));
+        renderExplorer();
+      });
+      sidebarJump.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          document.getElementById("sec-explorer").scrollIntoView({ behavior: "smooth" });
+        }
+      });
+
+      bodyEl.addEventListener("click", function (e) {
+        const copyBtn = e.target.closest("[data-copy]");
+        if (copyBtn) {
+          navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(function () {
+            copyBtn.textContent = "✓";
+            setTimeout(() => copyBtn.textContent = "Copy", 1000);
+          }).catch(function () {});
+          return;
+        }
+        const jumpA = e.target.closest("[data-jump]");
+        if (jumpA) {
+          const target = document.getElementById(jumpA.getAttribute("data-jump"));
+          if (target) {
+            target.classList.remove("highlight-flash");
+            void target.offsetWidth;
+            target.classList.add("highlight-flash");
+            setTimeout(() => target.classList.remove("highlight-flash"), 1400);
+          }
+        }
+      });
+      renderExplorer();
+
+      /* ==================== INTERACTIVE SCPI-1999 COMPOUND PARSER SIMULATOR ==================== */
+      function splitQuotes(s, delim) {
+        const out = [];
+        let cur = "", q = "";
+        for (let i = 0; i < s.length; i++) {
+          const c = s[i];
+          if (q) {
+            cur += c;
+            if (c === q) {
+              if (i + 1 < s.length && s[i + 1] === q) { cur += s[++i]; }
+              else q = "";
+            }
+          } else if (c === '"' || c === "'") {
+            q = c; cur += c;
+          } else if (c === delim) {
+            out.push(cur.trim()); cur = "";
+          } else {
+            cur += c;
+          }
+        }
+        if (cur.trim()) out.push(cur.trim());
+        return out;
+      }
+      function stripQuotes(s) {
+        if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))) {
+          const q = s[0];
+          return s.slice(1, -1).replaceAll(q + q, q);
+        }
+        return s;
+      }
+      function matchMn(tok, pat) {
+        let sf = "", lf = "";
+        for (const ch of pat) {
+          if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch === "*") sf += ch;
+          lf += ch.toUpperCase();
+        }
+        const u = tok.toUpperCase();
+        return u === sf || u === lf;
+      }
+      function isReadOnlyCmd(c) {
+        if (!c.isQuery || !c.nodes.length) return false;
+        const n = c.nodes;
+        if (n.length === 1) return matchMn(n[0], "*IDN") || matchMn(n[0], "*OPC");
+        if (matchMn(n[0], "FETCh")) return true;
+        if (matchMn(n[0], "HW")) return n.length === 2 && (matchMn(n[1], "CAPabilities") || matchMn(n[1], "STANdards") || matchMn(n[1], "LIST"));
+        if (matchMn(n[0], "SYSTem")) {
+          if (n.length === 2 && matchMn(n[1], "INSTance")) return true;
+          if (n.length === 3 && matchMn(n[1], "STD") && matchMn(n[2], "LIST")) return true;
+          if (n.length === 3 && matchMn(n[1], "LOG")) return matchMn(n[2], "STATe") || matchMn(n[2], "LEVel") || matchMn(n[2], "DIRectory") || matchMn(n[2], "STATus");
+          return false;
+        }
+        if (matchMn(n[0], "ROUTe")) {
+          if (n.length === 2 && matchMn(n[1], "INSTance")) return true;
+          if (matchMn(n[1], "FIXTure")) return n.length === 2 || (n.length === 3 && (matchMn(n[2], "SELect") || matchMn(n[2], "LIST")));
+          if (n.length === 3 && matchMn(n[1], "INSTance") && matchMn(n[2], "LIST")) return true;
+          if (n.length >= 3 && matchMn(n[2], "LOSS")) return n.length === 3 || (n.length === 4 && matchMn(n[3], "TABLe"));
+          return false;
+        }
+        if (matchMn(n[0], "CALibration")) {
+          if (n.length === 2 && matchMn(n[1], "STATus")) return true;
+          if (matchMn(n[1], "VSA") || matchMn(n[1], "VSG")) {
+            if (n.length === 3 && matchMn(n[2], "LOSS")) return true;
+            if (n.length === 4 && matchMn(n[2], "LOSS") && matchMn(n[3], "EFFective")) return true;
+            if (n.length === 3 && matchMn(n[1], "VSG") && matchMn(n[2], "CW")) return true;
+          }
+          return false;
+        }
+        if (matchMn(n[0], "VSA")) {
+          if (n.length === 2) return ["FREQuency","SRATe","BANDwidth","BW","REFLevel","GAIN","TIME","COUNt","CHANnels","LOSS","TRIGger"].some(p => matchMn(n[1], p));
+          if (n.length === 3) {
+            return (matchMn(n[1], "CAPTure") && (matchMn(n[2], "TIME") || matchMn(n[2], "COUNt"))) ||
+                   ((matchMn(n[1], "LOSS") || matchMn(n[1], "GAIN")) && matchMn(n[2], "EFFective")) ||
+                   (matchMn(n[1], "MASK") && (matchMn(n[2], "STITch") || matchMn(n[2], "AGAIn"))) ||
+                   (matchMn(n[1], "TRIGger") && (matchMn(n[2], "SOURce") || matchMn(n[2], "LEVel")));
+          }
+          return false;
+        }
+        if (matchMn(n[0], "VSG")) {
+          if (n.length === 2) return ["FREQuency","POWer","GAIN","CHANnels","LOSS"].some(p => matchMn(n[1], p));
+          if (n.length === 3) {
+            return ((matchMn(n[1], "LOSS") || matchMn(n[1], "GAIN")) && matchMn(n[2], "EFFective")) ||
+                   (matchMn(n[1], "PLAY") && (matchMn(n[2], "COUNt") || matchMn(n[2], "STATe")));
+          }
+          return false;
+        }
+        if (["GPRF","BT","WIFI","ZIGB"].includes(n[0])) {
+          return n.length === 2 && (matchMn(n[1], "MODE") || matchMn(n[1], "STANdard") || matchMn(n[1], "CONFig"));
+        }
+        return false;
+      }
+
+      const parserInput = document.getElementById("parserInput");
+      const parserOut = document.getElementById("parserOut");
+      function runParserSim() {
+        const line = parserInput.value || "";
+        const rawParts = splitQuotes(line, ";");
+        let activePrefix = [];
+        const steps = [];
+        let allRo = true;
+        rawParts.forEach(function (part) {
+          if (!part) return;
+          const sp = part.search(/\s/);
+          let hdr = sp >= 0 ? part.slice(0, sp) : part;
+          let argStr = sp >= 0 ? part.slice(sp).trim() : "";
+          let isQuery = false;
+          if (hdr.endsWith("?")) { isQuery = true; hdr = hdr.slice(0, -1); }
+          else if (argStr.startsWith("?")) { isQuery = true; argStr = argStr.slice(1).trim(); }
+          let leadingColon = false;
+          if (hdr.startsWith(":")) { leadingColon = true; hdr = hdr.slice(1); }
+          const rawNodes = hdr.split(":").filter(Boolean).map(x => x.toUpperCase());
+          if (!rawNodes.length) return;
+          const args = argStr ? splitQuotes(argStr, ",").map(stripQuotes) : [];
+          let resolvedNodes = rawNodes.slice();
+          let note = "Starts at tree root";
+          if (rawNodes[0][0] === "*") {
+            note = "IEEE 488.2 common command (preserves prefix: " + (activePrefix.length ? ":" + activePrefix.join(":") : "root") + ")";
+          } else {
+            if (!leadingColon && activePrefix.length) {
+              resolvedNodes = activePrefix.concat(rawNodes);
+              note = "Relative header → inherits parent prefix :" + activePrefix.join(":");
+            } else if (leadingColon) {
+              note = "Leading ':' → resets to root of command tree";
+            }
+            activePrefix = resolvedNodes.length >= 2 ? resolvedNodes.slice(0, -1) : [];
+          }
+          const cmdObj = { nodes: resolvedNodes, isQuery, args };
+          const ro = isReadOnlyCmd(cmdObj);
+          if (!ro) allRo = false;
+          steps.push({ raw: part, canonical: (resolvedNodes[0][0] === "*" ? "" : ":") + resolvedNodes.join(":") + (isQuery ? "?" : ""), args, isQuery, ro, note });
+        });
+        if (!steps.length) {
+          parserOut.innerHTML = '<span style="color:var(--ink-3);">Type a SCPI command line to inspect its canonical expansion...</span>';
+          return;
+        }
+        const summaryBadge = allRo
+          ? '<span class="badge b-ro">Entire Line Web Read-Only Safe (RO-SAFE)</span>'
+          : '<span class="badge b-warn">Mutating or Pops Queue (Requires Web Unlock)</span>';
+        parserOut.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--hairline);">' +
+            '<span>Parsed <strong>' + steps.length + '</strong> command(s), <strong>' + steps.filter(s => s.isQuery).length + '</strong> query result(s) (joined with <code>;</code>)</span>' +
+            summaryBadge +
+          '</div>' +
+          steps.map(function (st, idx) {
+            return '<div class="parser-step">' +
+              '<span class="step-idx">' + (idx + 1) + '</span>' +
+              '<div>' +
+                '<div><code>' + escHtml(st.canonical) + '</code>' +
+                  (st.args.length ? ' <span style="color:var(--blue);font-family:ui-monospace,monospace;font-size:12px;">args=' + escHtml(JSON.stringify(st.args)) + '</span>' : '') +
+                '</div>' +
+                '<div style="font-size:11.8px;color:var(--ink-3);margin-top:2px;">Token: <code>' + escHtml(st.raw) + '</code> · ' + escHtml(st.note) + '</div>' +
+              '</div>' +
+              '<div>' +
+                (st.isQuery ? '<span class="badge b-qry">QUERY</span>' : '<span class="badge b-set">SET</span>') +
+                (st.ro ? '<span class="badge b-ro">RO</span>' : '') +
+              '</div></div>';
+          }).join("");
+      }
+      parserInput.addEventListener("input", runParserSim);
+      document.getElementById("parserPresets").addEventListener("click", function (e) {
+        const btn = e.target.closest(".chip");
+        if (!btn) return;
+        parserInput.value = btn.getAttribute("data-line");
+        runParserSim();
+      });
+      runParserSim();
+    })();
+  </script>
+</body>
+</html>

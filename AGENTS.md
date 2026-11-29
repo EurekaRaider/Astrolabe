@@ -120,4 +120,5 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 - `docs/architecture/README.md` — CMake target map, runtime paths, and ABI/license boundaries.
 - `docs/architecture/architecture_en.md` / `docs/architecture/architecture_zh.md` — Detailed design specifications (English & Chinese), 2D calibration, stitcher rules, Web Console, and SCPI reference.
 - `docs/theory/wifi_bt_demodulation_{en,zh}.html` — Illustrated Wi-Fi & Bluetooth demodulation theory, citations, and C++23 code walkthroughs.
+- `docs/user-guide/scpi_manual_{en,zh}.html` — Bilingual interactive SCPI-1999 & HiSLIP 1.1 command reference, standard parameters, recipes, and error codes.
 - `include/astrolabe/plugin/plugin_abi.h` — Versioned C-ABI contract (`v1`) for external standard plugins.
