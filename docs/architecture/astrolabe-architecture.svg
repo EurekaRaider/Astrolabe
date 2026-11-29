@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 820" width="1280" height="820" role="img" aria-labelledby="ast-arch-title ast-arch-desc" id="astrolabe-architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1040" width="1480" height="1040" role="img" aria-labelledby="ast-arch-title ast-arch-desc" id="astrolabe-architecture">
 <title id="ast-arch-title">Astrolabe System Architecture</title>
-<desc id="ast-arch-desc">Decoupled two-process RF test host architecture of Astrolabe (GPLv3): the primary astrolabe-host process handling SCPI-1999 over TCP Socket (5025), IVI-6.1 HiSLIP 1.1 (4880), and an embedded offline Web Console (8080, REST/SSE/binary traces), running a zero-copy C++23 DSP engine with FFTW3 SIMD FFT, Dynamic Range Guardrails, Adaptive Segmented Spectrum Stitching, Multi-DUT scheduling, and pure-baseband GPRF, Bluetooth, Wi-Fi 11b-11be (320 MHz 4096-QAM 4x4 MIMO), and C-ABI plugin standards separated by a strict root-milliwatt baseband gate from the Virtual USRP simulator and Ettus UHD HAL backends; backed by lock-free Epoch-RCU SQLite3 WAL hot-calibration, an opt-in 24-hour rotating async logger, and the standalone astrolabe-wavegen SigMF v1.2 CLI.</desc>
+<desc id="ast-arch-desc">Decoupled two-process RF test host architecture of Astrolabe (GPLv3): external VISA/ATE clients and browser connect via SCPI-1999 Raw TCP (5025), IVI-6.1 HiSLIP 1.1 (4880), and embedded Web Console (8080) into astrolabe-host, running HostEngine with zero-copy slab pools, SIMD/FFTW3 FFT, Dynamic Range Guardrails, Segmented Spectrum Stitcher, Multi-DUT arbiter, and opt-in 24h async logger alongside pure-baseband GPRF, Bluetooth, Wi-Fi 11b-11be (320 MHz 4096-QAM 4x4 MIMO), and C-ABI v1 plugins. A strict gold Baseband Contract separates pure standards from Virtual USRP and Ettus UHD HAL backends and lock-free Epoch-RCU Hot-Calibration backed by SQLite3 WAL persistence, with standalone astrolabe-wavegen handling offline SigMF v1.2 synthesis.</desc>
 <style>
   #astrolabe-architecture {
     --bg: #f8f9fb;
@@ -50,17 +50,6 @@
     --ext-dot: #12b76a;
     --ext-bg: #ecfdf3;
     --ext-border: #a6e9c4;
-
-    --shared-bg: #f3f5f9;
-    --shared-border: #c2cbd9;
-
-    --dock-bg: #f3f4f8;
-    --dock-border: #cfd5e2;
-    --dock-chip-bg: #fafbfd;
-    --dock-chip-border: #dfe4ee;
-    --dock-badge-bg: #e5e9f2;
-    --dock-badge-text: #475467;
-    --horizon: #d5dce8;
 
     --disk-bg: #f4f6f9;
     --disk-border: #bcc5d4;
@@ -124,17 +113,6 @@
       --ext-bg: #0b2217;
       --ext-border: #19593a;
 
-      --shared-bg: #111827;
-      --shared-border: #2c3a54;
-
-      --dock-bg: #0d131f;
-      --dock-border: #253147;
-      --dock-chip-bg: #121a2a;
-      --dock-chip-border: #233049;
-      --dock-badge-bg: #1d273b;
-      --dock-badge-text: #a5b2c9;
-      --horizon: #222f46;
-
       --disk-bg: #0e1420;
       --disk-border: #33435e;
 
@@ -158,7 +136,6 @@
   #astrolabe-architecture .spec-text { font-family: var(--mono); font-size: 11px; font-weight: 500; fill: var(--ink-2); }
 
   #astrolabe-architecture .eyebrow { font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 1.1px; fill: var(--muted); }
-  #astrolabe-architecture .eyebrow-faint { font-family: var(--mono); font-size: 9.5px; font-weight: 600; letter-spacing: 1.1px; fill: var(--faint); }
   #astrolabe-architecture .eyebrow-gold { fill: var(--gold); }
   #astrolabe-architecture .eyebrow-accent { fill: var(--accent); }
   #astrolabe-architecture .eyebrow-ext { fill: var(--ext); }
@@ -189,9 +166,12 @@
   #astrolabe-architecture .vrule { stroke: var(--header-rule); stroke-width: 1; }
 
   #astrolabe-architecture .chip { fill: var(--chip-bg); stroke: var(--chip-border); stroke-width: 1; }
-  #astrolabe-architecture .chip-text { font-size: 11px; font-weight: 500; fill: var(--ink-2); }
+  #astrolabe-architecture .chip-title { font-size: 11.5px; font-weight: 600; fill: var(--ink); }
+  #astrolabe-architecture .chip-sub { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
+  #astrolabe-architecture .chip-text { font-size: 11.5px; font-weight: 500; fill: var(--ink-2); }
   #astrolabe-architecture .chip-accent { fill: var(--accent-bg); stroke: var(--accent-border); stroke-width: 1.1; }
-  #astrolabe-architecture .chip-accent-text { font-size: 11px; font-weight: 600; fill: var(--accent-ink); }
+  #astrolabe-architecture .chip-accent-title { font-size: 11.5px; font-weight: 600; fill: var(--accent-ink); }
+  #astrolabe-architecture .chip-accent-text { font-size: 11.5px; font-weight: 600; fill: var(--accent-ink); }
 
   #astrolabe-architecture .contract-box { fill: var(--gold-fill); stroke: var(--gold-stroke); stroke-width: 1.5; }
   #astrolabe-architecture .contract-title { font-family: var(--mono); font-size: 12.5px; font-weight: 700; fill: var(--ink); }
@@ -211,43 +191,36 @@
   #astrolabe-architecture .file-item-sub { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
   #astrolabe-architecture .file-dot { fill: var(--line-subtle); }
 
-  #astrolabe-architecture .shared-box { fill: var(--shared-bg); stroke: var(--shared-border); stroke-width: 1.2; }
-  #astrolabe-architecture .shared-chip { fill: var(--surface); stroke: var(--surface-border); stroke-width: 1; }
   #astrolabe-architecture .shared-name { font-family: var(--mono); font-size: 11px; font-weight: 600; fill: var(--ink); }
   #astrolabe-architecture .shared-sub { font-size: 10.5px; fill: var(--muted); }
 
-  #astrolabe-architecture .horizon-rule { stroke: var(--horizon); stroke-width: 1; stroke-dasharray: 3 4; }
-  #astrolabe-architecture .dock { fill: var(--dock-bg); stroke: var(--dock-border); stroke-width: 1.1; stroke-dasharray: 5 3.5; }
-  #astrolabe-architecture .dock-badge { fill: var(--dock-badge-bg); }
-  #astrolabe-architecture .dock-badge-text { font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.6px; fill: var(--dock-badge-text); }
-  #astrolabe-architecture .dock-title { font-size: 13px; font-weight: 700; fill: var(--ink-2); }
-  #astrolabe-architecture .dock-chip { fill: var(--dock-chip-bg); stroke: var(--dock-chip-border); stroke-width: 1; }
-  #astrolabe-architecture .dock-chip-name { font-family: var(--mono); font-size: 11px; font-weight: 600; fill: var(--ink-2); }
-  #astrolabe-architecture .dock-chip-sub { font-size: 10.5px; fill: var(--muted); }
-
   #astrolabe-architecture .accent-client { fill: var(--accent-bg); stroke: var(--accent-border); stroke-width: 1.2; }
   #astrolabe-architecture .accent-pill-solid { fill: var(--accent); }
-  #astrolabe-architecture .accent-pill-text { font-family: var(--mono); font-size: 10.5px; font-weight: 600; fill: #ffffff; }
+  #astrolabe-architecture .accent-pill-text { font-family: var(--mono); font-size: 10px; font-weight: 600; fill: #ffffff; }
 
   #astrolabe-architecture .flow { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   #astrolabe-architecture .flow-soft { fill: none; stroke: var(--line-subtle); stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
   #astrolabe-architecture .flow-dashed { stroke-dasharray: 4 3.5; }
-  #astrolabe-architecture .flow-accent { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  #astrolabe-architecture .flow-accent { fill: none; stroke: var(--accent); stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
   #astrolabe-architecture .flow-accent-soft { fill: none; stroke: var(--accent); stroke-width: 1.35; stroke-dasharray: 4 3.5; stroke-linecap: round; stroke-linejoin: round; }
-  #astrolabe-architecture .flow-ext { fill: none; stroke: var(--ext-dot); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-  #astrolabe-architecture .flow-gold { fill: none; stroke: var(--gold-stroke); stroke-width: 1.35; stroke-dasharray: 3 3; }
+  #astrolabe-architecture .flow-ext { fill: none; stroke: var(--ext-dot); stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
+  #astrolabe-architecture .flow-gold { fill: none; stroke: var(--gold-stroke); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  #astrolabe-architecture .flow-gold-dash { fill: none; stroke: var(--gold-stroke); stroke-width: 1.3; stroke-dasharray: 3.5 3.5; }
 
   #astrolabe-architecture .arr-head { fill: var(--line); }
   #astrolabe-architecture .arr-head-soft { fill: var(--line-subtle); }
   #astrolabe-architecture .arr-head-accent { fill: var(--accent); }
   #astrolabe-architecture .arr-head-ext { fill: var(--ext-dot); }
+  #astrolabe-architecture .arr-head-gold { fill: var(--gold-stroke); }
 
   #astrolabe-architecture .edge-pill { fill: var(--pill-bg); stroke: var(--pill-border); stroke-width: 1; }
   #astrolabe-architecture .edge-pill-accent { fill: var(--accent-bg); stroke: var(--accent-border); stroke-width: 1; }
   #astrolabe-architecture .edge-pill-ext { fill: var(--ext-bg); stroke: var(--ext-border); stroke-width: 1; }
+  #astrolabe-architecture .edge-pill-gold { fill: var(--gold-fill); stroke: var(--gold-stroke); stroke-width: 1; }
   #astrolabe-architecture .edge-label { font-size: 10.5px; font-weight: 500; fill: var(--ink-2); }
   #astrolabe-architecture .edge-label-accent { font-size: 10.5px; font-weight: 600; fill: var(--accent-ink); }
   #astrolabe-architecture .edge-label-ext { font-size: 10.5px; font-weight: 600; fill: var(--ext); }
+  #astrolabe-architecture .edge-label-gold { font-size: 10.5px; font-weight: 600; fill: var(--gold); }
 
   #astrolabe-architecture .legend-card { fill: var(--surface); stroke: var(--surface-border); stroke-width: 1; }
   #astrolabe-architecture .legend-text { font-size: 11px; fill: var(--ink-2); }
@@ -265,9 +238,9 @@
     <circle cx="12" cy="12" r="0.9" class="dot-fill" opacity="0.65"/>
   </pattern>
 
-  <clipPath id="clip-proc-main"><rect x="356" y="90" width="540" height="484" rx="12"/></clipPath>
-  <clipPath id="clip-proc-sec"><rect x="28" y="424" width="240" height="150" rx="12"/></clipPath>
-  <clipPath id="clip-proc-cal"><rect x="984" y="236" width="268" height="160" rx="12"/></clipPath>
+  <clipPath id="clip-proc-main"><rect x="40" y="218" width="948" height="638" rx="12"/></clipPath>
+  <clipPath id="clip-proc-sec"><rect x="1076" y="98" width="364" height="168" rx="12"/></clipPath>
+  <clipPath id="clip-proc-cal"><rect x="680" y="730" width="284" height="106" rx="10"/></clipPath>
 
   <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
     <path class="arr-head" d="M1 1.5 L9 5 L1 8.5 Z"/>
@@ -275,22 +248,27 @@
   <marker id="arr-soft" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
     <path class="arr-head-soft" d="M1 1.5 L9 5 L1 8.5 Z"/>
   </marker>
-  <marker id="arr-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+  <marker id="arr-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.8" markerHeight="7.8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
     <path class="arr-head-accent" d="M1 1.5 L9 5 L1 8.5 Z"/>
   </marker>
   <marker id="arr-ext" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
     <path class="arr-head-ext" d="M1 1.5 L9 5 L1 8.5 Z"/>
   </marker>
+  <marker id="arr-gold" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+    <path class="arr-head-gold" d="M1 1.5 L9 5 L1 8.5 Z"/>
+  </marker>
 </defs>
 
-<!-- Outer Canvas & Subtle Engineering Grid -->
-<rect class="canvas" x="0.5" y="0.5" width="1279" height="819" rx="16"/>
-<rect x="2" y="74" width="1276" height="744" rx="14" fill="url(#ast-dot-grid)"/>
+<!-- Outer Canvas & Subtle Engineering Dot Grid (Exact Repo Visual Style) -->
+<rect class="canvas" x="0.5" y="0.5" width="1479" height="1039" rx="16"/>
+<rect x="2" y="74" width="1476" height="964" rx="14" fill="url(#ast-dot-grid)"/>
 
-<!-- Header -->
+<!-- ====================================================================== -->
+<!-- HEADER (EXACT REPO VISUAL STYLE)                                       -->
+<!-- ====================================================================== -->
 <g id="header">
   <!-- Inline Vector Astrolabe Emblem (36x36) -->
-  <g transform="translate(28, 19) scale(0.0703125)">
+  <g transform="translate(40, 19) scale(0.0703125)">
     <circle cx="256" cy="56" r="24" fill="none" stroke="#c9a64a" stroke-width="18"/>
     <circle cx="256" cy="276" r="190" fill="#10213f" stroke="#c9a64a" stroke-width="16"/>
     <circle cx="256" cy="276" r="144" fill="#f8f9fb" stroke="#c9a64a" stroke-width="10"/>
@@ -302,311 +280,389 @@
     <circle cx="256" cy="276" r="8" fill="#c9a64a"/>
   </g>
 
-  <text class="brand-title" x="74" y="44">Astrolabe</text>
-  <line class="hdr-rule" x1="184" y1="25" x2="184" y2="49"/>
-  <text class="brand-sub" x="200" y="43">System Architecture · Decoupled DSP, Hot-Calibration, VISA &amp; Web UI</text>
+  <text class="brand-title" x="86" y="44">Astrolabe</text>
+  <line class="hdr-rule" x1="196" y1="25" x2="196" y2="49"/>
+  <text class="brand-sub" x="212" y="43">System Architecture · Decoupled DSP, Hot-Calibration, VISA &amp; Web UI</text>
 
-  <rect class="spec-pill" x="864" y="25" width="68" height="24" rx="12"/>
-  <text class="spec-text" x="898" y="41" text-anchor="middle">C++23</text>
-  <rect class="spec-pill" x="940" y="25" width="124" height="24" rx="12"/>
-  <text class="spec-text" x="1002" y="41" text-anchor="middle">Zero GNU Radio</text>
-  <rect class="spec-pill" x="1072" y="25" width="180" height="24" rx="12"/>
-  <text class="spec-text" x="1162" y="41" text-anchor="middle">Windows · Linux · macOS</text>
+  <rect class="spec-pill" x="1048" y="25" width="68" height="24" rx="12"/>
+  <text class="spec-text" x="1082" y="41" text-anchor="middle">C++23</text>
+  <rect class="spec-pill" x="1124" y="25" width="124" height="24" rx="12"/>
+  <text class="spec-text" x="1186" y="41" text-anchor="middle">Zero GNU Radio</text>
+  <rect class="spec-pill" x="1256" y="25" width="184" height="24" rx="12"/>
+  <text class="spec-text" x="1348" y="41" text-anchor="middle">Windows · Linux · macOS</text>
 
-  <line class="hdr-rule" x1="28" y1="74" x2="1252" y2="74"/>
+  <line class="hdr-rule" x1="40" y1="74" x2="1440" y2="74"/>
 </g>
 
-<!-- Column 1: Station Persistence & Offline Wavegen CLI -->
-<rect class="disk-box" x="28" y="90" width="240" height="280" rx="12"/>
-<g class="ic ic-muted" transform="translate(44, 105)">
-  <path d="M1.5 3.5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8h5.7A1.5 1.5 0 0 1 15 5.3v6.2a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5V3.5Z"/>
+<!-- ====================================================================== -->
+<!-- EXTERNAL CONTROLLERS (TOP ROW — REDESIGNED ENTRY FLOW)                 -->
+<!-- ====================================================================== -->
+<g id="external-controllers">
+  <!-- ATE / VISA Controllers -->
+  <rect class="accent-client" x="40" y="98" width="664" height="68" rx="12"/>
+  <g class="ic ic-accent" transform="translate(58, 111)">
+    <rect x="1.5" y="2.5" width="13" height="9" rx="2"/>
+    <path d="M5 14.5h6M8 11.5v3"/>
+  </g>
+  <text class="eyebrow eyebrow-accent" x="82" y="122">EXTERNAL CONTROLLERS · VISA / ATE</text>
+  <text class="proc-title" x="58" y="148">Test Sequencers &amp; VISA Clients</text>
+  <text class="proc-meta" x="686" y="148" text-anchor="end">PyVISA · NI-VISA · Keysight IO · Raw TCP</text>
+
+  <!-- Browser / Web Console Client -->
+  <rect class="accent-client" x="724" y="98" width="264" height="68" rx="12"/>
+  <g class="ic ic-accent" transform="translate(742, 111)">
+    <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+    <line x1="1.5" y1="6" x2="14.5" y2="6"/>
+  </g>
+  <text class="eyebrow eyebrow-accent" x="766" y="122">OPERATOR CONSOLE</text>
+  <text class="proc-title" x="742" y="148">Web Browser</text>
+  <text class="proc-meta" x="970" y="148" text-anchor="end">REST · SSE · Binary</text>
 </g>
-<text class="eyebrow" x="67" y="116">STATION STORAGE</text>
-<text class="disk-title" x="44" y="140">Station artifacts</text>
-<text class="disk-sub" x="44" y="157">Calibration, waveforms &amp; daily logs</text>
-<line class="hdr-rule" x1="44" y1="168" x2="252" y2="168"/>
 
-<circle class="file-dot" cx="49" cy="189" r="2.2"/><text class="file-item" x="59" y="193">astrolabe_cal.db (WAL)</text>
-<text class="file-item-sub" x="63" y="211">Envelope + HW payloads</text>
-<text class="file-item-sub" x="63" y="229">fixture_path_loss tables</text>
-<circle class="file-dot" cx="49" cy="251" r="2.2"/><text class="file-item" x="59" y="255">waveforms/*.sigmf-meta</text>
-<circle class="file-dot" cx="49" cy="273" r="2.2"/><text class="file-item" x="59" y="277">waveforms/*.sigmf-data</text>
-<circle class="file-dot" cx="49" cy="295" r="2.2"/><text class="file-item" x="59" y="299">plugins/*.dylib/.so/.dll</text>
-<circle class="file-dot" cx="49" cy="317" r="2.2"/><text class="file-item" x="59" y="321">logs/astrolabe_*.log</text>
-<text class="file-item-sub" x="63" y="339">24h UTC daily rotation</text>
+<!-- ====================================================================== -->
+<!-- PROCESS 01 · astrolabe-host (SPACIOUS REDESIGNED LAYOUT + REPO STYLE)  -->
+<!-- ====================================================================== -->
+<g id="proc-host">
+  <rect class="proc-main" x="40" y="218" width="948" height="638" rx="12"/>
+  <rect class="proc-main-hdr" x="40" y="218" width="948" height="38" clip-path="url(#clip-proc-main)"/>
+  <line class="hdr-rule" x1="41" y1="256" x2="987" y2="256"/>
 
-<!-- Process 02: astrolabe-wavegen -->
-<rect class="proc-sec" x="28" y="424" width="240" height="150" rx="12"/>
-<rect class="proc-sec-hdr" x="28" y="424" width="240" height="34" clip-path="url(#clip-proc-sec)"/>
-<line class="hdr-rule" x1="29" y1="458" x2="267" y2="458"/>
-<rect class="proc-badge-sec" x="40" y="432" width="52" height="18" rx="4"/>
-<text class="proc-badge-sec-text" x="66" y="444.5" text-anchor="middle">PROC 02</text>
-<text class="proc-title" x="100" y="446">wavegen CLI</text>
+  <!-- Process Identity (guaranteed clear of all 3 ingress wires at x=367, 603, 839!) -->
+  <rect class="proc-badge-main" x="58" y="228" width="56" height="18" rx="4"/>
+  <text class="proc-badge-main-text" x="86" y="240.5" text-anchor="middle">PROC 01</text>
+  <text class="proc-title" x="124" y="242">astrolabe-host</text>
+  <text class="proc-meta" x="968" y="241" text-anchor="end">Single OS process</text>
 
-<rect class="layer" x="40" y="468" width="216" height="42" rx="7"/>
-<text class="shared-name" x="52" y="484">astrolabe-wavegen</text>
-<text class="shared-sub" x="52" y="500">GPRF · BT · Wi-Fi 11b–11be 320M</text>
+  <!-- 3 Spacious Ingress Arrows (52px runway above chassis, both arrowheads 100% visible!) -->
+  <line class="flow-accent" x1="367" y1="169" x2="367" y2="277" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="321" y="182" width="92" height="20" rx="10"/>
+  <text class="edge-label-accent" x="367" y="195.5" text-anchor="middle">SCPI-1999</text>
 
-<line class="flow-soft" x1="148" y1="510" x2="148" y2="520"/>
+  <line class="flow-accent" x1="603" y1="169" x2="603" y2="277" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="559" y="182" width="88" height="20" rx="10"/>
+  <text class="edge-label-accent" x="603" y="195.5" text-anchor="middle">IVI-6.1</text>
 
-<rect class="layer" x="40" y="520" width="216" height="42" rx="7"/>
-<text class="shared-name" x="52" y="536">astrolabe_waveform</text>
-<text class="shared-sub" x="52" y="552">SigMF v1.2 cf32_le · ci16_le codec</text>
+  <line class="flow-accent" x1="839" y1="169" x2="839" y2="277" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="791" y="182" width="96" height="20" rx="10"/>
+  <text class="edge-label-accent" x="839" y="195.5" text-anchor="middle">HTTP / SSE</text>
 
-<line class="flow" x1="148" y1="421" x2="148" y2="374" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<rect class="edge-pill" x="96" y="387" width="104" height="20" rx="10"/>
-<text class="edge-label" x="148" y="401" text-anchor="middle">SigMF v1.2 I/O</text>
+  <!-- ── LAYER 01 · CONTROL & WEB ── -->
+  <rect class="layer" x="64" y="280" width="900" height="58" rx="8"/>
+  <rect class="accent-bar" x="64" y="289" width="3.5" height="40" rx="1.75"/>
+  <rect class="step-badge" x="80" y="292" width="24" height="17" rx="4"/>
+  <text class="step-num" x="92" y="304" text-anchor="middle">01</text>
+  <text class="layer-title" x="112" y="305">Control &amp; Web</text>
+  <text class="proj-name" x="80" y="325">astrolabe_scpi / web</text>
+  <line class="vrule" x1="240" y1="290" x2="240" y2="328"/>
 
-<!-- Column 2: Process 01 — astrolabe-host -->
-<rect class="proc-main" x="356" y="90" width="540" height="484" rx="12"/>
-<rect class="proc-main-hdr" x="356" y="90" width="540" height="34" clip-path="url(#clip-proc-main)"/>
-<line class="hdr-rule" x1="357" y1="124" x2="895" y2="124"/>
+  <!-- 3 Spacious Repo-Style Chips -->
+  <rect class="chip" x="256" y="292" width="222" height="34" rx="6"/>
+  <text class="chip-text" x="367" y="313" text-anchor="middle">Raw TCP (:5025 · +INST1..4)</text>
 
-<rect class="proc-badge-main" x="370" y="98" width="52" height="18" rx="4"/>
-<text class="proc-badge-main-text" x="396" y="110.5" text-anchor="middle">PROC 01</text>
-<text class="proc-title" x="430" y="112">astrolabe-host</text>
-<text class="proc-meta" x="882" y="111" text-anchor="end">Primary RF test host · single OS process</text>
+  <rect class="chip-accent" x="492" y="292" width="222" height="34" rx="6"/>
+  <text class="chip-accent-text" x="603" y="313" text-anchor="middle">HiSLIP 1.1 (:4880 · IVI-6.1)</text>
 
-<!-- Layer 01: SCPI-1999, VISA & Embedded Web Console -->
-<rect class="layer" x="372" y="134" width="508" height="50" rx="8"/>
-<rect class="accent-bar" x="372" y="142" width="3.5" height="34" rx="1.75"/>
-<rect class="step-badge" x="386" y="145" width="22" height="16" rx="4"/>
-<text class="step-num" x="397" y="156.5" text-anchor="middle">01</text>
-<text class="layer-title" x="415" y="158">Control &amp; Web</text>
-<text class="proj-name" x="386" y="175">astrolabe_scpi / web</text>
-<line class="vrule" x1="544" y1="143" x2="544" y2="175"/>
+  <rect class="chip-accent" x="728" y="292" width="222" height="34" rx="6"/>
+  <text class="chip-accent-text" x="839" y="313" text-anchor="middle">Web UI (:8080 · SSE / Bin)</text>
 
-<rect class="chip" x="556" y="146" width="100" height="26" rx="6"/>
-<text class="chip-text" x="606" y="163" text-anchor="middle">TCP (:5025)</text>
-<rect class="chip-accent" x="662" y="146" width="100" height="26" rx="6"/>
-<text class="chip-accent-text" x="712" y="163" text-anchor="middle">HiSLIP (:4880)</text>
-<rect class="chip-accent" x="768" y="146" width="100" height="26" rx="6"/>
-<text class="chip-accent-text" x="818" y="163" text-anchor="middle">Web UI (:8080)</text>
+  <!-- Layer 01 -> Layer 02 -->
+  <line class="flow-soft" x1="514" y1="338" x2="514" y2="363" marker-end="url(#arr-soft)"/>
 
-<line class="flow-soft" x1="456" y1="184" x2="456" y2="195" marker-end="url(#arr-soft)"/>
+  <!-- ── LAYER 02 · HOST ENGINE ── -->
+  <rect class="layer" x="64" y="366" width="900" height="110" rx="8"/>
+  <rect class="accent-bar" x="64" y="376" width="3.5" height="90" rx="1.75"/>
+  <rect class="step-badge" x="80" y="396" width="24" height="17" rx="4"/>
+  <text class="step-num" x="92" y="408" text-anchor="middle">02</text>
+  <text class="layer-title" x="112" y="409">Host Engine</text>
+  <text class="proj-name" x="80" y="430">astrolabe_engine</text>
+  <text class="proj-name" x="80" y="447">core · dsp · waveform</text>
+  <line class="vrule" x1="240" y1="378" x2="240" y2="464"/>
 
-<!-- Layer 02: Host Engine & High-Throughput DSP -->
-<rect class="layer" x="372" y="196" width="508" height="84" rx="8"/>
-<rect class="accent-bar" x="372" y="204" width="3.5" height="68" rx="1.75"/>
-<rect class="step-badge" x="386" y="220" width="22" height="16" rx="4"/>
-<text class="step-num" x="397" y="231.5" text-anchor="middle">02</text>
-<text class="layer-title" x="415" y="233">Host Engine</text>
-<text class="proj-name" x="386" y="252">astrolabe_engine</text>
-<line class="vrule" x1="544" y1="206" x2="544" y2="270"/>
+  <!-- 2x2 Spacious 2-Line Chips (Zero Truncation) -->
+  <rect class="chip" x="256" y="376" width="340" height="40" rx="6"/>
+  <text class="chip-title" x="270" y="393">Zero-Copy Pool · SPSC</text>
+  <text class="chip-sub" x="270" y="408">64B AlignedSlabPool · SpscRingBuffer · ThreadPool</text>
 
-<rect class="chip" x="556" y="207" width="152" height="26" rx="6"/>
-<text class="chip-text" x="632" y="224" text-anchor="middle">Zero-Copy Pool · SPSC</text>
-<rect class="chip" x="716" y="207" width="152" height="26" rx="6"/>
-<text class="chip-text" x="792" y="224" text-anchor="middle">Dynamic Range Guard</text>
-<rect class="chip" x="556" y="241" width="152" height="26" rx="6"/>
-<text class="chip-text" x="632" y="258" text-anchor="middle">SIMD · FFTW3 FFT</text>
-<rect class="chip-accent" x="716" y="241" width="152" height="26" rx="6"/>
-<text class="chip-accent-text" x="792" y="258" text-anchor="middle">Stitcher · Multi-DUT</text>
+  <rect class="chip" x="610" y="376" width="340" height="40" rx="6"/>
+  <text class="chip-title" x="624" y="393">SIMD · FFTW3 FFT</text>
+  <text class="chip-sub" x="624" y="408">ARM64 NEON / x86 AVX2 · libfftw3f · vDSP fallback</text>
 
-<line class="flow-soft" x1="456" y1="280" x2="456" y2="295" marker-end="url(#arr-soft)"/>
+  <rect class="chip" x="256" y="426" width="340" height="40" rx="6"/>
+  <text class="chip-title" x="270" y="443">Dynamic Range Guard</text>
+  <text class="chip-sub" x="270" y="458">IEEE 488.2 (-222) · PAPR &amp; overload/underload</text>
 
-<!-- Layer 03: Pure-Baseband Communication Standards & C-ABI Plugins -->
-<rect class="layer" x="372" y="296" width="508" height="112" rx="8"/>
-<rect class="accent-bar" x="372" y="304" width="3.5" height="96" rx="1.75"/>
-<rect class="step-badge" x="386" y="328" width="22" height="16" rx="4"/>
-<text class="step-num" x="397" y="339.5" text-anchor="middle">03</text>
-<text class="layer-title" x="415" y="341">Pure Standards</text>
-<text class="proj-name" x="386" y="361">astrolabe_std_*</text>
-<text class="proj-name" x="386" y="378">plugin_abi.h v1</text>
-<line class="vrule" x1="544" y1="306" x2="544" y2="398"/>
+  <rect class="chip-accent" x="610" y="426" width="340" height="40" rx="6"/>
+  <text class="chip-accent-title" x="624" y="443">Stitcher · Multi-DUT · 24h Logger</text>
+  <text class="chip-sub" x="624" y="458">2–3 Seg Mask · 4× Shared-LO DDC · Opt-in UTC log</text>
 
-<rect class="chip" x="556" y="307" width="152" height="26" rx="6"/>
-<text class="chip-text" x="632" y="324" text-anchor="middle">GPRF · CW / Power</text>
-<rect class="chip" x="716" y="307" width="152" height="26" rx="6"/>
-<text class="chip-text" x="792" y="324" text-anchor="middle">BT BR · EDR · BLE</text>
-<rect class="chip" x="556" y="339" width="152" height="26" rx="6"/>
-<text class="chip-text" x="632" y="356" text-anchor="middle">Wi-Fi 11b/a/g/n/ac</text>
-<rect class="chip" x="716" y="339" width="152" height="26" rx="6"/>
-<text class="chip-text" x="792" y="356" text-anchor="middle">Wi-Fi 6/7 · 4096-QAM</text>
-<rect class="chip" x="556" y="371" width="152" height="26" rx="6"/>
-<text class="chip-text" x="632" y="388" text-anchor="middle">2×2 / 4×4 MIMO · RU</text>
-<rect class="ext-card" x="716" y="371" width="152" height="26" rx="6"/>
-<circle class="ext-dot" cx="728" cy="384" r="2.8"/>
-<text class="edge-label-ext" x="798" y="388" text-anchor="middle">C-ABI Plugins (.so)</text>
+  <!-- ── OPEN BASEBAND & CAL CONDUIT CORRIDOR (LEFT SIDE, ZERO OVERLAP) ── -->
+  <!-- RX IQ Up -->
+  <line class="flow-gold" x1="118" y1="648" x2="118" y2="479" marker-end="url(#arr-gold)"/>
+  <rect class="edge-pill-gold" x="72" y="553" width="92" height="22" rx="11"/>
+  <text class="edge-label-gold" x="118" y="567.5" text-anchor="middle">↑ RX √mW</text>
 
-<line class="flow-soft" x1="626" y1="408" x2="626" y2="420" marker-end="url(#arr-soft)"/>
+  <!-- TX IQ Down -->
+  <line class="flow-gold" x1="224" y1="476" x2="224" y2="645" marker-end="url(#arr-gold)"/>
+  <rect class="edge-pill-gold" x="176" y="553" width="96" height="22" rx="11"/>
+  <text class="edge-label-gold" x="224" y="567.5" text-anchor="middle">↓ TX unit-RMS</text>
 
-<!-- Stage 04: Strict Baseband Decoupling Gate -->
-<rect class="contract-box" x="372" y="422" width="508" height="46" rx="8"/>
-<rect class="accent-bar-gold" x="372" y="428" width="4" height="34" rx="2"/>
-<g class="ic ic-gold" transform="translate(386, 437)">
-  <path d="M7 1.2 12.5 3.3v4c0 3.4-2.3 6.2-5.5 7.4C3.8 13.5 1.5 10.7 1.5 7.3v-4L7 1.2Z"/>
-  <path d="M4.8 7.5 6.3 9l3.1-3.2"/>
+  <!-- CAL:COMMIT Control Path (rounded elbow above HAL bus, zero crossings!) -->
+  <path class="flow-accent-soft" d="M 326 476 L 326 702 Q 326 710 334 710 L 814 710 Q 822 710 822 718 L 822 727" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="284" y="553" width="84" height="22" rx="11"/>
+  <text class="edge-label-accent" x="326" y="567.5" text-anchor="middle">CAL:COMMIT</text>
+
+  <!-- ── LAYER 03 · PURE STANDARDS & C-ABI (STRICTLY ABOVE BASEBAND CONTRACT) ── -->
+  <line class="flow-soft" x1="670" y1="479" x2="670" y2="505" marker-start="url(#arr-soft)" marker-end="url(#arr-soft)"/>
+
+  <rect class="layer" x="378" y="508" width="586" height="118" rx="8"/>
+  <rect class="accent-bar" x="378" y="518" width="3.5" height="98" rx="1.75"/>
+  <rect class="step-badge" x="394" y="518" width="24" height="17" rx="4"/>
+  <text class="step-num" x="406" y="530" text-anchor="middle">03</text>
+  <text class="layer-title" x="426" y="531">Pure Standards</text>
+  <text class="proj-name" x="948" y="530" text-anchor="end">astrolabe_std_* · plugin_abi.h v1</text>
+
+  <!-- 2x2 Spacious Repo-Style Standard Chips -->
+  <rect class="chip" x="394" y="544" width="270" height="34" rx="6"/>
+  <text class="chip-title" x="406" y="558">GPRF</text>
+  <text class="chip-sub" x="406" y="572">CW / Multi-Tone · Power · PAPR · FreqErr</text>
+
+  <rect class="chip" x="676" y="544" width="272" height="34" rx="6"/>
+  <text class="chip-title" x="688" y="558">Bluetooth SIG</text>
+  <text class="chip-sub" x="688" y="572">BR · EDR 2M/3M · BLE 1M/2M/Coded (S=2,8)</text>
+
+  <rect class="chip" x="394" y="584" width="270" height="34" rx="6"/>
+  <text class="chip-title" x="406" y="598">Wi-Fi 11b–11be</text>
+  <text class="chip-sub" x="406" y="612">20–320 MHz · 4096-QAM · 4×4 MIMO · RU</text>
+
+  <rect class="ext-card" x="676" y="584" width="272" height="34" rx="6"/>
+  <circle class="ext-dot" cx="689" cy="596" r="3"/>
+  <text class="edge-label-ext" x="699" y="600" style="font-size: 11.5px;">C-ABI Plugins (.dylib / .so / .dll)</text>
+  <text class="chip-sub" x="688" y="612">plugin_abi.h v1 · pure-C11 sample_zigbee</text>
+
+  <!-- ══════════════════════════════════════════════════════════════════════ -->
+  <!-- BASEBAND GATE & STRICT CONTRACT FIREWALL (EXACT REPO GOLD DESIGN)      -->
+  <!-- ══════════════════════════════════════════════════════════════════════ -->
+  <g id="baseband-contract">
+    <!-- Left Baseband Gate Aperture -->
+    <rect class="contract-box" x="64" y="648" width="212" height="48" rx="8"/>
+    <rect class="accent-bar-gold" x="64" y="655" width="4" height="34" rx="2"/>
+    <text class="contract-title" x="80" y="669">Baseband Gate</text>
+    <text class="contract-sub" x="80" y="686">CalibratedIqBurst (√mW) ↔ TX</text>
+
+    <!-- Dashed Gold Horizon across CAL:COMMIT Control Pass-Through -->
+    <line class="flow-gold-dash" x1="276" y1="672" x2="378" y2="672"/>
+
+    <!-- Right Strict Contract Firewall (Directly beneath Pure Standards) -->
+    <rect class="contract-box" x="378" y="648" width="586" height="48" rx="8"/>
+    <rect class="accent-bar-gold" x="378" y="655" width="4" height="34" rx="2"/>
+    <g class="ic ic-gold" transform="translate(394, 664)">
+      <path d="M7 1.2 12.5 3.3v4c0 3.4-2.3 6.2-5.5 7.4C3.8 13.5 1.5 10.7 1.5 7.3v-4L7 1.2Z"/>
+      <path d="M4.8 7.5 6.3 9l3.1-3.2"/>
+    </g>
+    <text class="contract-title" x="418" y="669">Strict HW/DSP Contract</text>
+    <text class="contract-sub" x="418" y="686">Zero HW or cal leakage</text>
+    <line class="vrule" x1="600" y1="657" x2="600" y2="687"/>
+    <text class="contract-desc" x="614" y="669">CalibratedIqBurst (√mW) · IdealBasebandWaveform</text>
+    <text class="contract-sub" x="614" y="686">Standards link ONLY core + plugin + dsp (no HAL / cal)</text>
+  </g>
+
+  <!-- ── BIDIRECTIONAL HAL BUS (CLEANLY BELOW y=710 CAL:COMMIT LINE) ── -->
+  <line class="flow-gold" x1="170" y1="699" x2="170" y2="727" marker-start="url(#arr-gold)" marker-end="url(#arr-gold)"/>
+  <path class="flow-gold" d="M 170 721 L 490 721 Q 498 721 498 725 L 498 727" marker-end="url(#arr-gold)"/>
+  <circle cx="170" cy="721" r="2.6" fill="var(--gold-stroke)"/>
+
+  <!-- ── LAYER 04 · PLUGGABLE HAL & LOCK-FREE HOT-CALIBRATION ── -->
+  <!-- Virtual USRP HAL -->
+  <rect class="ext-card" x="64" y="730" width="276" height="106" rx="8"/>
+  <circle class="ext-dot" cx="81" cy="749" r="3.4"/>
+  <text class="ext-title" x="92" y="753">Virtual USRP HAL</text>
+  <text class="proj-name" x="326" y="752.5" text-anchor="end">Default · CI</text>
+  <line class="hdr-rule" x1="80" y1="764" x2="324" y2="764"/>
+  <text class="ext-mono" x="80" y="784">astrolabe_hal_virtual</text>
+  <text class="ext-mono" x="80" y="803">B200 (56M) · X410 (400M 4×4)</text>
+  <text class="ext-sub" x="80" y="821">VirtualCalibrator · Loopback Sim</text>
+
+  <!-- Ettus UHD HAL -->
+  <rect class="ext-card" x="360" y="730" width="276" height="106" rx="8"/>
+  <circle class="ext-dot" cx="377" cy="749" r="3.4"/>
+  <text class="ext-title" x="388" y="753">Ettus UHD HAL</text>
+  <text class="proj-name" x="622" y="752.5" text-anchor="end">Opt-in UHD</text>
+  <line class="hdr-rule" x1="376" y1="764" x2="620" y2="764"/>
+  <text class="ext-mono" x="376" y="784">astrolabe_hal_uhd · libuhd</text>
+  <text class="ext-mono" x="376" y="803">Physical USRP B200 / X410</text>
+  <text class="ext-sub" x="376" y="821">UhdCalibrator · Opt-in CMake</text>
+
+  <!-- Lock-Free Hot-Calibration (REPO ACCENT CARD STYLE, ACCURATELY INSIDE HOST!) -->
+  <rect class="proc-accent" x="680" y="730" width="284" height="106" rx="10"/>
+  <rect class="proc-accent-hdr" x="680" y="730" width="284" height="32" clip-path="url(#clip-proc-cal)"/>
+  <line class="hdr-rule" x1="681" y1="762" x2="963" y2="762"/>
+  <rect class="proc-badge-accent" x="694" y="737" width="66" height="18" rx="4"/>
+  <text class="proc-badge-accent-text" x="727" y="749.5" text-anchor="middle">LOCK-FREE</text>
+  <text class="proc-title" x="768" y="750.5">Hot-Calibration</text>
+
+  <text class="contract-title" x="694" y="782" style="font-size: 11.5px;">astrolabe_cal</text>
+  <rect class="accent-pill-solid" x="794" y="769" width="156" height="19" rx="9.5"/>
+  <text class="accent-pill-text" x="872" y="782" text-anchor="middle">Epoch-RCU Snapshot</text>
+  <text class="proc-meta" x="694" y="804">CAL:COMMIT zero-restart atomic swap</text>
+  <text class="proc-meta" x="694" y="821">2D Envelope + Payload · Fixture loss</text>
+
+  <!-- Lock-Free RCU Swap Arrow (Hot-Calibration -> HAL) -->
+  <line class="flow-accent" x1="680" y1="783" x2="639" y2="783" marker-end="url(#arr-accent)"/>
+  <text class="edge-label-accent" x="659" y="775" text-anchor="middle">RCU</text>
 </g>
-<text class="contract-title" x="408" y="442">Baseband Gate</text>
-<text class="contract-sub" x="408" y="458">Strict HW/DSP contract</text>
-<line class="vrule" x1="554" y1="430" x2="554" y2="460"/>
-<text class="contract-desc" x="566" y="442">CalibratedIqBurst (√mW) · IdealBasebandWaveform</text>
-<text class="contract-sub" x="566" y="458">Zero HW/cal leakage · built-in &amp; C-ABI standards</text>
 
-<!-- Pluggable Hardware Front-Ends (HAL) -->
-<line class="flow-gold" x1="372" y1="481" x2="472" y2="481"/>
-<text class="eyebrow eyebrow-gold" x="626" y="485" text-anchor="middle">PLUGGABLE HARDWARE FRONT-ENDS (HAL)</text>
-<line class="flow-gold" x1="780" y1="481" x2="880" y2="481"/>
+<!-- ====================================================================== -->
+<!-- RIGHT COMPANION COLUMN (SPACIOUS 88px AIR GUTTER, ZERO CROSSINGS)      -->
+<!-- ====================================================================== -->
+<g id="companion-column">
+  <!-- Process 02: astrolabe-wavegen (Exact Repo Style) -->
+  <rect class="proc-sec" x="1076" y="98" width="364" height="168" rx="12"/>
+  <rect class="proc-sec-hdr" x="1076" y="98" width="364" height="34" clip-path="url(#clip-proc-sec)"/>
+  <line class="hdr-rule" x1="1077" y1="132" x2="1439" y2="132"/>
+  <rect class="proc-badge-sec" x="1090" y="106" width="54" height="18" rx="4"/>
+  <text class="proc-badge-sec-text" x="1117" y="118.5" text-anchor="middle">PROC 02</text>
+  <text class="proc-title" x="1152" y="120">astrolabe-wavegen</text>
+  <text class="proc-meta" x="1424" y="119" text-anchor="end">Offline CLI</text>
 
-<rect class="ext-card" x="372" y="493" width="246" height="64" rx="8"/>
-<circle class="ext-dot" cx="388" cy="509" r="3.2"/>
-<text class="ext-title" x="398" y="513">Virtual USRP HAL</text>
-<text class="ext-mono" x="385" y="531">B200 (56M) · X410 (400M 4×4)</text>
-<text class="ext-sub" x="385" y="547">VirtualCalibrator · Loopback Sim</text>
+  <rect class="layer" x="1092" y="144" width="332" height="48" rx="7"/>
+  <text class="shared-name" x="1106" y="163">Compliant Waveform Synth</text>
+  <text class="shared-sub" x="1106" y="180">GPRF · BT · Wi-Fi 11b–11be 320M (reuses std + dsp)</text>
 
-<rect class="ext-card" x="634" y="493" width="246" height="64" rx="8"/>
-<circle class="ext-dot" cx="650" cy="509" r="3.2"/>
-<text class="ext-title" x="660" y="513">Ettus UHD HAL</text>
-<text class="ext-mono" x="647" y="531">libuhd · USRP B200 / X410</text>
-<text class="ext-sub" x="647" y="547">UhdCalibrator · Opt-in CMake</text>
+  <line class="flow-soft" x1="1258" y1="192" x2="1258" y2="204"/>
 
-<path class="flow-ext" d="M 495 557 L 495 563 Q 495 566 499 566 L 753 566 Q 757 566 757 563 L 757 557" opacity="0.55"/>
+  <rect class="layer" x="1092" y="204" width="332" height="48" rx="7"/>
+  <text class="shared-name" x="1106" y="223">astrolabe_waveform</text>
+  <text class="shared-sub" x="1106" y="240">SigMF v1.2 cf32_le · ci16_le codec &amp; inspector</text>
 
-<!-- Station Storage <-> astrolabe-host -->
-<line class="flow" x1="372" y1="234" x2="271" y2="234" marker-end="url(#arr)"/>
-<rect class="edge-pill" x="274" y="208" width="76" height="19" rx="9.5"/>
-<text class="edge-label" x="312" y="221" text-anchor="middle">cal.db · logs</text>
+  <!-- Wavegen <-> Station Storage -->
+  <line class="flow" x1="1258" y1="269" x2="1258" y2="323" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <rect class="edge-pill" x="1204" y="286" width="108" height="20" rx="10"/>
+  <text class="edge-label" x="1258" y="299.5" text-anchor="middle">SigMF v1.2 I/O</text>
 
-<line class="flow" x1="268" y1="330" x2="369" y2="330" marker-end="url(#arr)"/>
-<rect class="edge-pill" x="274" y="304" width="76" height="19" rx="9.5"/>
-<text class="edge-label" x="312" y="317" text-anchor="middle">SigMF · .so</text>
+  <!-- Upper Disk Box: Software Plane Artifacts (Exact Repo Disk Style) -->
+  <rect class="disk-box" x="1076" y="326" width="364" height="300" rx="12"/>
+  <g class="ic ic-muted" transform="translate(1094, 342)">
+    <path d="M1.5 3.5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8h5.7A1.5 1.5 0 0 1 15 5.3v6.2a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5V3.5Z"/>
+  </g>
+  <text class="eyebrow" x="1118" y="353">STATION STORAGE · SOFTWARE</text>
+  <line class="hdr-rule" x1="1094" y1="366" x2="1422" y2="366"/>
 
-<!-- Column 3: External VISA Controllers, Atomic Calibration & 24h Logger -->
-<rect class="accent-client" x="984" y="90" width="268" height="100" rx="12"/>
-<g class="ic ic-accent" transform="translate(1000, 105)">
-  <rect x="1.5" y="2.5" width="13" height="9" rx="2"/>
-  <path d="M5 14.5h6M8 11.5v3"/>
+  <!-- Waveforms (aligns with Layer 02 Row 1 y=396) -->
+  <circle class="file-dot" cx="1099" cy="392" r="2.4"/>
+  <text class="file-item" x="1110" y="396">waveforms/*.sigmf-{meta,data}</text>
+  <text class="file-item-sub" x="1110" y="415">Pre-generated SigMF v1.2 TX IQ files</text>
+  <line class="hdr-rule" x1="1094" y1="429" x2="1422" y2="429"/>
+
+  <!-- Logs (aligns with Layer 02 Row 2 y=448) -->
+  <circle class="file-dot" cx="1099" cy="452" r="2.4"/>
+  <text class="file-item" x="1110" y="456">logs/astrolabe_*.log</text>
+  <text class="file-item-sub" x="1110" y="475">Off by default · 24h UTC daily rotation</text>
+  <line class="hdr-rule" x1="1094" y1="493" x2="1422" y2="493"/>
+
+  <!-- C-ABI Plugins (aligns with Layer 03 C-ABI Chip y=601) -->
+  <text class="eyebrow eyebrow-ext" x="1094" y="522">DYNAMIC C-ABI PLUGINS</text>
+  <circle class="ext-dot" cx="1099" cy="548" r="2.8"/>
+  <text class="file-item" x="1110" y="552">plugins/*.dylib · .so · .dll</text>
+  <text class="file-item-sub" x="1110" y="573">Pure-C11 plugin_abi.h v1 · zero rebuild</text>
+  <text class="file-item-sub" x="1110" y="594">Sample: libastrolabe_plugin_zigbee</text>
+
+  <!-- Extended Subtle Gold Baseband Horizon -->
+  <line class="flow-gold-dash" x1="988" y1="672" x2="1440" y2="672"/>
+  <rect class="edge-pill-gold" x="1182" y="662" width="152" height="20" rx="10"/>
+  <text class="edge-label-gold" x="1258" y="675.5" text-anchor="middle">√mW Baseband Plane</text>
+
+  <!-- Lower Disk Box: Calibration DB (Aligned with Hot-Calibration!) -->
+  <rect class="disk-box" x="1076" y="730" width="364" height="106" rx="12"/>
+  <g class="ic ic-accent" transform="translate(1094, 745)">
+    <path d="M1.5 3.5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8h5.7A1.5 1.5 0 0 1 15 5.3v6.2a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5V3.5Z"/>
+  </g>
+  <text class="eyebrow eyebrow-accent" x="1118" y="756">CALIBRATION DB · SQLITE3 WAL</text>
+  <line class="hdr-rule" x1="1094" y1="766" x2="1422" y2="766"/>
+  <circle class="file-dot" cx="1099" cy="784" r="2.4"/>
+  <text class="file-item" x="1110" y="788">astrolabe_cal.db (WAL)</text>
+  <text class="file-item-sub" x="1110" y="806">Per-serial Envelope + HW payloads</text>
+  <text class="file-item-sub" x="1110" y="823">fixture_path_loss tables · Auto-reload</text>
 </g>
-<text class="eyebrow eyebrow-accent" x="1023" y="116">EXTERNAL CONTROLLERS</text>
-<text class="proc-title" x="1000" y="142">VISA / ATE &amp; Browser</text>
-<text class="proc-meta" x="1000" y="161">PyVISA · NI-VISA · Keysight IO · TCP</text>
-<text class="proc-meta" x="1000" y="178">SCPI-1999 · Web Console (REST/SSE)</text>
 
-<!-- VISA / Web Clients <-> Control & Web Layer -->
-<line class="flow-accent" x1="981" y1="159" x2="883" y2="159" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
-<rect class="edge-pill-accent" x="901" y="132" width="78" height="19" rx="9.5"/>
-<text class="edge-label-accent" x="940" y="145" text-anchor="middle">VISA / Web</text>
+<!-- ====================================================================== -->
+<!-- HORIZONTAL CROSS-BOUNDARY LINKS (88px SPACIOUS GUTTER, ZERO CROSSINGS) -->
+<!-- ====================================================================== -->
+<g id="horizontal-links">
+  <!-- Waveforms -> Host Engine -->
+  <line class="flow" x1="1076" y1="396" x2="967" y2="396" marker-end="url(#arr)"/>
+  <rect class="edge-pill" x="998" y="386" width="68" height="20" rx="10"/>
+  <text class="edge-label" x="1032" y="399.5" text-anchor="middle">SigMF</text>
 
-<!-- Lock-Free Atomic Calibration Engine -->
-<rect class="proc-accent" x="984" y="236" width="268" height="160" rx="12"/>
-<rect class="proc-accent-hdr" x="984" y="236" width="268" height="34" clip-path="url(#clip-proc-cal)"/>
-<line class="hdr-rule" x1="985" y1="270" x2="1251" y2="270"/>
+  <!-- Host Engine -> Async Logs -->
+  <line class="flow-accent-soft" x1="964" y1="452" x2="1073" y2="452" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="994" y="442" width="76" height="20" rx="10"/>
+  <text class="edge-label-accent" x="1032" y="455.5" text-anchor="middle">async log</text>
 
-<rect class="proc-badge-accent" x="998" y="244" width="66" height="18" rx="4"/>
-<text class="proc-badge-accent-text" x="1031" y="256.5" text-anchor="middle">LOCK-FREE</text>
-<text class="proc-title" x="1072" y="258">Hot-Calibration</text>
+  <!-- Plugins -> C-ABI Plugins -->
+  <line class="flow-ext" x1="1076" y1="601" x2="951" y2="601" marker-end="url(#arr-ext)"/>
+  <rect class="edge-pill-ext" x="998" y="591" width="68" height="20" rx="10"/>
+  <text class="edge-label-ext" x="1032" y="604.5" text-anchor="middle">dlopen</text>
 
-<text class="contract-title" x="1000" y="296">astrolabe_cal</text>
-<rect class="accent-pill-solid" x="1000" y="308" width="186" height="22" rx="11"/>
-<text class="accent-pill-text" x="1093" y="322.5" text-anchor="middle">Epoch-RCU AtomicSnapshot</text>
-<text class="proc-meta" x="1000" y="350">SQLite3 WAL · Envelope + Payload</text>
-<text class="proc-meta" x="1000" y="367">CAL:COMMIT zero-restart atomic swap</text>
-<text class="proc-meta" x="1000" y="384">Per-serial DB + fixture path loss</text>
-
-<!-- Hot-Calibration <-> Host Engine -->
-<line class="flow-accent" x1="981" y1="254" x2="883" y2="254" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
-<rect class="edge-pill-accent" x="903" y="228" width="74" height="19" rx="9.5"/>
-<text class="edge-label-accent" x="940" y="241" text-anchor="middle">RCU swap</text>
-
-<!-- 24h Rotating Async Logger -->
-<rect class="disk-box" x="984" y="438" width="268" height="136" rx="12"/>
-<g class="ic ic-accent" transform="translate(1000, 453)">
-  <circle cx="8" cy="8" r="6.5"/>
-  <path d="M8 4.5v3.8l2.6 1.5"/>
+  <!-- Hot-Calibration <-> astrolabe_cal.db -->
+  <line class="flow-accent" x1="967" y1="783" x2="1073" y2="783" marker-start="url(#arr-accent)" marker-end="url(#arr-accent)"/>
+  <rect class="edge-pill-accent" x="996" y="773" width="72" height="20" rx="10"/>
+  <text class="edge-label-accent" x="1032" y="786.5" text-anchor="middle">WAL R/W</text>
 </g>
-<text class="eyebrow eyebrow-accent" x="1023" y="464">OPT-IN DIAGNOSTICS</text>
-<text class="disk-title" x="1000" y="489">24h Async Logger</text>
-<text class="disk-sub" x="1000" y="509">Off by default (single relaxed atomic)</text>
-<text class="disk-sub" x="1000" y="527">SYST:LOG:STAT ON|OFF live toggle</text>
-<text class="disk-sub" x="1000" y="545">Non-blocking · strict 24h UTC split</text>
-<text class="proj-name" x="1000" y="563">astrolabe_core/async_logger</text>
 
-<path class="flow-accent-soft" d="M 880 270 L 932 270 Q 940 270 940 278 L 940 498 Q 940 506 948 506 L 981 506" marker-end="url(#arr-accent)"/>
-<rect class="edge-pill-accent" x="902" y="396" width="76" height="19" rx="9.5"/>
-<text class="edge-label-accent" x="940" y="409" text-anchor="middle">async log</text>
+<!-- ====================================================================== -->
+<!-- BOTTOM ROW · RF HARDWARE PLANE & REPO-STYLED SUMMARY / LEGEND          -->
+<!-- ====================================================================== -->
+<g id="bottom-plane">
+  <!-- RF I/O Links (generous 60px clearance!) -->
+  <line class="flow-ext" x1="202" y1="839" x2="202" y2="913" marker-start="url(#arr-ext)" marker-end="url(#arr-ext)"/>
+  <rect class="edge-pill-ext" x="138" y="871" width="128" height="20" rx="10"/>
+  <text class="edge-label-ext" x="202" y="884.5" text-anchor="middle">Loopback Sim I/O</text>
 
-<!-- Primary Bottom Row: Shared Foundation · RF Hardware Plane · Legend -->
-<rect class="shared-box" x="28" y="614" width="332" height="78" rx="12"/>
-<text class="eyebrow" x="42" y="632">SHARED CORE · ACYCLIC CMAKE DAG (GPLv3)</text>
+  <line class="flow-ext" x1="498" y1="839" x2="498" y2="913" marker-start="url(#arr-ext)" marker-end="url(#arr-ext)"/>
+  <rect class="edge-pill-ext" x="432" y="871" width="132" height="20" rx="10"/>
+  <text class="edge-label-ext" x="498" y="884.5" text-anchor="middle">Calibrated RF I/O</text>
 
-<rect class="shared-chip" x="40" y="641" width="150" height="40" rx="7"/>
-<text class="shared-name" x="50" y="657">astrolabe_core/dsp</text>
-<text class="shared-sub" x="50" y="672">Pool · SIMD · FFTW3</text>
+  <!-- RF Hardware & DUT Fixture Plane -->
+  <rect class="disk-box" x="40" y="916" width="596" height="90" rx="12"/>
+  <g class="ic ic-ext" transform="translate(60, 938)">
+    <rect x="2" y="2" width="12" height="12" rx="2"/>
+    <path d="M5.5 5.5h5v5h-5zM8 0v2M8 14v2M0 8h2M14 8h2"/>
+  </g>
+  <text class="eyebrow eyebrow-ext" x="88" y="941">RF HARDWARE &amp; DUT FIXTURE PLANE</text>
+  <text class="disk-title" x="88" y="964">USRP B200 (56 MHz) · USRP X410 (400 MHz 4×4) · Virtual Sim</text>
+  <text class="disk-sub" x="88" y="986">IHardwareCalibrator applies DC, IQ, gain, PPM &amp; fixture loss before √mW handoff</text>
 
-<rect class="shared-chip" x="198" y="641" width="150" height="40" rx="7"/>
-<text class="shared-name" x="208" y="657">astrolabe_cal/abi</text>
-<text class="shared-sub" x="208" y="672">SQLite · C-ABI · SigMF</text>
+  <!-- Engineering Ecosystem & Compact Legend Card -->
+  <rect class="legend-card" x="680" y="916" width="760" height="90" rx="12"/>
+  <line class="vrule" x1="946" y1="926" x2="946" y2="968"/>
+  <line class="vrule" x1="1200" y1="926" x2="1200" y2="968"/>
+  <line class="hdr-rule" x1="696" y1="972" x2="1424" y2="972"/>
 
-<line class="flow-soft flow-dashed" x1="148" y1="574" x2="148" y2="611" marker-end="url(#arr-soft)"/>
+  <text class="eyebrow" x="698" y="938">ACYCLIC CMAKE DAG (GPLV3)</text>
+  <text class="proj-name" x="698" y="958">core · dsp · plugin · cal · waveform</text>
 
-<path class="flow-soft flow-dashed" d="M 356 392 L 320 392 Q 312 392 312 400 L 312 611" marker-end="url(#arr-soft)"/>
-<rect class="edge-pill" x="278" y="486" width="68" height="19" rx="9.5"/>
-<text class="edge-label" x="312" y="499" text-anchor="middle">shared libs</text>
+  <text class="eyebrow" x="962" y="938">VERIFICATION SUITE</text>
+  <text class="proj-name" x="962" y="958">CTest (×9) · TSan · ASan · Live E2E</text>
 
-<!-- RF Hardware & DUT Fixture Plane -->
-<line class="flow-ext" x1="626" y1="577" x2="626" y2="611" marker-start="url(#arr-ext)" marker-end="url(#arr-ext)"/>
-<rect class="edge-pill-ext" x="572" y="584" width="108" height="19" rx="9.5"/>
-<text class="edge-label-ext" x="626" y="597" text-anchor="middle">Calibrated RF I/O</text>
+  <text class="eyebrow" x="1216" y="938">PACKAGING &amp; SDK</text>
+  <text class="proj-name" x="1216" y="958">CPack .pkg/.deb/.rpm/.exe</text>
 
-<rect class="disk-box" x="376" y="614" width="520" height="78" rx="12"/>
-<g class="ic ic-ext" transform="translate(394, 634)">
-  <rect x="2" y="2" width="12" height="12" rx="2"/>
-  <path d="M5.5 5.5h5v5h-5zM8 0v2M8 14v2M0 8h2M14 8h2"/>
+  <!-- Repo-Style Legend Swatches -->
+  <g transform="translate(698, 982)">
+    <rect class="proc-main" x="0" y="1" width="16" height="12" rx="3"/>
+    <rect class="proc-main-hdr" x="1" y="2" width="14" height="4" rx="1.5"/>
+    <text class="legend-text" x="22" y="11">OS process (×2)</text>
+
+    <rect class="contract-box" x="132" y="1" width="15" height="12" rx="3"/>
+    <text class="legend-text" x="153" y="11">Contract / ABI</text>
+
+    <rect class="ext-card" x="258" y="1" width="15" height="12" rx="3"/>
+    <text class="legend-text" x="279" y="11">HAL / Plugin</text>
+
+    <rect class="accent-client" x="372" y="1" width="15" height="12" rx="3"/>
+    <text class="legend-text" x="393" y="11">VISA / RCU</text>
+
+    <text class="legend-muted" x="480" y="11">Dashed box: disk / HW · Dashed line: async / control</text>
+  </g>
 </g>
-<text class="eyebrow eyebrow-ext" x="419" y="637">RF HARDWARE &amp; DUT FIXTURE PLANE</text>
-<text class="disk-title" x="419" y="658">USRP B200 (56 MHz) · USRP X410 (400 MHz 4×4) · Virtual Sim</text>
-<text class="disk-sub" x="419" y="677">IHardwareCalibrator applies IQ/DC/gain/PPM + fixture loss before √mW handoff</text>
-
-<!-- Compact Key / Legend -->
-<rect class="legend-card" x="984" y="614" width="268" height="78" rx="12"/>
-<rect class="proc-main" x="998" y="626" width="16" height="12" rx="3"/>
-<rect class="proc-main-hdr" x="999" y="627" width="14" height="4" rx="1.5"/>
-<text class="legend-text" x="1020" y="636">OS process (×2)</text>
-
-<rect class="contract-box" x="1122" y="626" width="15" height="12" rx="3"/>
-<text class="legend-text" x="1143" y="636">Contract / ABI</text>
-
-<rect class="ext-card" x="998" y="647" width="16" height="12" rx="3"/>
-<text class="legend-text" x="1020" y="657">HAL / Plugin</text>
-
-<rect class="accent-client" x="1122" y="647" width="15" height="12" rx="3"/>
-<text class="legend-text" x="1143" y="657">VISA / RCU</text>
-
-<text class="legend-muted" x="998" y="678">Dashed box: disk / HW · Dashed line: ref / async</text>
-
-<!-- Secondary Bottom Dock: Packaging, External Plugins & Verification -->
-<line class="horizon-rule" x1="28" y1="714" x2="152" y2="714"/>
-<line class="horizon-rule" x1="236" y1="714" x2="906" y2="714"/>
-<text class="eyebrow-faint" x="1252" y="717" text-anchor="end">PACKAGING, PLUGINS &amp; VERIFICATION ECOSYSTEM</text>
-
-<line class="flow-soft flow-dashed" x1="194" y1="732" x2="194" y2="695" marker-end="url(#arr-soft)"/>
-<rect class="edge-pill" x="160" y="704" width="68" height="18" rx="9"/>
-<text class="edge-label" x="194" y="716.5" text-anchor="middle">uses core</text>
-
-<rect class="dock" x="28" y="732" width="1224" height="64" rx="11"/>
-
-<rect class="dock-badge" x="44" y="744" width="60" height="17" rx="4"/>
-<text class="dock-badge-text" x="74" y="756" text-anchor="middle">DELIVERY</text>
-<text class="dock-title" x="112" y="757">Packaging &amp; SDK</text>
-<text class="proj-name" x="234" y="757">CPack · C-ABI</text>
-<text class="shared-sub" x="44" y="779">GPLv3 · FFTW3 SIMD FFT · opt-in UHD hardware backend</text>
-
-<line class="vrule" x1="422" y1="742" x2="422" y2="786"/>
-
-<rect class="dock-chip" x="438" y="743" width="194" height="42" rx="7"/>
-<text class="dock-chip-name" x="450" y="759">CPack Installers</text>
-<text class="dock-chip-sub" x="450" y="775">.pkg · .deb/.rpm · NSIS .exe</text>
-
-<rect class="dock-chip" x="642" y="743" width="194" height="42" rx="7"/>
-<text class="dock-chip-name" x="654" y="759">sample_zigbee (C11)</text>
-<text class="dock-chip-sub" x="654" y="775">Zero-C++ C-ABI dynamic lib</text>
-
-<rect class="dock-chip" x="846" y="743" width="194" height="42" rx="7"/>
-<text class="dock-chip-name" x="858" y="759">CTest (×9) · TSan/ASan</text>
-<text class="dock-chip-sub" x="858" y="775">Unit · Race · Web · Wi-Fi 7</text>
-
-<rect class="dock-chip" x="1050" y="743" width="186" height="42" rx="7"/>
-<text class="dock-chip-name" x="1062" y="759">Live VISA &amp; Web E2E</text>
-<text class="dock-chip-sub" x="1062" y="775">TCP · HiSLIP 1.1 · Web :8080</text>
 </svg>
