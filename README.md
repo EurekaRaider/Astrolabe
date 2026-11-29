@@ -12,7 +12,9 @@ Native C++23 DSP · Zero GNU Radio · Atomic Hot-Calibration · SCPI-1999 &amp; 
   <a href="#-quick-start"><img alt="C++23" src="assets/brand/badges/cpp23.svg" /></a>
   <a href="#-quick-start"><img alt="CMake 3.25+" src="assets/brand/badges/cmake.svg" /></a>
   <a href="#-connect-a-visa-or-scpi-client"><img alt="VISA: SCPI · HiSLIP 1.1" src="assets/brand/badges/visa.svg" /></a>
-  <a href="#-platforms-and-packaging"><img alt="Windows · Linux · macOS" src="assets/brand/badges/platforms.svg" /></a>
+  <a href="#-platforms-and-packaging"><img alt="Windows" src="assets/brand/badges/windows.svg" /></a>
+  <a href="#-platforms-and-packaging"><img alt="Linux" src="assets/brand/badges/linux.svg" /></a>
+  <a href="#-platforms-and-packaging"><img alt="macOS" src="assets/brand/badges/macos.svg" /></a>
   <a href="LICENSE"><img alt="GPL-3.0 License" src="assets/brand/badges/license.svg" /></a>
 </p>
 
