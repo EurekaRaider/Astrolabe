@@ -155,6 +155,33 @@ def main() -> int:
                     dur_ms = float(line.split("(")[1].split(" ms)")[0])
                     assert 0.05 < dur_ms < 0.25, f"Unexpected 2x2 MIMO duration {dur_ms} ms"
 
+            # Verify LTE & 5G NR FR1 SigMF generation + inspection via astrolabe-wavegen CLI!
+            lte_stem = os.path.join(tmpdir, "cli_lte_rmc")
+            subprocess.run(
+                [wavegen_bin, "--standard", "lte",
+                 "--params", "preset=R.9;bw=20",
+                 "--out", lte_stem],
+                check=True,
+            )
+            insp_lte = subprocess.run(
+                [wavegen_bin, "--inspect", lte_stem],
+                check=True, capture_output=True, text=True,
+            )
+            assert "LTE" in insp_lte.stdout and "30.720 MSps" in insp_lte.stdout
+
+            nr_stem = os.path.join(tmpdir, "cli_nr5g_100m")
+            subprocess.run(
+                [wavegen_bin, "--standard", "nr5g",
+                 "--params", "dir=UL;ch=PUSCH;bw=100;scs=30;mcs=20;rb_start=0;rb_len=273",
+                 "--out", nr_stem],
+                check=True,
+            )
+            insp_nr = subprocess.run(
+                [wavegen_bin, "--inspect", nr_stem],
+                check=True, capture_output=True, text=True,
+            )
+            assert "NR5G" in insp_nr.stdout and "122.880 MSps" in insp_nr.stdout
+
         # 2. Verify B200 GPRF, Zero-Restart Hot-Cal, Segmented 80MHz Stitching, Dynamic Range, Log, & External C-ABI Plugin
         cal_db = os.path.join(tmpdir, "e2e_cal.db")
         log_dir = os.path.join(tmpdir, "logs")
@@ -183,7 +210,8 @@ def main() -> int:
                 with wait_connect(tcp_port1, proc, err1) as sock:
                     stds = query(sock, "HW:STAN?")
                     print("Registered standards:", stds)
-                    assert "GPRF" in stds and "BT" in stds and "WIFI" in stds
+                    for req_std in ("GPRF", "BT", "WIFI", "LTE", "NR5G"):
+                        assert req_std in stds, f"Missing {req_std} in HW:STAN?: {stds}"
                     if plugins_dir:
                         assert "ZIGB" in stds
                         send_cmd(sock, "VSA:FREQ 5.18e9; :VSA:SRAT 8e6; :VSA:BW 8e6; :VSA:REFL -10; :VSA:TIME 0.001")
@@ -286,6 +314,26 @@ def main() -> int:
                     cons7 = query_binary_block(sock, "FETC:WIFI:TRAC:CONS?")
                     print(f"Live TCP Wi-Fi 7 320M 4096-QAM 2x2 MIMO EVM: {evm7}, pass={p7}, crc={crc7}, cons_bytes={len(cons7)}")
                     assert float(evm7.split(",")[0]) < -42.0 and p7 == "1" and crc7 > 0.5 and len(cons7) > 100
+
+                    # 3GPP LTE 20 MHz 256-QAM DFT-s-OFDM PUSCH + 5G NR FR1 100 MHz 256-QAM PUSCH over live TCP!
+                    send_cmd(sock, "CAL:VSA:OFFS 1.95e9,25.0,3.25; :CAL:VSA:OFFS 3.5e9,25.0,3.25; :CAL:COMM")
+                    send_cmd(sock, "VSA:CHAN 0; :VSA:FREQ 1.95e9; :VSA:SRAT 30.72e6; :VSA:BW 30.72e6; :VSA:REFL 0; :VSA:TIME 0.0022")
+                    send_cmd(sock, "VSG:FREQ 1.95e9; :VSG:POW -10.0; :VSG:PLAY:STAT ON,LTE,\"dir=UL;ch=PUSCH;bw=20;mcs=24;rb_start=0;rb_len=100\"")
+                    send_cmd(sock, "LTE:CC0:BW 20; :LTE:CC0:PUSCh:RB 0,100; :LTE:CC0:PUSCh:MCS 24; :LTE:INIT")
+                    lte_evm = float(query(sock, "FETC:LTE:EVM_RMS_PCT?"))
+                    lte_pass = query(sock, "FETC:LTE:PASS?")
+                    lte_crc = float(query(sock, "FETC:LTE:CRC_PASS?"))
+                    print(f"Live TCP LTE 20M 256-QAM PUSCH: EVM={lte_evm:.3f}%, pass={lte_pass}, crc={lte_crc}")
+                    assert lte_evm < 1.5 and lte_pass == "1" and lte_crc > 0.5
+
+                    send_cmd(sock, "VSA:FREQ 3.5e9; :VSA:SRAT 122.88e6; :VSA:BW 122.88e6; :VSA:REFL 0; :VSA:TIME 0.0012")
+                    send_cmd(sock, "VSG:FREQ 3.5e9; :VSG:POW -10.0; :VSG:PLAY:STAT ON,NR5G,\"dir=UL;ch=PUSCH;bw=100;scs=30;mcs=20;rb_start=0;rb_len=273\"")
+                    send_cmd(sock, "NR5G:CC0:BW 100; :NR5G:CC0:SCS 30; :NR5G:CC0:PUSCh:RB 0,273; :NR5G:CC0:PUSCh:MCS 20; :NR5G:INIT")
+                    nr_evm = float(query(sock, "FETC:NR5G:EVM_RMS_PCT?"))
+                    nr_pass = query(sock, "FETC:NR5G:PASS?")
+                    nr_crc = float(query(sock, "FETC:NR5G:CRC_PASS?"))
+                    print(f"Live TCP 5G NR FR1 100M 256-QAM PUSCH: EVM={nr_evm:.3f}%, pass={nr_pass}, crc={nr_crc}")
+                    assert nr_evm < 1.5 and nr_pass == "1" and nr_crc > 0.5
             except Exception:
                 print("host2 stderr:\n" + dump_log_tail(err2), file=sys.stderr)
                 raise

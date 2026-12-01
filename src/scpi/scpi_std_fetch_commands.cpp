@@ -10,23 +10,53 @@ namespace astrolabe::scpi {
 using detail::fmt_double;
 using detail::match;
 
+namespace {
+
+constexpr std::array<std::string_view, 4> kPositionalConfKeys{{"mode", "bw", "mcs", "nss"}};
+
+void apply_kv_tokens(std::string_view arg, ParameterMap& pm) {
+    std::istringstream kv_ss{std::string(arg)};
+    std::string tok;
+    while (std::getline(kv_ss, tok, ';')) {
+        tok = trim(tok);
+        const auto eq = tok.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        const std::string k = trim(tok.substr(0, eq));
+        pm[k] = trim(tok.substr(eq + 1));
+        if (k.rfind("cc", 0) != 0) pm.erase("cc0." + k);
+    }
+}
+
+std::string serialize_param_map(const ParameterMap& pm) {
+    std::ostringstream oss;
+    bool first = true;
+    for (const auto& [k, v] : pm) {
+        if (!first) oss << ';';
+        first = false;
+        oss << k << '=' << v;
+    }
+    return oss.str();
+}
+
+} // namespace
+
 bool ScpiRouter::handle_standard(InstContext& ctx,
                                  const ScpiCommand& cmd,
                                  std::optional<std::string>& out) {
-    if (cmd.header_nodes.size() < 2 || !engine_.standards().find_by_prefix(cmd.header_nodes[0])) {
-        return false;
-    }
+    if (cmd.header_nodes.size() < 2) return false;
+    auto mod = engine_.standards().find_by_prefix(cmd.header_nodes[0]);
+    if (!mod) return false;
     const std::string std_key = to_upper(cmd.header_nodes[0]);
+
     if (match(cmd, 1, "STANdard") || match(cmd, 1, "MODE")) {
         if (cmd.is_query) {
             std::lock_guard<std::mutex> lock(ctx.state_mu);
             const auto sp_it = ctx.standard_params.find(std_key);
-            if (sp_it != ctx.standard_params.end()) {
-                const auto it = sp_it->second.find("mode");
-                out = (it != sp_it->second.end()) ? it->second : "AUTO";
-            } else {
-                out = "AUTO";
-            }
+            const auto it = (sp_it != ctx.standard_params.end()) ? sp_it->second.find("mode")
+                                                                 : ParameterMap::const_iterator{};
+            out = (sp_it != ctx.standard_params.end() && it != sp_it->second.end())
+                      ? it->second
+                      : "AUTO";
             return true;
         }
         if (cmd.args.empty()) {
@@ -47,14 +77,7 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
                     pm_copy = sp_it->second;
                 }
             }
-            std::ostringstream oss;
-            bool first = true;
-            for (const auto& [k, v] : pm_copy) {
-                if (!first) oss << ';';
-                first = false;
-                oss << k << '=' << v;
-            }
-            out = oss.str();
+            out = serialize_param_map(pm_copy);
             return true;
         }
         if (cmd.args.empty()) {
@@ -64,17 +87,10 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
         std::lock_guard<std::mutex> lock(ctx.state_mu);
         auto& pm = ctx.standard_params[std_key];
         for (std::size_t i = 0; i < cmd.args.size(); ++i) {
-            const auto eq = cmd.args[i].find('=');
-            if (eq != std::string::npos) {
-                pm[cmd.args[i].substr(0, eq)] = cmd.args[i].substr(eq + 1);
-            } else if (i == 0) {
-                pm["mode"] = cmd.args[i];
-            } else if (i == 1) {
-                pm["bw"] = cmd.args[i];
-            } else if (i == 2) {
-                pm["mcs"] = cmd.args[i];
-            } else if (i == 3) {
-                pm["nss"] = cmd.args[i];
+            if (cmd.args[i].find('=') != std::string::npos) {
+                apply_kv_tokens(cmd.args[i], pm);
+            } else if (i < kPositionalConfKeys.size()) {
+                pm[std::string(kPositionalConfKeys[i])] = cmd.args[i];
             }
         }
         return true;
@@ -94,9 +110,8 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
         double rbw_hz = 100e3;
         std::size_t pos_idx = 0;
         for (const auto& a : cmd.args) {
-            const auto eq = a.find('=');
-            if (eq != std::string::npos) {
-                params[a.substr(0, eq)] = a.substr(eq + 1);
+            if (a.find('=') != std::string::npos) {
+                apply_kv_tokens(a, params);
                 continue;
             }
             auto num = parse_double(a);
@@ -133,13 +148,9 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
         {
             std::lock_guard<std::mutex> lock(ctx.state_mu);
             ctx.last_spectrum = res->spectrum;
-            if (!ctx.is_global) {
-                ctx.last_results[std_key] = shared_res;
-            }
+            if (!ctx.is_global) ctx.last_results[std_key] = shared_res;
         }
-        if (shared_res) {
-            record_history(ctx.inst_id, std_key, shared_res);
-        }
+        if (shared_res) record_history(ctx.inst_id, std_key, shared_res);
         notify_change("measurement", ctx.inst_id, std_key);
         if (cmd.is_query) {
             const auto* segs = res->find_metric("STITCHED_SEGMENTS");
@@ -162,23 +173,17 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
             }
         }
         for (const auto& a : cmd.args) {
-            const auto eq = a.find('=');
-            if (eq != std::string::npos) {
-                params[a.substr(0, eq)] = a.substr(eq + 1);
-            }
+            if (a.find('=') != std::string::npos) apply_kv_tokens(a, params);
         }
         auto res = ctx.is_global
                        ? engine_.initiate_measurement(std_key, params)
                        : engine_.initiate_measurement_with_config(get_vsa_config(ctx), std_key,
                                                                   params);
         if (!res) {
-            int scpi_err = -200;
-            if (res.error().code == ErrorCode::DynamicRangeOverload ||
-                res.error().code == ErrorCode::DynamicRangeUnderload ||
-                res.error().code == ErrorCode::HardwareCapabilityExceeded) {
-                scpi_err = -222;
-            }
-            push_error(ctx, scpi_err, res.error().message);
+            const bool is_range_err = (res.error().code == ErrorCode::DynamicRangeOverload ||
+                                       res.error().code == ErrorCode::DynamicRangeUnderload ||
+                                       res.error().code == ErrorCode::HardwareCapabilityExceeded);
+            push_error(ctx, is_range_err ? -222 : -200, res.error().message);
             return true;
         }
         std::shared_ptr<const MeasurementResult> shared_res;
@@ -189,11 +194,23 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
         } else {
             shared_res = engine_.last_result_ptr(std_key);
         }
-        if (shared_res) {
-            record_history(ctx.inst_id, std_key, shared_res);
-        }
+        if (shared_res) record_history(ctx.inst_id, std_key, shared_res);
         notify_change("measurement", ctx.inst_id, std_key);
         return true;
+    }
+
+    const auto rules = mod->scpi_param_rules();
+    if (!rules.empty()) {
+        const std::span<const std::string> subnodes(cmd.header_nodes.data() + 1,
+                                                    cmd.header_nodes.size() - 1);
+        std::lock_guard<std::mutex> lock(ctx.state_mu);
+        auto rule_res = apply_scpi_param_rules(rules, subnodes, cmd.args, cmd.is_query,
+                                               ctx.standard_params[std_key], out);
+        if (!rule_res) {
+            push_error(ctx, -109, rule_res.error().message);
+            return true;
+        }
+        if (*rule_res) return true;
     }
     return false;
 }

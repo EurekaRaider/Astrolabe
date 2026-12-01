@@ -2,9 +2,11 @@
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/core/types.hpp>
+#include <astrolabe/plugin/scpi_param_rule.hpp>
 
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -61,6 +63,12 @@ public:
         const ParameterMap& /*params*/) const {
         return make_error(ErrorCode::NotSupported,
                           "Standard does not implement stitched spectral mask evaluation");
+    }
+
+    // Optional hook: declarative table of hierarchical SCPI sub-command aliases mapped
+    // directly onto ParameterMap keys without coupling astrolabe_scpi to concrete standards.
+    [[nodiscard]] virtual std::span<const ScpiParamRule> scpi_param_rules() const noexcept {
+        return {};
     }
 };
 

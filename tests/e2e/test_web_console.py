@@ -137,7 +137,8 @@ def main() -> int:
                 assert info["capabilities"]["num_rx_channels"] == 4
                 assert len(info["instances"]) == 5  # GLOBAL + INST1..INST4
                 prefixes = [s["prefix"] for s in info["standards"]]
-                assert "GPRF" in prefixes and "BT" in prefixes and "WIFI" in prefixes
+                for req_std in ("GPRF", "BT", "WIFI", "LTE", "NR5G"):
+                    assert req_std in prefixes, f"Missing {req_std} in /api/v1/info standards: {prefixes}"
                 if plugins_dir:
                     assert "ZIGB" in prefixes
 
@@ -149,15 +150,23 @@ def main() -> int:
                 )
                 assert st == 403
                 st, _, _ = http_req(
+                    base, "POST", "/api/v1/scpi", {"inst_id": "GLOBAL", "command": "NR5G:CC0:PUSCh:RB 0,273"}
+                )
+                assert st == 403
+                st, _, _ = http_req(
                     base, "POST", "/api/v1/scpi",
                     {"inst_id": "GLOBAL", "command": 'FETC:GPRF:POW?; VSG:WAVE:GEN? "/tmp/evil",GPRF,""'}
                 )
                 assert st == 403
-                # Read-only query allowed
+                # Read-only query allowed (including hierarchical 3GPP SCPI query)
                 st, _, raw = http_req(
                     base, "POST", "/api/v1/scpi", {"inst_id": "GLOBAL", "command": "*IDN?"}
                 )
                 assert st == 200 and "Virtual USRP X410" in json.loads(raw)["response"]
+                st, _, raw_nrq = http_req(
+                    base, "POST", "/api/v1/scpi", {"inst_id": "GLOBAL", "command": "NR5G:CC0:PUSCh:RB?"}
+                )
+                assert st == 200 and "0," in json.loads(raw_nrq)["response"]
 
                 # 4. Unlocked control with valid token -> Wi-Fi 7 loopback + binary traces
                 hdrs = {"X-Astrolabe-Control": "unlock", "X-Astrolabe-Token": "e2e-pass"}
@@ -203,6 +212,37 @@ def main() -> int:
                 assert st == 200 and cb[:4] == b"ACNS"
                 _, mode, cells, total = struct.unpack("<IIII", cb[4:20])
                 assert mode == 1 and cells > 0 and total > 0 and len(cb) == 32 + cells * 8
+
+                # 4b. Unlocked 5G NR FR1 PUSCH loopback + ACNS constellation trace via Web API!
+                st, _, _ = http_req(
+                    base, "PATCH", "/api/v1/inst/GLOBAL/vsa",
+                    {"center_freq_hz": 3.5e9, "sample_rate_hz": 30.72e6, "bandwidth_hz": 30.72e6,
+                     "ref_level_dbm": 0.0, "capture_time_s": 0.0015, "channels": [0]},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, _ = http_req(
+                    base, "PATCH", "/api/v1/inst/GLOBAL/vsg",
+                    {"center_freq_hz": 3.5e9, "power_dbm": -10.0, "repeat_count": 0},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, _ = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/vsg/play",
+                    {"standard": "NR5G", "params": {"dir": "UL", "ch": "PUSCH", "bw": "20", "scs": "30", "mcs": "20", "rb_start": "0", "rb_len": "51"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, nr_raw = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/measure",
+                    {"standard": "NR5G", "params": {"bw": "20", "scs": "30", "ch": "PUSCH", "mcs": "20", "rb_start": "0", "rb_len": "51"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                nr_res = json.loads(nr_raw)["result"]
+                assert nr_res["pass"] is True and nr_res["traces"]["has_constellation"]
+                st, _, nr_cb = http_req(base, "GET", "/api/v1/inst/GLOBAL/trace/NR5G/constellation.bin?mode=scatter&max_points=512")
+                assert st == 200 and nr_cb[:4] == b"ACNS"
 
                 # 5. Fixture loss + Calibration Wizard VSA/VSG JSON contract via Web API
                 st, _, _ = http_req(

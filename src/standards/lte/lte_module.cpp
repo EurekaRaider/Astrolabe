@@ -1,0 +1,290 @@
+#include "lte_internal.hpp"
+
+#include <astrolabe/core/string_utils.hpp>
+#include <astrolabe/dsp/fft.hpp>
+#include <astrolabe/dsp/rational_resampler.hpp>
+#include <astrolabe/standards/3gpp/ca_combiner.hpp>
+#include <astrolabe/standards/lte/lte_module.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace astrolabe::standards {
+
+namespace {
+
+using namespace lte;
+
+struct LteUlDispatchRow {
+    LteUlChannel ch;
+    Result<MeasurementResult> (*analyze)(std::span<const ComplexF>,
+                                         const CalibratedBurstMeta&,
+                                         const LteResolvedConfig&,
+                                         dsp::IFftBackend&);
+    Result<IdealBasebandWaveform> (*generate)(const LteResolvedConfig&, dsp::IFftBackend&);
+};
+
+constexpr std::array<LteUlDispatchRow, 4> kLteUlTable{{
+    {LteUlChannel::Pusch, &analyze_lte_pusch, &generate_lte_pusch},
+    {LteUlChannel::Pucch, &analyze_lte_pucch, &generate_lte_pucch},
+    {LteUlChannel::Prach, &analyze_lte_prach, &generate_lte_prach},
+    {LteUlChannel::Srs, &analyze_lte_srs, &generate_lte_srs},
+}};
+
+constexpr std::array<ScpiParamRule, 25> kLteScpiRules{{
+    {"PRESet", "preset", "", "NONE", "", ScpiParamArity::Single},
+    {"DUPLex", "duplex", "", "FDD", "", ScpiParamArity::Single},
+    {"DIRection", "dir", "", "UL", "", ScpiParamArity::Single},
+    {"BANDwidth", "bw", "", "20", "", ScpiParamArity::Single},
+    {"BW", "bw", "", "20", "", ScpiParamArity::Single},
+    {"CHANnel", "ch", "", "PUSCH", "", ScpiParamArity::Single},
+    {"CELLid", "cell_id", "", "0", "", ScpiParamArity::Single},
+    {"RNTI", "rnti", "", "61", "", ScpiParamArity::Single},
+    {"CA", "ca", "", "1CC", "", ScpiParamArity::Single},
+    {"CA:STATe", "ca", "", "1CC", "", ScpiParamArity::Single},
+    {"PUSCh:RB", "rb_start", "rb_num", "0", "100", ScpiParamArity::PairCsv},
+    {"PUSCh:MODulation", "mod", "", "64QAM", "", ScpiParamArity::Single},
+    {"PUSCh:MCS", "mcs", "", "16", "", ScpiParamArity::Single},
+    {"PUCCh:FORMat", "pucch_fmt", "", "1A", "", ScpiParamArity::Single},
+    {"PRACh:FORMat", "prach_fmt", "", "0", "", ScpiParamArity::Single},
+    {"PRACh:INDex", "prach_idx", "", "3", "", ScpiParamArity::Single},
+    {"CC#:BANDwidth", "cc#.bw", "", "20", "", ScpiParamArity::Single},
+    {"CC#:BW", "cc#.bw", "", "20", "", ScpiParamArity::Single},
+    {"CC#:CHANnel", "cc#.ch", "", "PUSCH", "", ScpiParamArity::Single},
+    {"CC#:PUSCh:RB", "cc#.rb_start", "cc#.rb_num", "0", "100", ScpiParamArity::PairCsv},
+    {"CC#:PUSCh:MODulation", "cc#.mod", "", "64QAM", "", ScpiParamArity::Single},
+    {"CC#:PUSCh:MCS", "cc#.mcs", "", "16", "", ScpiParamArity::Single},
+    {"CC#:PUCCh:FORMat", "cc#.pucch_fmt", "", "1A", "", ScpiParamArity::Single},
+    {"CC#:PRACh:FORMat", "cc#.prach_fmt", "", "0", "", ScpiParamArity::Single},
+    {"CC#:PRACh:INDex", "cc#.prach_idx", "", "3", "", ScpiParamArity::Single},
+}};
+
+bool is_2cc_enabled(const ParameterMap& params) {
+    if (auto it = params.find("ca"); it != params.end()) {
+        const std::string u = to_upper(trim(it->second));
+        return u == "2CC" || u == "ON" || u == "2" || u == "1" || u == "TRUE";
+    }
+    return false;
+}
+
+Result<MeasurementResult> analyze_single_lte_cc(const CalibratedIqBurst& burst,
+                                                const LteResolvedConfig& cfg,
+                                                dsp::IFftBackend& fft) {
+    if (burst.meta.num_channels == 0 || burst.channel_view(0).empty()) {
+        return make_error(ErrorCode::InvalidArgument, "Empty IQ burst for LTE analysis");
+    }
+    const auto grid = make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, burst.meta.sample_rate_hz);
+    const double target_fs = grid.sample_rate_hz();
+    std::vector<ComplexF> resampled_buf;
+    std::span<const ComplexF> work_iq = burst.channel_view(0);
+    CalibratedBurstMeta work_meta = burst.meta;
+
+    if (!dsp::is_exact_sample_rate(burst.meta.sample_rate_hz, target_fs, 2.0)) {
+        auto r = dsp::resample_iq(work_iq, burst.meta.sample_rate_hz, target_fs);
+        if (!r) return std::unexpected(r.error());
+        resampled_buf = std::move(*r);
+        work_iq = resampled_buf;
+        work_meta.sample_rate_hz = target_fs;
+    }
+
+    for (const auto& row : kLteUlTable) {
+        if (row.ch == cfg.ul_ch) {
+            return row.analyze(work_iq, work_meta, cfg, fft);
+        }
+    }
+    return make_error(ErrorCode::NotSupported, "Unsupported LTE UL channel");
+}
+
+Result<IdealBasebandWaveform> generate_single_lte_cc(const LteResolvedConfig& cfg,
+                                                     dsp::IFftBackend& fft) {
+    if (cfg.dir == LteLinkDir::Downlink) {
+        return generate_lte_downlink(cfg, fft);
+    }
+    for (const auto& row : kLteUlTable) {
+        if (row.ch == cfg.ul_ch) {
+            return row.generate(cfg, fft);
+        }
+    }
+    return make_error(ErrorCode::NotSupported, "Unsupported LTE channel for generation");
+}
+
+class LteDemodulator final : public IDemodulator {
+public:
+    LteDemodulator() : fft_(dsp::create_default_fft_backend()) {}
+
+    Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
+                                      const ParameterMap& params) override {
+        if (!is_2cc_enabled(params)) {
+            auto cfg = resolve_lte_config(params);
+            if (!cfg) return std::unexpected(cfg.error());
+            return analyze_single_lte_cc(burst, *cfg, *fft_);
+        }
+
+        auto cfg0 = resolve_lte_config(params, "cc0.");
+        if (!cfg0) return std::unexpected(cfg0.error());
+        auto cfg1 = resolve_lte_config(params, "cc1.");
+        if (!cfg1) return std::unexpected(cfg1.error());
+
+        const double spacing = threegpp::compute_lte_2cc_spacing_hz(cfg0->bw.bw_mhz, cfg1->bw.bw_mhz);
+        const auto [off0, off1] =
+            threegpp::compute_2cc_center_offsets_hz(cfg0->bw.bw_hz(), cfg1->bw.bw_hz(), spacing);
+        const double agg_bw = spacing + 0.5 * (cfg0->bw.bw_hz() + cfg1->bw.bw_hz());
+
+        const double fs0 = make_lte_slot_grid(cfg0->bw, false, cfg0->half_sc_shift).sample_rate_hz();
+        const double fs1 = make_lte_slot_grid(cfg1->bw, false, cfg1->half_sc_shift).sample_rate_hz();
+        auto sub0 = threegpp::extract_cc_subburst(burst, off0, fs0, cfg0->bw.bw_hz());
+        if (!sub0) return std::unexpected(sub0.error());
+        auto sub1 = threegpp::extract_cc_subburst(burst, off1, fs1, cfg1->bw.bw_hz());
+        if (!sub1) return std::unexpected(sub1.error());
+
+        auto res0 = analyze_single_lte_cc(*sub0, *cfg0, *fft_);
+        if (!res0) return std::unexpected(res0.error());
+        auto res1 = analyze_single_lte_cc(*sub1, *cfg1, *fft_);
+        if (!res1) return std::unexpected(res1.error());
+        return threegpp::merge_2cc_results("LTE_CA_2CC", burst, *res0, *res1, agg_bw, *fft_);
+    }
+
+private:
+    std::unique_ptr<dsp::IFftBackend> fft_;
+};
+
+Result<IdealBasebandWaveform> resample_lte_wf_if_needed(IdealBasebandWaveform&& wf,
+                                                        double target_srate) {
+    if (!(target_srate > 0.0) || dsp::is_exact_sample_rate(wf.sample_rate_hz, target_srate)) {
+        return std::move(wf);
+    }
+    auto rs = dsp::resample_iq(wf.samples, wf.sample_rate_hz, target_srate);
+    if (!rs) return std::unexpected(rs.error());
+    const double ratio = target_srate / wf.sample_rate_hz;
+    wf.packet_samples = static_cast<std::size_t>(std::round(wf.packet_samples * ratio));
+    wf.samples = std::move(*rs);
+    wf.idle_samples = wf.samples.size() - std::min(wf.packet_samples, wf.samples.size());
+    wf.sample_rate_hz = target_srate;
+    return std::move(wf);
+}
+
+class LteWaveformGenerator final : public IWaveformGenerator {
+public:
+    LteWaveformGenerator() : fft_(dsp::create_default_fft_backend()) {}
+
+    Result<IdealBasebandWaveform> generate(const ParameterMap& params) override {
+        double target_srate = 0.0;
+        if (auto it = params.find("srate"); it != params.end()) {
+            auto v = parse_double(it->second);
+            if (!v || *v <= 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid srate");
+            target_srate = *v;
+        }
+        if (!is_2cc_enabled(params)) {
+            auto cfg = resolve_lte_config(params);
+            if (!cfg) return std::unexpected(cfg.error());
+            auto wf = generate_single_lte_cc(*cfg, *fft_);
+            if (!wf) return wf;
+            return resample_lte_wf_if_needed(std::move(*wf), target_srate);
+        }
+
+        auto cfg0 = resolve_lte_config(params, "cc0.");
+        if (!cfg0) return std::unexpected(cfg0.error());
+        auto cfg1 = resolve_lte_config(params, "cc1.");
+        if (!cfg1) return std::unexpected(cfg1.error());
+        auto wf0 = generate_single_lte_cc(*cfg0, *fft_);
+        if (!wf0) return wf0;
+        auto wf1 = generate_single_lte_cc(*cfg1, *fft_);
+        if (!wf1) return wf1;
+
+        const double spacing = threegpp::compute_lte_2cc_spacing_hz(cfg0->bw.bw_mhz, cfg1->bw.bw_mhz);
+        const auto [off0, off1] =
+            threegpp::compute_2cc_center_offsets_hz(cfg0->bw.bw_hz(), cfg1->bw.bw_hz(), spacing);
+        const double agg_bw = spacing + 0.5 * (cfg0->bw.bw_hz() + cfg1->bw.bw_hz());
+        const double wide_fs = (target_srate > 0.0) ? target_srate : 61.44e6;
+        return threegpp::combine_2cc_waveforms(*wf0, *wf1, off0, off1, wide_fs, agg_bw);
+    }
+
+private:
+    std::unique_ptr<dsp::IFftBackend> fft_;
+};
+
+} // namespace
+
+std::unique_ptr<IDemodulator> LteModule::create_demodulator() const {
+    return std::make_unique<LteDemodulator>();
+}
+
+std::unique_ptr<IWaveformGenerator> LteModule::create_waveform_generator() const {
+    return std::make_unique<LteWaveformGenerator>();
+}
+
+SignalCharacteristics LteModule::signal_characteristics(const VsaConfig& vsa,
+                                                        const ParameterMap& params) const {
+    SignalCharacteristics sc;
+    sc.papr_db = is_2cc_enabled(params) ? 10.5 : 8.5;
+    sc.occupied_bw_hz = (vsa.bandwidth_hz > 0.0) ? vsa.bandwidth_hz : 18.0e6;
+    sc.min_required_snr_db = 18.0;
+    sc.required_evm_floor_db = -30.0;
+
+    if (auto cfg = resolve_lte_config(params)) {
+        sc.occupied_bw_hz = is_2cc_enabled(params) ? (2.0 * cfg->bw.occupied_bw_hz())
+                                                   : cfg->bw.occupied_bw_hz();
+        if (cfg->mod == threegpp::ModScheme::Qam256) {
+            sc.min_required_snr_db = 32.0;
+            sc.required_evm_floor_db = -36.0;
+        } else if (cfg->mod == threegpp::ModScheme::Qam64) {
+            sc.min_required_snr_db = 24.0;
+            sc.required_evm_floor_db = -32.0;
+        }
+    }
+    return sc;
+}
+
+Result<MeasurementResult> LteModule::evaluate_stitched_mask(const SpectrumTrace& trace,
+                                                            double center_freq_hz,
+                                                            const ParameterMap& params) const {
+    double bw_mhz = 20.0;
+    if (is_2cc_enabled(params)) {
+        auto c0 = resolve_lte_config(params, "cc0.");
+        auto c1 = resolve_lte_config(params, "cc1.");
+        if (!c0) return std::unexpected(c0.error());
+        if (!c1) return std::unexpected(c1.error());
+        const double sp = threegpp::compute_lte_2cc_spacing_hz(c0->bw.bw_mhz, c1->bw.bw_mhz);
+        bw_mhz = (sp + 0.5 * (c0->bw.bw_hz() + c1->bw.bw_hz())) / 1e6;
+    } else if (auto cfg = resolve_lte_config(params)) {
+        bw_mhz = cfg->bw.bw_mhz;
+    } else {
+        return std::unexpected(cfg.error());
+    }
+
+    const auto segs = build_lte_sem_segments(std::min(bw_mhz, 20.0));
+    const auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, bw_mhz * 1e6, segs);
+
+    threegpp::AclrSpec aclr_spec;
+    aclr_spec.carrier_bw_hz = bw_mhz * 1e6;
+    aclr_spec.main_integ_bw_hz = 0.9 * bw_mhz * 1e6;
+    aclr_spec.adj_offset_hz = bw_mhz * 1e6;
+    aclr_spec.adj_integ_bw_hz = 0.9 * bw_mhz * 1e6;
+    const auto aclr = threegpp::evaluate_3gpp_aclr(trace, center_freq_hz, aclr_spec);
+
+    MeasurementResult res;
+    res.standard = "LTE_MASK";
+    res.pass = eval.pass;
+    res.spectrum = trace;
+    res.metrics = {
+        MetricEntry{"MASK_PASS", eval.pass ? 1.0 : 0.0, ""},
+        MetricEntry{"MASK_MARGIN", eval.worst_margin_db, "dB"},
+        MetricEntry{"MASK_WORST_OFFSET", eval.worst_offset_hz, "Hz"},
+        MetricEntry{"MASK_REF_PEAK", eval.reference_power_dbm, "dBm"},
+        MetricEntry{"ACP_ADJ1", aclr.adj_lower_dbc, "dBc"},
+        MetricEntry{"ACP_ADJ2", aclr.adj_upper_dbc, "dBc"},
+        MetricEntry{"STITCHED_SEGMENTS", static_cast<double>(trace.stitched_segments), ""},
+    };
+    return res;
+}
+
+std::span<const ScpiParamRule> LteModule::scpi_param_rules() const noexcept {
+    return kLteScpiRules;
+}
+
+std::shared_ptr<IStandardModule> create_lte_module() {
+    return std::make_shared<LteModule>();
+}
+
+} // namespace astrolabe::standards

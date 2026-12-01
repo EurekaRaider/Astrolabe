@@ -9,6 +9,8 @@
 #include <astrolabe/scpi/visa_transport.hpp>
 #include <astrolabe/standards/bluetooth/bt_module.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
+#include <astrolabe/standards/lte/lte_module.hpp>
+#include <astrolabe/standards/nr/nr_module.hpp>
 #include <astrolabe/standards/wifi/wifi_module.hpp>
 #include <astrolabe/web/web_server.hpp>
 
@@ -251,7 +253,9 @@ astrolabe::Result<void> register_all_standards(astrolabe::HostEngine& engine,
                                                const std::string& plugins_dir) {
     for (auto mod : {astrolabe::standards::create_gprf_module(),
                      astrolabe::standards::create_bluetooth_module(),
-                     astrolabe::standards::create_wifi_module()}) {
+                     astrolabe::standards::create_wifi_module(),
+                     astrolabe::standards::create_lte_module(),
+                     astrolabe::standards::create_nr_module()}) {
         if (auto r = engine.standards().register_module(std::move(mod)); !r) {
             return r;
         }

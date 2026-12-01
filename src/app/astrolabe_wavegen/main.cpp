@@ -3,6 +3,8 @@
 #include <astrolabe/plugin/standard_module.hpp>
 #include <astrolabe/standards/bluetooth/bt_module.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
+#include <astrolabe/standards/lte/lte_module.hpp>
+#include <astrolabe/standards/nr/nr_module.hpp>
 #include <astrolabe/standards/wifi/wifi_module.hpp>
 #include <astrolabe/waveform/sigmf.hpp>
 
@@ -31,10 +33,10 @@ void print_usage() {
     std::cout
         << "Astrolabe Offline Waveform Generator & Inspector (v1.0.0)\n"
         << "Usage:\n"
-        << "  astrolabe-wavegen --standard <gprf|bt|wifi> --out <path_stem> [options]\n"
+        << "  astrolabe-wavegen --standard <gprf|bt|wifi|lte|nr5g> --out <path_stem> [options]\n"
         << "  astrolabe-wavegen --inspect <path_or_sigmf_meta>\n\n"
         << "Options:\n"
-        << "  --standard <name>    Standard prefix (gprf, bt, wifi, or loaded plugin)\n"
+        << "  --standard <name>    Standard prefix (gprf, bt, wifi, lte, nr5g, or loaded plugin)\n"
         << "  --params <k=v;...>   Semicolon-separated parameters, e.g.:\n"
         << "                       \"mode=ble1m;payload=prbs9;len=37;srate=8e6;idle_us=150\"\n"
         << "  --out <stem>         Output SigMF path stem (writes .sigmf-meta + .sigmf-data)\n"
@@ -151,7 +153,9 @@ int run_generate(const WavegenOptions& opts) {
     astrolabe::StandardRegistry registry;
     for (auto mod : {astrolabe::standards::create_gprf_module(),
                      astrolabe::standards::create_bluetooth_module(),
-                     astrolabe::standards::create_wifi_module()}) {
+                     astrolabe::standards::create_wifi_module(),
+                     astrolabe::standards::create_lte_module(),
+                     astrolabe::standards::create_nr_module()}) {
         if (auto r = registry.register_module(std::move(mod)); !r) {
             std::cerr << "Failed to register built-in module: " << r.error().message << "\n";
             return 1;

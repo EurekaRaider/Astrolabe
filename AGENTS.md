@@ -43,11 +43,12 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 `CMakeLists.txt` enforces an acyclic target graph. **Never break these boundaries:**
 
 - `astrolabe_core`: Pure C++23 domain types, `AlignedSlabPool`, `SpscRingBuffer`, `ThreadPool`, lock-free Epoch-RCU `AtomicSnapshot<T>`, `AsyncLogger`, string utilities.
-- `astrolabe_plugin` → `astrolabe_core` (+ `dl`): `IStandardModule`, `StandardRegistry`, C-ABI plugin loader.
-- `astrolabe_dsp` → `astrolabe_core`: SIMD kernels (NEON/AVX2/scalar), FIR, FFTW3/vDSP/native FFT, `SegmentedSpectrumStitcher`.
+- `astrolabe_plugin` → `astrolabe_core` (+ `dl`): `IStandardModule`, `ScpiParamRule`, `StandardRegistry`, C-ABI plugin loader.
+- `astrolabe_dsp` → `astrolabe_core`: SIMD kernels (NEON/AVX2/scalar), FIR, `RationalResampler`, FFTW3/vDSP/native FFT, `SegmentedSpectrumStitcher`.
 - `astrolabe_cal` → `astrolabe_core` (+ SQLite3): WAL-mode calibration DB (`astrolabe_cal.db`) and fixture path-loss store.
 - `astrolabe_waveform` → `astrolabe_core`: SigMF v1.2 (`cf32_le` / `ci16_le`) and raw IQ codec.
-- `astrolabe_std_gprf`, `astrolabe_std_bt`, `astrolabe_std_wifi` → **ONLY** `astrolabe_core` + `astrolabe_plugin` + `astrolabe_dsp`.
+- `astrolabe_std_3gpp_common` → **ONLY** `astrolabe_core` + `astrolabe_dsp`.
+- `astrolabe_std_gprf`, `astrolabe_std_bt`, `astrolabe_std_wifi` → **ONLY** `astrolabe_core` + `astrolabe_plugin` + `astrolabe_dsp`; `astrolabe_std_lte`, `astrolabe_std_nr` → **ONLY** `astrolabe_core` + `astrolabe_plugin` + `astrolabe_dsp` + `astrolabe_std_3gpp_common`.
   - **Zero HAL or calibration coupling**: Never include `hal/` or `cal/` headers in any standard module.
 - `astrolabe_hal_virtual`, `astrolabe_hal_uhd` → **ONLY** `astrolabe_core` + `astrolabe_dsp`.
   - **Zero standard, SCPI, or dynamic-loader coupling** in HAL backends.
@@ -68,7 +69,7 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
   - Canonical `HostEngine` header is `include/astrolabe/engine/host_engine.hpp` (`include/astrolabe/core/host_engine.hpp` is a compatibility forwarding header).
 - `src/<module>/` & `web/`: Matching implementations (including embedded offline Web Console assets in `web/`), plus `src/app/astrolabe_host/` and `src/app/astrolabe_wavegen/`.
 - `plugins/sample_zigbee/`: Reference pure-C11 external plugin.
-- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 9 CTest suites — 7 C++ unit/loopback suites (`unit_core_dsp_cal`, `unit_concurrency_and_vsg_race`, `unit_web_server`, plus 4 loopback suites) and 2 Python live TCP/HiSLIP/Web E2E suites (`e2e_scpi_tcp`, `e2e_web_console`).
+- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 12 CTest suites — 10 C++ unit/loopback suites (`unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_concurrency_and_vsg_race`, `unit_web_server`, plus 6 loopback suites including `loopback_lte_ul_dl_ca` and `loopback_nr5g_fr1_ca`) and 2 Python live TCP/HiSLIP/Web E2E suites (`e2e_scpi_tcp`, `e2e_web_console`).
 - `cmake/`: CPack packaging definitions (`AstrolabePackaging.cmake`).
 
 ## Code Style, Modularity & Size Guardrails
@@ -119,6 +120,6 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 
 - `docs/architecture/README.md` — CMake target map, runtime paths, and ABI/license boundaries.
 - `docs/architecture/architecture_en.md` / `docs/architecture/architecture_zh.md` — Detailed design specifications (English & Chinese), 2D calibration, stitcher rules, Web Console, and SCPI reference.
-- `docs/theory/wifi_bt_demodulation_{en,zh}.html` — Illustrated Wi-Fi & Bluetooth demodulation theory, citations, and C++23 code walkthroughs.
+- `docs/theory/demodulation_theory_{en,zh}.html` — Illustrated first-principles Wi-Fi, Bluetooth, 3GPP LTE & 5G NR (FR1) demodulation theory, interactive labs, citations, and C++23 code walkthroughs.
 - `docs/user-guide/scpi_manual_{en,zh}.html` — Bilingual interactive SCPI-1999 & HiSLIP 1.1 command reference, standard parameters, recipes, and error codes.
 - `include/astrolabe/plugin/plugin_abi.h` — Versioned C-ABI contract (`v1`) for external standard plugins.

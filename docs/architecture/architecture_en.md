@@ -19,13 +19,13 @@ Think of **Astrolabe** as a modular, high-throughput **precision RF manufacturin
 5. **Lock-Free Hot-Swap Calibration Store (`astrolabe_cal`)**: Persists extensible 2D hardware calibration tables, reusable fixture path-loss tables, and active fixture settings in local SQLite3 WAL (`astrolabe_cal.db`) using an Envelope + Payload schema. `CAL:COMMIT` compiles an immutable snapshot and swaps it live via lock-free Epoch-RCU (`AtomicSnapshot<T>`) with zero restarts.
 6. **High-Throughput Math Foundation (`astrolabe_dsp`)**: Cross-platform SIMD (`ARM64-NEON`, `x86-AVX2`, `Scalar-C++23`), block-reanchored NCO frequency shifting, SIMD real-tap FIR filters (RRC / Blackman lowpass), **FFTW3 / vDSP / Native** FFT backends, sub-Hz CW frequency estimator, and `SegmentedSpectrumStitcher`.
 7. **Offline Waveform Codec (`astrolabe_waveform`)**: Native **SigMF v1.2** (`.sigmf-meta` + `.sigmf-data`, supporting `cf32_le` and `ci16_le`) and raw interleaved binary IQ import/export shared by `astrolabe-wavegen` and `astrolabe-host`.
-8. **Pluggable Pure-Baseband Standards (`standards/*` + `astrolabe_plugin`)**: Built-in `GPRF`, `Bluetooth`, and `Wi-Fi (11b–11be)` modules plus runtime-loaded pure-C11 external plugins over `plugin_abi.h` v1 (exemplified by `plugins/sample_zigbee`). Every module operates purely on normalized baseband IQ without ever knowing hardware or calibration internals.
+8. **Pluggable Pure-Baseband Standards (`standards/*` + `astrolabe_plugin`)**: Built-in `GPRF`, `Bluetooth`, `Wi-Fi (11b–11be)`, `3GPP LTE`, and `5G NR (FR1)` modules plus runtime-loaded pure-C11 external plugins over `plugin_abi.h` v1 (exemplified by `plugins/sample_zigbee`). Every module operates purely on normalized baseband IQ without ever knowing hardware or calibration internals.
 
 ---
 
 ## 2. Enforced Boundaries: Acyclic Dependency DAG & Core Contracts
 
-`CMakeLists.txt` splits the repository into 13 libraries/plugins and 2 executables so module decoupling is enforced at compile and link time:
+`CMakeLists.txt` splits the repository into 16 libraries/plugins and 2 executables so module decoupling is enforced at compile and link time:
 
 ```mermaid
 flowchart TB
@@ -35,16 +35,19 @@ flowchart TB
     WEB["astrolabe_web (Embedded HTTP/1.1 + SSE + ASPC/ATDM/ACNS Binary Traces :8080)"]
     SCPI["astrolabe_scpi (SCPI-1999 Parser / Modular Router / Managed TCP & HiSLIP 1.1)"]
     ENG["astrolabe_engine (HostEngine: VSA/VSG / Bidirectional Guardrails / Multi-DUT DDC)"]
-    PLUGIN["astrolabe_plugin (StandardRegistry + Isolated C-ABI Dynamic Plugin Loader)"]
+    PLUGIN["astrolabe_plugin (StandardRegistry + ScpiParamRule + Isolated C-ABI Loader)"]
     CAL["astrolabe_cal (SQLite3 WAL: cal_records + fixture_path_loss + host_settings)"]
     WAVE["astrolabe_waveform (SigMF v1.2 cf32_le / ci16_le Codec)"]
-    DSP["astrolabe_dsp (NEON/AVX2 SIMD / FIR / FFTW3+vDSP+Native FFT / Spectrum Stitcher)"]
+    DSP["astrolabe_dsp (NEON/AVX2 SIMD / FIR / Resampler / FFTW3+vDSP+Native FFT / Stitcher)"]
     CORE["astrolabe_core (64B Slab Pool / SPSC / ThreadPool / Epoch-RCU / 24h AsyncLogger)"]
 
     subgraph PureStandards["Pure-Baseband Standards — Depend ONLY on core + plugin + dsp (Zero HAL/Cal)"]
         STD_GPRF["astrolabe_std_gprf (CW / Dual- & Multi-Tone / Gated & Channel Power / Sub-Hz CFO)"]
         STD_BT["astrolabe_std_bt (BR / EDR2 / EDR3 / BLE 1M & 2M & Coded S2/S8)"]
         STD_WIFI["astrolabe_std_wifi (11b / a / g / n / ac / ax / be 320M 4096-QAM 4x4 MIMO)"]
+        STD_3GPP["astrolabe_std_3gpp_common (Gold/ZC / CRC / PAM LLR / Annex F EVM / SEM / 2CC CA)"]
+        STD_LTE["astrolabe_std_lte (1.4-20M + 2CC 40M / PUSCH/PUCCH/PRACH/SRS / TBCC + Turbo)"]
+        STD_NR["astrolabe_std_nr (FR1 5-100M + 2CC 200M / SCS 15/30/60k / Polar + QC-LDPC)"]
         ABI["External Pure-C11 Plugins (.dylib / .so / .dll -> sample_zigbee)"]
     end
 
@@ -57,6 +60,8 @@ flowchart TB
     HOST --> STD_GPRF
     HOST --> STD_BT
     HOST --> STD_WIFI
+    HOST --> STD_LTE
+    HOST --> STD_NR
     HOST --> HAL_SIM
     HOST -.->|"ASTROLABE_ENABLE_UHD=ON"| HAL_UHD
 
@@ -64,6 +69,8 @@ flowchart TB
     WGEN --> STD_GPRF
     WGEN --> STD_BT
     WGEN --> STD_WIFI
+    WGEN --> STD_LTE
+    WGEN --> STD_NR
 
     WEB --> SCPI
     WEB --> DSP
@@ -81,6 +88,12 @@ flowchart TB
     STD_BT --> PLUGIN
     STD_WIFI --> DSP
     STD_WIFI --> PLUGIN
+    STD_LTE --> STD_3GPP
+    STD_LTE --> PLUGIN
+    STD_NR --> STD_3GPP
+    STD_NR --> PLUGIN
+    STD_3GPP --> DSP
+    STD_3GPP --> CORE
     ABI -.->|"plugin_abi.h v1 (--plugins-dir)"| PLUGIN
 
     HAL_SIM --> DSP
@@ -194,13 +207,15 @@ Both **RX (VSA)** and **TX (VSG)** paths enforce hardware/signal dynamic-range g
 
 ## 5. Implemented Wireless Standards & C-ABI Plugin System
 
-All built-in standards and the sample external plugin are fully implemented and loopback-verified (for deep Wi-Fi & Bluetooth demodulation theory, citations, and function-by-function walkthroughs, see [`docs/theory/wifi_bt_demodulation_en.html`](../theory/wifi_bt_demodulation_en.html)):
+All built-in standards and the sample external plugin are fully implemented and loopback-verified (for first-principles Wi-Fi, Bluetooth, 3GPP LTE & 5G NR demodulation theory, interactive labs, citations, and function-by-function C++23 walkthroughs, see [`docs/theory/demodulation_theory_en.html`](../theory/demodulation_theory_en.html)):
 
 - **GPRF (`astrolabe_std_gprf`)**: RMS/Peak power, PAPR, gated/burst power (`mode=GATED|BURST`, `gate_dbm`), FFT-integrated channel power (`chan_bw_hz`), sub-Hz CW frequency error, and unit-RMS CW / dual-tone / 3–64 multi-tone (Newman low-PAPR phase) synthesis.
 - **Bluetooth (`astrolabe_std_bt`, 6 modular files)**: BR (1M GFSK), EDR 2M ($\pi/4$-DQPSK), EDR 3M (8DPSK), BLE 1M, BLE 2M, and BLE Coded (S=2 & S=8); Catmull-Rom cubic fractional sample-rate resampling (15.36/30.72/61.44 MSps → exact integer SPS), 12 μs internal gap tolerance for EDR 5 μs guard, Welch power density / 20 dB BW / ENBW-corrected ACP, $\Delta f_1/\Delta f_2$, balanced-preamble ICFT, Gaussian ISI-subtracted drift & drift rate, BLE Coded 8-state Viterbi CI decode, and EDR relative power, $\omega_i/\omega_0$, and RMS/Peak/99% DEVM.
 - **Wi-Fi 11b/a/g/n/ac/ax/be (`astrolabe_std_wifi`, 23 modular files)**:
   - **802.11b**: 1/2 Mbps Barker-11 DSSS and 5.5/11 Mbps CCK TX/RX (RRC $\alpha=0.35$, block-capped Viterbi-Viterbi 4th-power CFO & phase lock, chip EVM/phase error, 11b SEM);
   - **802.11a/g/n/ac/ax/be Unified OFDM**: 20–320 MHz (up to 4096-pt FFT), up to 4×4 coherent MIMO, BPSK through **4096-QAM (MCS 13)**, Partial-RU OFDMA (26–996 tones) & HE TB, blind format detection (`L-SIG`, `HT-SIG`, `VHT-SIG-A/B`, `HE-SIG-A/B`, `U-SIG` + `EHT-SIG`), 1×/2×/4× LTF P-matrix channel estimation with polar linear-phase interpolation, regularized ZF/MMSE equalization, pilot CPE/SCO & clock ppm tracking, punctured BCC Viterbi + all 12 IEEE Annex F 648/1296/1944 QC-LDPC Layered Normalized Min-Sum BP + HE/EHT LDPC tone mapping, A-MPDU FCS-32 verification, LO leakage, flatness, and single-shot or stitched SEM.
+- **3GPP LTE (`astrolabe_std_lte` + `astrolabe_std_3gpp_common`, 8 + 8 modular files)**: FDD & TDD across 1.4, 3, 5, 10, 15, and 20 MHz (15 kHz SCS) plus Intra-band Contiguous 2CC Carrier Aggregation (~40 MHz), 1×1 SISO; full Uplink `PUSCH` (DFT-s-OFDM up to 256-QAM + multiplexed UCI), `PUCCH` (Formats 1/1a/1b/2/2a/2b/3/4/5), `PRACH` (Formats 0..4), and `SRS` analysis + TX synthesis, alongside Downlink RMC (`R.4..R.9`, `DL_RMC_10M/20M`) and `E-TM 1.1..3.3` synthesis; two-way TBCC Viterbi + 8-state Max-Log-MAP QPP Turbo CRC-24A BLER, 3GPP TS 36.101 Annex F High/Low Dual-Window EVM, IQ origin offset, partial-RB in-band emissions, 99% OBW, ACLR, TDD ON/OFF mask, and stitched SEM (`LTE:MASK:STIT?`).
+- **5G NR FR1 (`astrolabe_std_nr` + `astrolabe_std_3gpp_common`, 9 + 8 modular files)**: FDD & TDD across 5–100 MHz (`SCS = 15 / 30 / 60 kHz`, including RedCap) plus Intra-band Contiguous 2CC Carrier Aggregation (up to 200 MHz), 1×1 SISO; full Uplink `PUSCH` (CP-OFDM & DFT-s-OFDM $\pi/2$-BPSK..256-QAM + multiplexed UCI), `PUCCH` (Formats 0..4), `PRACH` (`0..3`, `A1..C2`), and `SRS` (Comb-2/4) analysis + TX synthesis, alongside Downlink RMC and `NR-FR1-TM1.1..3.1A` synthesis; two-way CA-SCL Polar + BG1/BG2 Layered Normalized Min-Sum QC-LDPC BLER, 3GPP TS 38.521-1 Annex F High/Low Dual-Window EVM, UTRA/NR ACLR, TDD ON/OFF mask, and stitched SEM (`NR5G:MASK:STIT?`). Non-30.72M sample rates route automatically through `dsp::RationalResampler`.
 - **External C-ABI Plugins (`astrolabe_plugin` + `plugins/sample_zigbee`)**: Runtime loading of `.dylib`/`.so`/`.dll` libraries via `--plugins-dir` over versioned `include/astrolabe/plugin/plugin_abi.h` (`ASTROLABE_PLUGIN_ABI_VERSION == 1u`). Reference plugin `libastrolabe_plugin_zigbee` is **pure C11 with zero C++ runtime dependencies**, implementing IEEE 802.15.4 O-QPSK power, 4th-power frequency error, and constant-envelope EVM (`ZIGB:*`).
 
 ---
@@ -230,7 +245,7 @@ All built-in standards and the sample external plugin are fully implemented and 
 ### 7.1 CLI Executables
 
 - **`astrolabe-host`**: `--bind <ip>` (default `127.0.0.1`), `--port <port>` (Raw TCP default `5025`), `--inst-ports <list>` (e.g., `5101,5102` or MIMO `5101:0+1,5102:2+3`), `--inst-base-port <p>` (auto-binds `INST1..INST<N>`), `--hislip-port <port>` (default `4880`), `--web-port <port>` (default `8080`), `--web-token <secret>`, `--web-root <dir>`, `--device <virtual:x410|virtual:b200|uhd:...>`, `--cal-db <path>` (default `./astrolabe_cal.db`), `--plugins-dir <dir>`, `--loopback`.
-- **`astrolabe-wavegen`**: `--standard <gprf|bt|wifi|plugin>`, `--params "<k=v;...>"`, `--out <stem>`, `--encoding <cf32|fc32|ci16|sc16>`, `--export-raw <path>`, `--plugins-dir <dir>`, `--inspect <path>`.
+- **`astrolabe-wavegen`**: `--standard <gprf|bt|wifi|lte|nr5g|plugin>`, `--params "<k=v;...>"`, `--out <stem>`, `--encoding <cf32|fc32|ci16|sc16>`, `--export-raw <path>`, `--plugins-dir <dir>`, `--inspect <path>`.
 
 ### 7.2 Transport Hardening & SCPI-1999 Command Summary
 
@@ -240,15 +255,15 @@ All built-in standards and the sample external plugin are fully implemented and 
 - **Fixture Loss & Multi-DUT Routing**: `ROUTe:INSTance?`, `ROUTe:FIXTure [SELect] <id>`, `ROUTe:FIXTure:LIST?`, `ROUTe:FIXTure:CLEar [<id>]`, `ROUTe:<PORTn|VSAn|VSGn>:LOSS:TABLe[?] ...`, `ROUTe:<PORT>:LOSS:ADD`, `ROUTe:<PORT>:LOSS? [<freq_hz>]`, `ROUTe:<PORT>:LOSS:CLEar [ALL]` (explicitly rejects ambiguous `ROUT:RX/TX:LOSS` and `CAL:RX/TX` with `-113`), `ROUTe:INST<n>:BIND <ch>`, `ROUTe:INST<n>:CONF <std>,<freq_hz>[,"<k=v;...>"]`, `ROUTe:INST:LIST?`, `ROUTe:INST:PAR:RUN?`
 - **Host Auto-Calibration & Hot Reload**: `CALibration:VSA:LOSS[?] <db|AUTO>`, `CALibration:VSA:LOSS:EFFective?`, `CALibration:VSA:MEASure? <sg_dbm>[,<loss_db>[,<gain_db>]]`, `CALibration:VSA:POINt` / `OFFSet` (optional `[,<ch>]`), `CALibration:VSG:LOSS[?] <db|AUTO>`, `CALibration:VSG:LOSS:EFFective?`, `CALibration:VSG:CW[?] ON|OFF[,<offset_hz>[,<gain_db>]]`, `CALibration:VSG:MEASure? <sa_dbm>[,<loss_db>[,<gain_db>]]`, `CALibration:VSG:POINt` / `OFFSet`, `CALibration:FREQuency:MEASure? [<expected_offset_hz>]`, `CALibration:FREQuency:PPM <ppm>`, `CALibration:IQDC` / `TXIQdc` (optional `[,<ch>]`), `CALibration:CLEar`, `CALibration:COMMit[?]`, `CALibration:ACTivate <ver>`, `CALibration:STATus?`
 - **VSA / VSG & SigMF**: `VSA:FREQuency`, `VSA:SRATe`, `VSA:BANDwidth` (`VSA:BW`), `VSA:REFLevel`, `VSA:GAIN [<db>|AUTO]`, `VSA:GAIN:EFFective?`, `VSA:TRIGger:SOURce`, `VSA:TRIGger:LEVel`, `VSA:LOSS` (scalar, `AUTO`, or MIMO per-channel list), `VSA:LOSS:EFFective?`, `VSA:CHANnels`, `VSA:CAPTure:TIME` (`VSA:TIME`), `VSA:CAPTure:COUNt` (`VSA:COUNt`, 1..1024), `VSA:MASK:STITch`, `VSA:MASK:AGAIn`, `VSA:SPECtrum:STITch [<span_hz>[,<rbw_hz>][,loss_db=...]]`, `VSG:FREQuency`, `VSG:POWer`, `VSG:GAIN [<db>|AUTO]`, `VSG:GAIN:EFFective?`, `VSG:CHANnels`, `VSG:LOSS`, `VSG:LOSS:EFFective?`, `VSG:WAVEform:LOAD`, `VSG:WAVEform:GENerate "<path>",<STD>[,<params>]`, `VSG:PLAY:COUNt` (`0` = continuous, `N` = exact packets), `VSG:PLAY:STATe`
-- **Standards & `FETCh:` Subtree**: `<STD>:MODE` / `STANdard`, `<STD>:CONFig`, `<STD>:INITiate`, `<STD>:MASK:STITch` (`GPRF`, `BT`, `WIFI`, `ZIGB`, etc.); `FETCh:SPECtrum:BINary?`, `FETCh:<STD|INSTn>:{PASS?|SUMMary?|ALL?|POWer?|FERRor?|MODulation?|DEVM?|EVM?|PHASe?|MASK?|ACP?|TRACe:CONStellation?|<METRIC_NAME>?}` (binary traces use IEEE 488.2 definite-length blocks `#<d><len><bytes>`).
+- **Standards & `FETCh:` Subtree**: `<STD>:MODE` / `STANdard`, `<STD>:CONFig`, `<STD>:INITiate`, `<STD>:MASK:STITch`, plus declarative hierarchical subtrees via `ScpiParamRule` (e.g., `LTE:CC0:PUSCh:RB`, `NR5G:CC0:PUSCh:MCS`, `NR5G:CA 2CC` across `GPRF`, `BT`, `WIFI`, `LTE`, `NR5G`, `ZIGB`, etc.); `FETCh:SPECtrum:BINary?`, `FETCh:<STD|INSTn>:{PASS?|SUMMary?|ALL?|POWer?|FERRor?|MODulation?|DEVM?|EVM?|PHASe?|MASK?|ACP?|TRACe:CONStellation?|<METRIC_NAME>?}` (binary traces use IEEE 488.2 definite-length blocks `#<d><len><bytes>`).
 
 ---
 
 ## 8. Build Presets, Verification Suites & Cross-Platform Packaging
 
 - **7 CMake Presets (`CMakePresets.json`)**: `default` (Release + FFTW3 + SIMD), `debug`, `tsan` (ThreadSanitizer), `asan-ubsan` (AddressSanitizer + UBSan), `fallback-fft` (verifies non-FFTW3 `vDSP`/Native FFT fallback), `uhd-release` (enables Ettus `libuhd`), and `windows-msvc`.
-- **9 Automated CTest Suites** (all pass offline against `virtual:b200` / `virtual:x410`):
-  - **Unit (3)**: `unit_core_dsp_cal`, `unit_concurrency_and_vsg_race`, `unit_web_server`;
-  - **Loopback (4)**: `loopback_gprf_and_hotcal`, `loopback_bt_and_sigmf`, `loopback_wifi_mimo_and_mask`, `loopback_phase4_wifi7_multidut_plugin`;
+- **12 Automated CTest Suites** (all pass offline against `virtual:b200` / `virtual:x410`):
+  - **Unit (4)**: `unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_concurrency_and_vsg_race`, `unit_web_server`;
+  - **Loopback (6)**: `loopback_gprf_and_hotcal`, `loopback_bt_and_sigmf`, `loopback_wifi_mimo_and_mask`, `loopback_lte_ul_dl_ca`, `loopback_nr5g_fr1_ca`, `loopback_phase4_wifi7_multidut_plugin`;
   - **Live Subprocess E2E (2)**: `e2e_scpi_tcp` and `e2e_web_console`.
 - **Cross-Platform CPack Packaging (`cmake/AstrolabePackaging.cmake`)**: Separates `Runtime` (executables, sample plugin, docs) and `Development` (`plugin_abi.h`), producing macOS `.pkg` / `.tar.gz`, Linux `.deb` / `.rpm` / `.tar.gz`, and Windows NSIS `.exe` / `.zip`.

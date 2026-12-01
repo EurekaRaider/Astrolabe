@@ -1,0 +1,265 @@
+#include <astrolabe/core/string_utils.hpp>
+#include <astrolabe/standards/3gpp/modulation_llr.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+namespace astrolabe::standards::threegpp {
+
+namespace {
+
+struct ModAlias {
+    std::string_view alias;
+    ModScheme scheme;
+};
+
+constexpr std::array<ModAlias, 14> kModAliases{{
+    {"PI2BPSK", ModScheme::Pi2Bpsk},
+    {"PI/2-BPSK", ModScheme::Pi2Bpsk},
+    {"PI2-BPSK", ModScheme::Pi2Bpsk},
+    {"BPSK", ModScheme::Bpsk},
+    {"QPSK", ModScheme::Qpsk},
+    {"4QAM", ModScheme::Qpsk},
+    {"16QAM", ModScheme::Qam16},
+    {"QAM16", ModScheme::Qam16},
+    {"64QAM", ModScheme::Qam64},
+    {"QAM64", ModScheme::Qam64},
+    {"256QAM", ModScheme::Qam256},
+    {"QAM256", ModScheme::Qam256},
+    {"1", ModScheme::Pi2Bpsk},
+    {"2", ModScheme::Qpsk},
+}};
+
+// Compile-time 1D Gray-coded PAM tables per 3GPP TS 36.211 / TS 38.211 §5.1.3..5.1.6.
+consteval float compute_pam_level_ce(std::uint8_t axis_bits, std::size_t bits_per_axis) {
+    auto s = [&](std::size_t idx) -> float {
+        return ((axis_bits >> (bits_per_axis - 1 - idx)) & 1u) ? -1.0f : 1.0f;
+    };
+    if (bits_per_axis == 1) return s(0) * 0.7071067811865475f;
+    if (bits_per_axis == 2) return s(0) * (2.0f - s(1)) * 0.31622776601683794f;
+    if (bits_per_axis == 3) return s(0) * (4.0f - s(1) * (2.0f - s(2))) * 0.1543033499620919f;
+    return s(0) * (8.0f - s(1) * (4.0f - s(2) * (2.0f - s(3)))) * 0.07669649888473704f;
+}
+
+template <std::size_t BitsPerAxis>
+consteval std::array<float, (1u << BitsPerAxis)> build_pam_table() {
+    std::array<float, (1u << BitsPerAxis)> tbl{};
+    for (std::size_t b = 0; b < tbl.size(); ++b) {
+        tbl[b] = compute_pam_level_ce(static_cast<std::uint8_t>(b), BitsPerAxis);
+    }
+    return tbl;
+}
+
+constexpr auto kPam1 = build_pam_table<1>();
+constexpr auto kPam2 = build_pam_table<2>();
+constexpr auto kPam3 = build_pam_table<3>();
+constexpr auto kPam4 = build_pam_table<4>();
+
+std::span<const float> pam_table_for(std::size_t bits_per_axis) noexcept {
+    if (bits_per_axis == 1) return kPam1;
+    if (bits_per_axis == 2) return kPam2;
+    if (bits_per_axis == 3) return kPam3;
+    return kPam4;
+}
+
+void slice_axis_pam(float x,
+                    std::size_t bits_per_axis,
+                    float& best_lvl,
+                    std::uint8_t& best_bits) noexcept {
+    const auto tbl = pam_table_for(bits_per_axis);
+    float best_d2 = std::numeric_limits<float>::infinity();
+    best_lvl = 0.0f;
+    best_bits = 0u;
+    for (std::size_t b = 0; b < tbl.size(); ++b) {
+        const float diff = x - tbl[b];
+        const float d2 = diff * diff;
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_lvl = tbl[b];
+            best_bits = static_cast<std::uint8_t>(b);
+        }
+    }
+}
+
+void demap_axis_llrs(float x,
+                     std::size_t bits_per_axis,
+                     float inv_sigma2,
+                     float* out_axis_llrs) noexcept {
+    const auto tbl = pam_table_for(bits_per_axis);
+    float d2_buf[16];
+    for (std::size_t b = 0; b < tbl.size(); ++b) {
+        const float diff = x - tbl[b];
+        d2_buf[b] = diff * diff;
+    }
+    for (std::size_t bit_pos = 0; bit_pos < bits_per_axis; ++bit_pos) {
+        const auto mask = static_cast<std::size_t>(1u << (bits_per_axis - 1 - bit_pos));
+        float min_d0 = std::numeric_limits<float>::infinity();
+        float min_d1 = std::numeric_limits<float>::infinity();
+        for (std::size_t b = 0; b < tbl.size(); ++b) {
+            if ((b & mask) == 0u) {
+                min_d0 = std::min(min_d0, d2_buf[b]);
+            } else {
+                min_d1 = std::min(min_d1, d2_buf[b]);
+            }
+        }
+        out_axis_llrs[bit_pos] = std::clamp((min_d1 - min_d0) * inv_sigma2, -40.0f, 40.0f);
+    }
+}
+
+} // namespace
+
+std::size_t bits_per_symbol(ModScheme scheme) noexcept {
+    switch (scheme) {
+    case ModScheme::Pi2Bpsk:
+    case ModScheme::Bpsk:
+        return 1;
+    case ModScheme::Qpsk:
+        return 2;
+    case ModScheme::Qam16:
+        return 4;
+    case ModScheme::Qam64:
+        return 6;
+    case ModScheme::Qam256:
+        return 8;
+    }
+    return 2;
+}
+
+std::string_view mod_scheme_name(ModScheme scheme) noexcept {
+    switch (scheme) {
+    case ModScheme::Pi2Bpsk:
+        return "PI2BPSK";
+    case ModScheme::Bpsk:
+        return "BPSK";
+    case ModScheme::Qpsk:
+        return "QPSK";
+    case ModScheme::Qam16:
+        return "16QAM";
+    case ModScheme::Qam64:
+        return "64QAM";
+    case ModScheme::Qam256:
+        return "256QAM";
+    }
+    return "QPSK";
+}
+
+Result<ModScheme> parse_mod_scheme(std::string_view token) {
+    const std::string key = to_upper(trim(token));
+    for (const auto& entry : kModAliases) {
+        if (key == entry.alias) {
+            return entry.scheme;
+        }
+    }
+    return make_error(ErrorCode::InvalidArgument, "Unsupported 3GPP modulation: '" + key + "'");
+}
+
+Result<std::vector<ComplexF>> modulate_3gpp_bits(std::span<const std::uint8_t> bits,
+                                                 ModScheme scheme) {
+    const std::size_t qm = bits_per_symbol(scheme);
+    if (bits.empty() || (bits.size() % qm) != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Bit count must be a positive multiple of bits_per_symbol");
+    }
+    const std::size_t num_syms = bits.size() / qm;
+    std::vector<ComplexF> out(num_syms);
+    constexpr float kInvSqrt2 = 0.7071067811865475f;
+
+    if (scheme == ModScheme::Bpsk || scheme == ModScheme::Pi2Bpsk) {
+        for (std::size_t i = 0; i < num_syms; ++i) {
+            const float v = (bits[i] & 1u) ? -kInvSqrt2 : kInvSqrt2;
+            const ComplexF bpsk(v, v);
+            out[i] = (scheme == ModScheme::Pi2Bpsk && (i & 1u) != 0)
+                         ? ComplexF(-bpsk.imag(), bpsk.real())
+                         : bpsk;
+        }
+        return out;
+    }
+
+    const std::size_t axis_bits = qm / 2;
+    const auto tbl = pam_table_for(axis_bits);
+    for (std::size_t i = 0; i < num_syms; ++i) {
+        std::size_t bi = 0;
+        std::size_t bq = 0;
+        for (std::size_t k = 0; k < axis_bits; ++k) {
+            bi = (bi << 1u) | (bits[i * qm + 2 * k] & 1u);
+            bq = (bq << 1u) | (bits[i * qm + 2 * k + 1] & 1u);
+        }
+        out[i] = ComplexF(tbl[bi], tbl[bq]);
+    }
+    return out;
+}
+
+SlicedSymbol slice_3gpp_symbol(ComplexF sym, ModScheme scheme, std::size_t sym_idx) noexcept {
+    SlicedSymbol res;
+    res.num_bits = bits_per_symbol(scheme);
+    constexpr float kInvSqrt2 = 0.7071067811865475f;
+
+    if (scheme == ModScheme::Bpsk || scheme == ModScheme::Pi2Bpsk) {
+        const ComplexF derot =
+            (scheme == ModScheme::Pi2Bpsk && (sym_idx & 1u) != 0)
+                ? ComplexF(sym.imag(), -sym.real())
+                : sym;
+        const std::uint8_t bit = (derot.real() + derot.imag() < 0.0f) ? 1u : 0u;
+        res.hard_bits[0] = bit;
+        const float v = bit ? -kInvSqrt2 : kInvSqrt2;
+        const ComplexF base(v, v);
+        res.ideal = (scheme == ModScheme::Pi2Bpsk && (sym_idx & 1u) != 0)
+                        ? ComplexF(-base.imag(), base.real())
+                        : base;
+        return res;
+    }
+
+    const std::size_t axis_bits = res.num_bits / 2;
+    float lvl_i = 0.0f;
+    float lvl_q = 0.0f;
+    std::uint8_t bi = 0u;
+    std::uint8_t bq = 0u;
+    slice_axis_pam(sym.real(), axis_bits, lvl_i, bi);
+    slice_axis_pam(sym.imag(), axis_bits, lvl_q, bq);
+    res.ideal = ComplexF(lvl_i, lvl_q);
+    for (std::size_t k = 0; k < axis_bits; ++k) {
+        const std::size_t shift = axis_bits - 1 - k;
+        res.hard_bits[2 * k] = static_cast<std::uint8_t>((bi >> shift) & 1u);
+        res.hard_bits[2 * k + 1] = static_cast<std::uint8_t>((bq >> shift) & 1u);
+    }
+    return res;
+}
+
+std::vector<float> demodulate_3gpp_llrs(std::span<const ComplexF> syms,
+                                        ModScheme scheme,
+                                        float noise_var) {
+    const std::size_t qm = bits_per_symbol(scheme);
+    std::vector<float> llrs(syms.size() * qm, 0.0f);
+    const float safe_var = std::max(noise_var, 1e-5f);
+    const float inv_sigma2 = 1.0f / safe_var;
+    constexpr float kSqrt2 = 1.4142135623730951f;
+
+    if (scheme == ModScheme::Bpsk || scheme == ModScheme::Pi2Bpsk) {
+        for (std::size_t i = 0; i < syms.size(); ++i) {
+            const ComplexF derot =
+                (scheme == ModScheme::Pi2Bpsk && (i & 1u) != 0)
+                    ? ComplexF(syms[i].imag(), -syms[i].real())
+                    : syms[i];
+            const float proj = (derot.real() + derot.imag()) * kSqrt2;
+            llrs[i] = std::clamp(proj * inv_sigma2, -40.0f, 40.0f);
+        }
+        return llrs;
+    }
+
+    const std::size_t axis_bits = qm / 2;
+    float li[4]{};
+    float lq[4]{};
+    for (std::size_t i = 0; i < syms.size(); ++i) {
+        demap_axis_llrs(syms[i].real(), axis_bits, inv_sigma2, li);
+        demap_axis_llrs(syms[i].imag(), axis_bits, inv_sigma2, lq);
+        for (std::size_t k = 0; k < axis_bits; ++k) {
+            llrs[i * qm + 2 * k] = li[k];
+            llrs[i * qm + 2 * k + 1] = lq[k];
+        }
+    }
+    return llrs;
+}
+
+} // namespace astrolabe::standards::threegpp

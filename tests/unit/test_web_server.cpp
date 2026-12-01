@@ -6,6 +6,8 @@
 #include <astrolabe/scpi/scpi_router.hpp>
 #include <astrolabe/standards/bluetooth/bt_module.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
+#include <astrolabe/standards/lte/lte_module.hpp>
+#include <astrolabe/standards/nr/nr_module.hpp>
 #include <astrolabe/standards/wifi/wifi_module.hpp>
 #include <astrolabe/web/web_server.hpp>
 
@@ -164,6 +166,8 @@ void test_web_server_api_binary_and_sse_tsan() {
     CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
     CHECK(engine.standards().register_module(astrolabe::standards::create_bluetooth_module()).has_value());
     CHECK(engine.standards().register_module(astrolabe::standards::create_wifi_module()).has_value());
+    CHECK(engine.standards().register_module(astrolabe::standards::create_lte_module()).has_value());
+    CHECK(engine.standards().register_module(astrolabe::standards::create_nr_module()).has_value());
     CHECK(engine.initialize().has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
@@ -234,6 +238,9 @@ void test_web_server_api_binary_and_sse_tsan() {
              "CAL:COMM?",
              "CAL:ACT? 1",
              "WIFI:MASK:STIT? 80,80",
+             "LTE:MASK:STIT? 40,20",
+             "NR5G:MASK:STIT? 100,100",
+             "NR5G:CC0:PUSCh:RB 0,106",
              "VSG:WAVE:GEN? \\\"/tmp/astrolabe_evil\\\",GPRF,\\\"\\\"",
              "FETC:GPRF:POW?; VSG:WAVE:GEN? \\\"/tmp/astrolabe_evil\\\",GPRF,\\\"\\\"",
              "FETC:GPRF:POW?; :VSG:WAVE:GEN? \\\"/tmp/astrolabe_evil\\\",GPRF,\\\"\\\"",
@@ -257,6 +264,10 @@ void test_web_server_api_binary_and_sse_tsan() {
     CHECK(http_request(port, "POST", "/api/v1/scpi",
                        "Content-Type: application/json\r\n",
                        R"({"inst_id":"GLOBAL","command":"ROUT:PORT1:LOSS? -5"})")
+              .status == 200);
+    CHECK(http_request(port, "POST", "/api/v1/scpi",
+                       "Content-Type: application/json\r\n",
+                       R"({"inst_id":"GLOBAL","command":"NR5G:CC0:PUSCh:RB?"})")
               .status == 200);
     CHECK(router.execute_line("SYST:ERR?")->rfind("0,", 0) == 0);
 

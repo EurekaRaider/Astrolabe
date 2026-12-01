@@ -49,7 +49,7 @@ configure_file(
 set(CPACK_PACKAGE_NAME "Astrolabe")
 set(CPACK_PACKAGE_VENDOR "Astrolabe RF")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "High-Performance C++23 SDR Manufacturing RF Test Host")
-set(CPACK_PACKAGE_DESCRIPTION "Cross-platform C++23 SDR Manufacturing RF Test Host for Ettus USRP (B200/X410) with SCPI/HiSLIP control, embedded offline Web Console (:8080), zero-restart calibration hot-reload, SigMF waveform engine, GPRF, Bluetooth BR/EDR/BLE, and Wi-Fi 4/5/6/7.")
+set(CPACK_PACKAGE_DESCRIPTION "Cross-platform C++23 SDR Manufacturing RF Test Host for Ettus USRP (B200/X410) with SCPI/HiSLIP control, embedded offline Web Console (:8080), zero-restart calibration hot-reload, SigMF waveform engine, GPRF, Bluetooth BR/EDR/BLE, Wi-Fi 4/5/6/7, 3GPP LTE, and 5G NR (FR1).")
 set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})

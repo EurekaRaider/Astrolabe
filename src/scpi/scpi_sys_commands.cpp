@@ -136,10 +136,14 @@ bool is_strict_read_only_single(const ScpiCommand& cmd, const HostEngine& engine
         }
         return false;
     }
-    if (engine.standards().find_by_prefix(n[0])) {
-        return n.size() == 2 && (ScpiParser::match_mnemonic(n[1], "MODE") ||
-                                 ScpiParser::match_mnemonic(n[1], "STANdard") ||
-                                 ScpiParser::match_mnemonic(n[1], "CONFig"));
+    if (auto mod = engine.standards().find_by_prefix(n[0])) {
+        if (n.size() == 2 && (ScpiParser::match_mnemonic(n[1], "MODE") ||
+                              ScpiParser::match_mnemonic(n[1], "STANdard") ||
+                              ScpiParser::match_mnemonic(n[1], "CONFig"))) {
+            return true;
+        }
+        const std::span<const std::string> subnodes(n.data() + 1, n.size() - 1);
+        return matches_scpi_param_rule(mod->scpi_param_rules(), subnodes);
     }
     return false;
 }

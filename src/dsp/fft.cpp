@@ -209,8 +209,10 @@ public:
 
 private:
     GlobalFftwPlanRegistry() {
-        // Pre-warm standard IEEE 802.11 / Bluetooth / Stitcher FFT sizes at startup
-        for (std::size_t n : {64u, 128u, 256u, 512u, 1024u, 2048u, 4096u, 8192u}) {
+        // Pre-warm standard IEEE 802.11 / Bluetooth / 3GPP LTE & NR / Stitcher FFT sizes
+        for (std::size_t n : {12u, 24u, 36u, 48u, 60u, 64u, 72u, 128u, 180u, 256u, 300u,
+                              512u, 600u, 900u, 1024u, 1200u, 1536u, 1620u, 2048u, 3240u,
+                              3276u, 4096u, 8192u}) {
             (void)get_or_create(n, false);
             (void)get_or_create(n, true);
         }

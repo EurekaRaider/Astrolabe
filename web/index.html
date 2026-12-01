@@ -362,7 +362,9 @@
                   <div class="field-label">
                     <span data-i18n="lbl_cfreq">中心频率 (MHz)</span>
                     <div style="display:flex;gap:4px;" class="mono">
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="1950">1.95G</button>
                       <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="2412">2.4G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="3500">3.5G</button>
                       <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5180">5G</button>
                       <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5985">6G</button>
                     </div>
@@ -466,7 +468,9 @@
                     <div class="field-label">
                       <span data-i18n="lbl_txfreq">发射频率 (MHz)</span>
                       <div style="display:flex;gap:4px;" class="mono">
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="1950">1.95G</button>
                         <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="2441">2.4G</button>
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="3500">3.5G</button>
                         <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="5180">5G</button>
                       </div>
                     </div>
@@ -510,6 +514,8 @@
                       <option value="GPRF">GPRF (CW)</option>
                       <option value="WIFI">WIFI</option>
                       <option value="BT">BT</option>
+                      <option value="LTE">LTE</option>
+                      <option value="NR5G">NR5G</option>
                     </select>
                     <input id="in-wf-params" type="text" placeholder="std=11ax;bw=20;mcs=7" class="ctrl-write field field-sm mono" />
                   </div>

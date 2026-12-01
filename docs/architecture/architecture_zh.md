@@ -19,13 +19,13 @@
 5. **无锁热切换校准仓储（`astrolabe_cal`）**：使用本地 SQLite3 WAL（`astrolabe_cal.db`）以“通用信封 + 自解释模型载荷（Envelope + Payload）”持久化任意硬件的 2D 校准表、治具多端口线损及当前激活治具设置；`CAL:COMMIT` 时编译不可变快照并通过无锁 Epoch-RCU 容器（`AtomicSnapshot<T>`）**原子热切换、零重启生效**。
 6. **纯数学高速算力底座（`astrolabe_dsp`）**：跨平台 SIMD（`ARM64-NEON` / `x86-AVX2` / `Scalar-C++23`）、锚定复数 NCO 频移、SIMD 实系数 FIR（RRC / Blackman 低通）、**FFTW3 / vDSP / Native** 多后端 FFT、亚赫兹 CW 频偏估计器及**自适应分段频谱拼接引擎（`SegmentedSpectrumStitcher`）**。
 7. **离线波形编解码（`astrolabe_waveform`）**：原生 **SigMF v1.2**（`.sigmf-meta` + `.sigmf-data`，支持 `cf32_le` 与 `ci16_le`）及原始交错 IQ 二进制编解码，供 `astrolabe-wavegen` 与 `astrolabe-host` 共享。
-8. **可插拔纯基带制式层（`standards/*` + `astrolabe_plugin`）**：内置 `GPRF`、`Bluetooth`、`Wi-Fi (11b–11be)` 及通过纯 C11 `plugin_abi.h` v1 动态挂载的外部插件（示范：`plugins/sample_zigbee`），全部只面对标准基带契约工作，永不感知硬件与校准细节。
+8. **可插拔纯基带制式层（`standards/*` + `astrolabe_plugin`）**：内置 `GPRF`、`Bluetooth`、`Wi-Fi (11b–11be)`、`3GPP LTE`、`5G NR (FR1)` 及通过纯 C11 `plugin_abi.h` v1 动态挂载的外部插件（示范：`plugins/sample_zigbee`），全部只面对标准基带契约工作，永不感知硬件与校准细节。
 
 ---
 
 ## 2. 强制边界：无环依赖图（DAG）与核心契约
 
-CMake（`CMakeLists.txt`）将系统拆分为 13 个静态/动态库与 2 个可执行程序，以构建级单向依赖强制保证模块边界不被破坏：
+CMake（`CMakeLists.txt`）将系统拆分为 16 个静态/动态库与 2 个可执行程序，以构建级单向依赖强制保证模块边界不被破坏：
 
 ```mermaid
 flowchart TB
@@ -35,16 +35,19 @@ flowchart TB
     WEB["astrolabe_web (嵌入式 HTTP/1.1 + SSE + ASPC/ATDM/ACNS 二进制迹线 :8080)"]
     SCPI["astrolabe_scpi (SCPI-1999 解析 / 模块化路由 / 受管 TCP & HiSLIP 1.1)"]
     ENG["astrolabe_engine (HostEngine: VSA/VSG 调度 / 双向守护 / Multi-DUT DDC)"]
-    PLUGIN["astrolabe_plugin (StandardRegistry + C-ABI 动态插件安全加载器)"]
+    PLUGIN["astrolabe_plugin (StandardRegistry + ScpiParamRule + C-ABI 插件加载器)"]
     CAL["astrolabe_cal (SQLite3 WAL: cal_records + fixture_path_loss + host_settings)"]
     WAVE["astrolabe_waveform (SigMF v1.2 cf32_le / ci16_le 编解码)"]
-    DSP["astrolabe_dsp (NEON/AVX2 SIMD / FIR / FFTW3+vDSP+Native FFT / 分段频谱拼接)"]
+    DSP["astrolabe_dsp (NEON/AVX2 SIMD / FIR / 多相重采样 / FFTW3+vDSP+Native FFT / 频谱拼接)"]
     CORE["astrolabe_core (64B 对齐内存池 / SPSC / 线程池 / Epoch-RCU / 24h 异步日志)"]
 
     subgraph PureStandards["纯基带算法层 — 仅依赖 core + plugin + dsp (零 HAL / Cal 耦合)"]
         STD_GPRF["astrolabe_std_gprf (CW / 双音 / 多音 / 门控与信道功率 / 亚赫兹频偏)"]
         STD_BT["astrolabe_std_bt (BR / EDR2 / EDR3 / BLE 1M & 2M & Coded S2/S8)"]
         STD_WIFI["astrolabe_std_wifi (11b / a / g / n / ac / ax / be 320M 4096-QAM 4x4 MIMO)"]
+        STD_3GPP["astrolabe_std_3gpp_common (Gold/ZC / CRC / PAM LLR / Annex F EVM / SEM / 2CC CA)"]
+        STD_LTE["astrolabe_std_lte (1.4-20M + 2CC 40M / PUSCH/PUCCH/PRACH/SRS / TBCC + Turbo)"]
+        STD_NR["astrolabe_std_nr (FR1 5-100M + 2CC 200M / SCS 15/30/60k / Polar + QC-LDPC)"]
         ABI["外部纯 C11 插件 (.dylib / .so / .dll -> sample_zigbee)"]
     end
 
@@ -57,6 +60,8 @@ flowchart TB
     HOST --> STD_GPRF
     HOST --> STD_BT
     HOST --> STD_WIFI
+    HOST --> STD_LTE
+    HOST --> STD_NR
     HOST --> HAL_SIM
     HOST -.->|"ASTROLABE_ENABLE_UHD=ON"| HAL_UHD
 
@@ -64,6 +69,8 @@ flowchart TB
     WGEN --> STD_GPRF
     WGEN --> STD_BT
     WGEN --> STD_WIFI
+    WGEN --> STD_LTE
+    WGEN --> STD_NR
 
     WEB --> SCPI
     WEB --> DSP
@@ -81,6 +88,12 @@ flowchart TB
     STD_BT --> PLUGIN
     STD_WIFI --> DSP
     STD_WIFI --> PLUGIN
+    STD_LTE --> STD_3GPP
+    STD_LTE --> PLUGIN
+    STD_NR --> STD_3GPP
+    STD_NR --> PLUGIN
+    STD_3GPP --> DSP
+    STD_3GPP --> CORE
     ABI -.->|"plugin_abi.h v1 (--plugins-dir)"| PLUGIN
 
     HAL_SIM --> DSP
@@ -194,13 +207,15 @@ flowchart TB
 
 ## 5. 已实现的通信制式与 C-ABI 插件体系
 
-所有内置制式与示范插件均已完整实现并通过闭环回归测试（深入的 Wi-Fi / 蓝牙解调数学原理与逐函数源码对照请参阅 [`docs/theory/wifi_bt_demodulation_zh.html`](../theory/wifi_bt_demodulation_zh.html)）：
+所有内置制式与示范插件均已完整实现并通过闭环回归测试（从第一性原理出发的 Wi-Fi、蓝牙、3GPP LTE 与 5G NR 解调图解、离线交互实验及逐函数 C++23 源码精读请参阅 [`docs/theory/demodulation_theory_zh.html`](../theory/demodulation_theory_zh.html)）：
 
 - **GPRF（`astrolabe_std_gprf`）**：支持 RMS / Peak 功率、PAPR、门控/突发功率（`mode=GATED|BURST`、`gate_dbm`）、FFT 积分信道功率（`chan_bw_hz`）、亚赫兹级 CW 频偏测量，以及单位 RMS 单音 CW、双音与 3–64 音（Newman 低峰均比相位）波形合成。
 - **Bluetooth（`astrolabe_std_bt`，6 个模块化源文件）**：支持 BR（1M GFSK）、EDR 2M（$\pi/4$-DQPSK）、EDR 3M（8DPSK）、BLE 1M、BLE 2M 与 BLE Coded（S=2 & S=8）；包含 Catmull-Rom 三次样条分数采样率重采样（适配 15.36/30.72/61.44 MSps 蜂窝时钟）、12 μs EDR 保护间隔容差突发检测、Welch 功率密度 / 20 dB 带宽 / ENBW 修正 ACP、$\Delta f_1/\Delta f_2$、平衡前导 ICFT、高斯 ISI 抵消频漂与漂移率、BLE Coded 8 状态 Viterbi CI 解码，以及 EDR 相对功率、$\omega_i/\omega_0$ 与 RMS/Peak/99% DEVM。
 - **Wi-Fi 11b/a/g/n/ac/ax/be（`astrolabe_std_wifi`，23 个模块化源文件）**：
   - **802.11b**：1/2 Mbps Barker-11 DSSS 与 5.5/11 Mbps CCK 波形合成与解调（RRC $\alpha=0.35$、块截断 Viterbi-Viterbi 四次方 CFO 与相锁、码片 EVM/相位误差与 11b SEM）；
   - **802.11a/g/n/ac/ax/be 统一 OFDM 引擎**：20–320 MHz（最高 4096-pt FFT）、最高 4×4 相参 MIMO、BPSK 至 **4096-QAM（MCS 13）**、Partial-RU OFDMA（26–996 音）与 HE TB、盲格式识别（`L-SIG` / `HT-SIG` / `VHT-SIG-A & B` / `HE-SIG-A & B` / `U-SIG` + `EHT-SIG`）、1×/2×/4× LTF P 矩阵解耦与极坐标插值、正则化 ZF/MMSE 均衡、导频 CPE/SCO 与时钟 ppm 跟踪、BCC 打孔 Viterbi + 全部 12 组 IEEE Annex F 648/1296/1944 QC-LDPC 分层归一化最小和 BP 译码 + HE/EHT LDPC 音调映射、A-MPDU FCS-32 校验、LO 泄漏、平坦度与单段/多段拼接 SEM。
+- **3GPP LTE（`astrolabe_std_lte` + `astrolabe_std_3gpp_common`，8 + 8 个模块化源文件）**：支持 FDD 与 TDD、1.4 / 3 / 5 / 10 / 15 / 20 MHz（15 kHz SCS）及带内连续 2CC 载波聚合（最高约 40 MHz，1×1 SISO）；完整实现上行 `PUSCH`（DFT-s-OFDM 最高 256-QAM + 复用 UCI）、`PUCCH`（Format 1..5）、`PRACH`（Format 0..4）与 `SRS` 解调及波形合成，同时支持下行 RMC（`R.4..R.9`、`DL_RMC_10M/20M`）与 `E-TM 1.1..3.3` 参考波形生成；内置双向咬尾卷积码（TBCC Viterbi）+ 8 状态 Max-Log-MAP QPP Turbo CRC-24A 误块率（BLER）校验、3GPP TS 36.101 Annex F 高低双窗 EVM、IQ 原点偏置、部分 RB 带内杂散、99% OBW、ACLR、TDD ON/OFF 时间模板与分段拼接 SEM（`LTE:MASK:STIT?`）。
+- **5G NR FR1（`astrolabe_std_nr` + `astrolabe_std_3gpp_common`，9 + 8 个模块化源文件）**：支持 FDD 与 TDD、5–100 MHz（`SCS = 15 / 30 / 60 kHz`，含 RedCap）及带内连续 2CC 载波聚合（最高 200 MHz，1×1 SISO）；完整实现上行 `PUSCH`（CP-OFDM 与 DFT-s-OFDM $\pi/2$-BPSK..256-QAM + 复用 UCI）、`PUCCH`（Format 0..4）、`PRACH`（`0..3`、`A1..C2`）与 `SRS`（Comb-2/4）解调及波形合成，同时支持下行 RMC 与 `NR-FR1-TM1.1..3.1A` 参考波形生成；内置双向 CA-SCL Polar + BG1/BG2 分层归一化最小和 QC-LDPC BLER 校验、3GPP TS 38.521-1 Annex F 高低双窗 EVM、UTRA/NR ACLR、TDD ON/OFF 时间模板与分段拼接 SEM（`NR5G:MASK:STIT?`），非 30.72M 族采样率自动经多相 Kaiser `RationalResampler` 无损重采样。
 - **外部 C-ABI 动态插件（`astrolabe_plugin` + `plugins/sample_zigbee`）**：通过 `include/astrolabe/plugin/plugin_abi.h`（`ASTROLABE_PLUGIN_ABI_VERSION == 1u`）在运行时经 `--plugins-dir` 动态加载 `.dylib`/`.so`/`.dll`；示范插件 `libastrolabe_plugin_zigbee` 以**纯 C11、零 C++ 运行时依赖**实现 IEEE 802.15.4 O-QPSK 功率、四次方频偏与恒包络 EVM 测量（前缀 `ZIGB:*`）。
 
 ---
@@ -230,7 +245,7 @@ flowchart TB
 ### 7.1 命令行工具
 
 - **`astrolabe-host`**（主测试主机）：支持 `--bind <ip>`（默认 `127.0.0.1`）、`--port <port>`（Raw TCP 默认 `5025`）、`--inst-ports <list>`（如 `5101,5102` 或 MIMO `5101:0+1,5102:2+3`）、`--inst-base-port <p>`（按通道自动分配 `INST1..INST<N>`）、`--hislip-port <port>`（默认 `4880`）、`--web-port <port>`（默认 `8080`）、`--web-token <secret>`、`--web-root <dir>`、`--device <virtual:x410|virtual:b200|uhd:...>`、`--cal-db <path>`（默认 `./astrolabe_cal.db`）、`--plugins-dir <dir>`、`--loopback`。
-- **`astrolabe-wavegen`**（离线波形生成与检视 CLI）：支持 `--standard <gprf|bt|wifi|plugin>`、`--params "<k=v;...>"`、`--out <stem>`、`--encoding <cf32|fc32|ci16|sc16>`、`--export-raw <path>`、`--plugins-dir <dir>` 与 `--inspect <path>`。
+- **`astrolabe-wavegen`**（离线波形生成与检视 CLI）：支持 `--standard <gprf|bt|wifi|lte|nr5g|plugin>`、`--params "<k=v;...>"`、`--out <stem>`、`--encoding <cf32|fc32|ci16|sc16>`、`--export-raw <path>`、`--plugins-dir <dir>` 与 `--inspect <path>`。
 
 ### 7.2 传输层加固与 SCPI-1999 命令摘要
 
@@ -240,15 +255,15 @@ flowchart TB
 - **治具线损与 Multi-DUT 路由**：`ROUTe:INSTance?`、`ROUTe:FIXTure [SELect] <id>`、`ROUTe:FIXTure:LIST?`、`ROUTe:FIXTure:CLEar [<id>]`、`ROUTe:<PORTn|VSAn|VSGn>:LOSS:TABLe[?] ...`、`ROUTe:<PORT>:LOSS:ADD`、`ROUTe:<PORT>:LOSS? [<freq_hz>]`、`ROUTe:<PORT>:LOSS:CLEar [ALL]`（显式以 `-113` 拒收含糊的 `ROUT:RX/TX:LOSS` 与 `CAL:RX/TX` 防止收发方向误配）、`ROUTe:INST<n>:BIND <ch>`、`ROUTe:INST<n>:CONF <std>,<freq_hz>[,"<k=v;...>"]`、`ROUTe:INST:LIST?`、`ROUTe:INST:PAR:RUN?`
 - **Host 自动校准与热生效**：`CALibration:VSA:LOSS[?] <db|AUTO>`、`CALibration:VSA:LOSS:EFFective?`、`CALibration:VSA:MEASure? <sg_dbm>[,<loss_db>[,<gain_db>]]`、`CALibration:VSA:POINt` / `OFFSet`（均支持可选 `[,<ch>]`）、`CALibration:VSG:LOSS[?] <db|AUTO>`、`CALibration:VSG:LOSS:EFFective?`、`CALibration:VSG:CW[?] ON|OFF[,<offset_hz>[,<gain_db>]]`、`CALibration:VSG:MEASure? <sa_dbm>[,<loss_db>[,<gain_db>]]`、`CALibration:VSG:POINt` / `OFFSet`、`CALibration:FREQuency:MEASure? [<expected_offset_hz>]`、`CALibration:FREQuency:PPM <ppm>`、`CALibration:IQDC` / `TXIQdc`（支持 `[,<ch>]`）、`CALibration:CLEar`、`CALibration:COMMit[?]`、`CALibration:ACTivate <ver>`、`CALibration:STATus?`
 - **VSA / VSG 与 SigMF**：`VSA:FREQuency`、`VSA:SRATe`、`VSA:BANDwidth`（别名 `VSA:BW`）、`VSA:REFLevel`、`VSA:GAIN [<db>|AUTO]`、`VSA:GAIN:EFFective?`、`VSA:TRIGger:SOURce`、`VSA:TRIGger:LEVel`、`VSA:LOSS`（支持 MIMO 按通道列表与 `AUTO`）、`VSA:LOSS:EFFective?`、`VSA:CHANnels`、`VSA:CAPTure:TIME`（别名 `VSA:TIME`）、`VSA:CAPTure:COUNt`（别名 `VSA:COUNt`，1..1024）、`VSA:MASK:STITch`、`VSA:MASK:AGAIn`、`VSA:SPECtrum:STITch [<span_hz>[,<rbw_hz>][,loss_db=...]]`、`VSG:FREQuency`、`VSG:POWer`、`VSG:GAIN [<db>|AUTO]`、`VSG:GAIN:EFFective?`、`VSG:CHANnels`、`VSG:LOSS`、`VSG:LOSS:EFFective?`、`VSG:WAVEform:LOAD`、`VSG:WAVEform:GENerate "<path>",<STD>[,<params>]`、`VSG:PLAY:COUNt`（0=连续循环，N=精确 N 包）、`VSG:PLAY:STATe`
-- **制式控制与 `FETCh:` 子树**：`<STD>:MODE` / `STANdard`、`<STD>:CONFig`、`<STD>:INITiate`、`<STD>:MASK:STITch`（覆盖 `GPRF`、`BT`、`WIFI`、`ZIGB` 等）；`FETCh:SPECtrum:BINary?`、`FETCh:<STD|INSTn>:{PASS?|SUMMary?|ALL?|POWer?|FERRor?|MODulation?|DEVM?|EVM?|PHASe?|MASK?|ACP?|TRACe:CONStellation?|<METRIC_NAME>?}`（二进制块遵循 IEEE 488.2 定长块格式 `#<d><len><bytes>`）。
+- **制式控制与 `FETCh:` 子树**：`<STD>:MODE` / `STANdard`、`<STD>:CONFig`、`<STD>:INITiate`、`<STD>:MASK:STITch` 以及基于声明式 `ScpiParamRule` 的层级子树（如 `LTE:CC0:PUSCh:RB`、`NR5G:CC0:PUSCh:MCS`、`NR5G:CA 2CC`，覆盖 `GPRF`、`BT`、`WIFI`、`LTE`、`NR5G`、`ZIGB` 等）；`FETCh:SPECtrum:BINary?`、`FETCh:<STD|INSTn>:{PASS?|SUMMary?|ALL?|POWer?|FERRor?|MODulation?|DEVM?|EVM?|PHASe?|MASK?|ACP?|TRACe:CONStellation?|<METRIC_NAME>?}`（二进制块遵循 IEEE 488.2 定长块格式 `#<d><len><bytes>`）。
 
 ---
 
 ## 8. 构建预设、自动化验证与跨平台打包
 
 - **7 组 CMake 预设（`CMakePresets.json`）**：`default`（Release + FFTW3 + SIMD）、`debug`、`tsan`（ThreadSanitizer 并发竞态验证）、`asan-ubsan`（AddressSanitizer + UBSan 内存/未定义行为验证）、`fallback-fft`（禁用 FFTW3 强制验证 `vDSP`/Native FFT 回退）、`uhd-release`（启用 Ettus `libuhd`）与 `windows-msvc`。
-- **9 套自动化 CTest 套件**（全套可在无物理硬件下离线通过）：
-  - **单元测试（3 套）**：`unit_core_dsp_cal`（内存池/SPSC/RCU/SIMD/FFT/拼接/SQLite/24h 日志/2D 校准二分与膝点）、`unit_concurrency_and_vsg_race`（VSG 急停竞态、并发 TCP/HiSLIP、工站隔离与多线程 FFT 压测）、`unit_web_server`（HTTP 协议、CSRF/DNS-Rebinding/Token 锁、二进制迹线与 SSE TSan 并发验证）；
-  - **闭环射频测试（4 套）**：`loopback_gprf_and_hotcal`、`loopback_bt_and_sigmf`、`loopback_wifi_mimo_and_mask`、`loopback_phase4_wifi7_multidut_plugin`（含 12 组 IEEE LDPC、HE TB/Partial-RU、Wi-Fi 7 320 MHz 4096-QAM 960 MHz 拼接模板、Multi-DUT DDC 及纯 C11 Zigbee 插件）；
-  - **端到端实进程测试（2 套）**：`e2e_scpi_tcp`（TCP + per-INST + HiSLIP 1.1 + wavegen + 热校准 + 插件）与 `e2e_web_console`（Web REST API + 二进制 `ASPC`/`ATDM`/`ACNS` + SSE + 权限锁）。
+- **12 套自动化 CTest 套件**（全套可在无物理硬件下离线通过）：
+  - **单元测试（4 套）**：`unit_core_dsp_cal`、`unit_3gpp_common_and_dsp`（Gold/ZC/CRC/PAM LLR/Annex F EVM/多相重采样/SCPI 规则表）、`unit_concurrency_and_vsg_race`、`unit_web_server`；
+  - **闭环射频测试（6 套）**：`loopback_gprf_and_hotcal`、`loopback_bt_and_sigmf`、`loopback_wifi_mimo_and_mask`、`loopback_lte_ul_dl_ca`、`loopback_nr5g_fr1_ca`、`loopback_phase4_wifi7_multidut_plugin`；
+  - **端到端实进程测试（2 套）**：`e2e_scpi_tcp`（TCP + per-INST + HiSLIP 1.1 + wavegen + 热校准 + 插件 + LTE/NR5G）与 `e2e_web_console`（Web REST API + 二进制 `ASPC`/`ATDM`/`ACNS` + SSE + 权限锁）。
 - **跨平台 CPack 安装包（`cmake/AstrolabePackaging.cmake`）**：拆分 `Runtime`（可执行文件、示范插件与文档）与 `Development`（`plugin_abi.h`）组件，一键产出 macOS `.pkg` / `.tar.gz`、Linux `.deb` / `.rpm` / `.tar.gz` 与 Windows NSIS `.exe` / `.zip`。

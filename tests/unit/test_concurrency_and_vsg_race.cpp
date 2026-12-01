@@ -11,6 +11,8 @@
 #include <astrolabe/scpi/visa_transport.hpp>
 #include <astrolabe/standards/bluetooth/bt_module.hpp>
 #include <astrolabe/standards/gprf/gprf_module.hpp>
+#include <astrolabe/standards/lte/lte_module.hpp>
+#include <astrolabe/standards/nr/nr_module.hpp>
 #include <astrolabe/standards/wifi/wifi_module.hpp>
 
 #include <array>
@@ -698,9 +700,21 @@ void test_phase1_scpi_safety_and_atomic_patch() {
     astrolabe::HostEngine engine(std::move(dev), store, 2);
     CHECK(engine.initialize().has_value());
     CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    CHECK(engine.standards().register_module(astrolabe::standards::create_lte_module()).has_value());
+    CHECK(engine.standards().register_module(astrolabe::standards::create_nr_module()).has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
     CHECK(router.register_inst({"INST2", {1}, 0}).has_value());
+
+    // Hierarchical 3GPP SCPI rules: read-only queries allowed, mutating commands & MASK:STIT? blocked!
+    (void)router.execute_line("NR5G:CC0:PUSCh:RB 0,106; :LTE:CC0:PUSCh:MCS 16");
+    CHECK(router.execute_read_only_line("NR5G:CC0:PUSCh:RB?", "GLOBAL") ==
+          std::optional<std::string>("0,106"));
+    CHECK(router.execute_read_only_line("LTE:CC0:PUSCh:MCS?", "GLOBAL") ==
+          std::optional<std::string>("16"));
+    CHECK(!router.execute_read_only_line("NR5G:CC0:PUSCh:RB 0,273", "GLOBAL").has_value());
+    CHECK(!router.execute_read_only_line("LTE:MASK:STIT? 40,20", "GLOBAL").has_value());
+    CHECK(!router.execute_read_only_line("NR5G:MASK:STIT? 100,100", "GLOBAL").has_value());
 
     // 1. Strict boolean parsing: typos must NEVER silently turn ON RF TX or logger!
     (void)router.execute_line("VSG:PLAY:STAT MAYBE");
@@ -823,6 +837,106 @@ void test_async_logger_clock_callback_no_deadlock() {
     fs::remove_all(log_dir, ec);
 }
 
+void test_cellular_multidut_and_hotcal_race() {
+    namespace fs = std::filesystem;
+    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_cell_race.db").string();
+    std::error_code ec;
+    fs::remove(db_path, ec);
+
+    astrolabe::hal::VirtualHwImpairments clean_imp;
+    clean_imp.rx_gain_error_db = 0.0;
+    clean_imp.lo_freq_error_ppm = 0.0;
+    clean_imp.noise_floor_dbm_hz = -165.0;
+
+    auto vdev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-CELL", clean_imp);
+    vdev->set_tx_loopback(true);
+    auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
+    CHECK(cal_store->initialize().has_value());
+
+    astrolabe::HostEngine engine(std::move(vdev), cal_store, 4);
+    for (auto mod : {astrolabe::standards::create_gprf_module(),
+                     astrolabe::standards::create_wifi_module(),
+                     astrolabe::standards::create_lte_module(),
+                     astrolabe::standards::create_nr_module()}) {
+        CHECK(engine.standards().register_module(std::move(mod)).has_value());
+    }
+    CHECK(engine.initialize().has_value());
+
+    astrolabe::scpi::ScpiRouter router(engine);
+    std::vector<std::unique_ptr<astrolabe::scpi::TcpScpiServer>> servers;
+    std::array<std::uint16_t, 4> ports{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const std::string id = "INST" + std::to_string(i + 1);
+        auto srv = std::make_unique<astrolabe::scpi::TcpScpiServer>(router, "127.0.0.1", 0, id);
+        CHECK(srv->start().has_value());
+        ports[i] = srv->bound_port();
+        CHECK(router.register_inst({id, {i}, ports[i]}).has_value());
+        servers.push_back(std::move(srv));
+    }
+
+    std::atomic<bool> stop_cal{false};
+    std::thread cal_thread([&]() {
+        for (int k = 0; k < 6 && !stop_cal.load(std::memory_order_relaxed); ++k) {
+            (void)router.execute_line(
+                "CAL:VSA:OFFS 1.95e9,30.0,0.0; :CAL:VSA:OFFS 3.5e9,30.0,0.0; :CAL:COMM");
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+    });
+
+    const auto run_cell_worker = [&](std::uint16_t port, const std::string& std_pfx,
+                                     const std::string& freq_str, const std::string& srat_str,
+                                     const std::string& wf_params, const std::string& rx_conf) {
+        TestSock fd = connect_loopback(port);
+        CHECK(fd != kInvalidSock);
+        if (fd == kInvalidSock) return;
+        CHECK(tcp_query(fd, "VSA:FREQ " + freq_str + "; :VSA:SRAT " + srat_str + "; :VSA:BW " +
+                                srat_str + "; :VSA:REFL 0; :VSA:TIME 0.0022; :VSG:FREQ " +
+                                freq_str + "; :VSG:POW -12.0; :VSG:PLAY:STAT ON," + std_pfx +
+                                ",\"" + wf_params + "\"; :VSG:PLAY:STAT?") == "1");
+        CHECK(tcp_query(fd, std_pfx + ":CONF \"" + rx_conf + "\"; :" + std_pfx + ":CONF?").size() > 2);
+        for (int it = 0; it < 4; ++it) {
+            const std::string p =
+                tcp_query(fd, std_pfx + ":INIT; :FETC:" + std_pfx + ":PASS?; :SYST:ERR?");
+            CHECK(p.rfind("1;0,", 0) == 0);
+        }
+        CHECK(tcp_query(fd, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
+        close_fd(fd);
+    };
+
+    std::thread w1([&]() {
+        run_cell_worker(ports[0], "LTE", "1.95e9", "30.72e6",
+                        "dir=UL;ch=PUSCH;bw=20;mcs=20;rb_start=0;rb_len=100",
+                        "bw=20;ch=PUSCH;mcs=20;rb_start=0;rb_len=100");
+    });
+    std::thread w2([&]() {
+        run_cell_worker(ports[1], "NR5G", "3.5e9", "30.72e6",
+                        "dir=UL;ch=PUSCH;bw=20;scs=30;mcs=17;rb_start=0;rb_len=51",
+                        "bw=20;scs=30;ch=PUSCH;mcs=17;rb_start=0;rb_len=51");
+    });
+    std::thread w3([&]() {
+        run_cell_worker(ports[2], "LTE", "2.6e9", "15.36e6",
+                        "dir=UL;ch=PUCCH;pucch_fmt=1a;bw=10",
+                        "bw=10;ch=PUCCH;pucch_fmt=1a");
+    });
+    std::thread w4([&]() {
+        run_cell_worker(ports[3], "NR5G", "3.6e9", "30.72e6",
+                        "dir=UL;ch=PUCCH;pucch_fmt=2;bw=20;scs=30",
+                        "bw=20;scs=30;ch=PUCCH;pucch_fmt=2");
+    });
+
+    w1.join();
+    w2.join();
+    w3.join();
+    w4.join();
+    stop_cal.store(true, std::memory_order_relaxed);
+    cal_thread.join();
+
+    for (auto& srv : servers) srv->stop();
+    CHECK(!engine.device().is_tx_active());
+    fs::remove(db_path, ec);
+}
+
 } // namespace
 
 int main() {
@@ -835,6 +949,7 @@ int main() {
     test_phase1_scpi_safety_and_atomic_patch();
     test_multithreaded_fft_backend_stress();
     test_async_logger_clock_callback_no_deadlock();
+    test_cellular_multidut_and_hotcal_race();
 
     if (g_failures.load() == 0) {
         std::cout << "[PASS] All concurrency, VSG loop-stop, and socket race stress tests passed! (FFT="

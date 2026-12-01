@@ -665,7 +665,8 @@
           <li><a class="sub" href="#std-gprf">7.2 GPRF 通用射频参数与指标</a></li>
           <li><a class="sub" href="#std-bt">7.3 Bluetooth BR/EDR/BLE</a></li>
           <li><a class="sub" href="#std-wifi">7.4 Wi-Fi 1–7 (11b–11be)</a></li>
-          <li><a class="sub" href="#std-zigb">7.5 外置 C-ABI 插件 (ZIGB)</a></li>
+          <li><a class="sub" href="#std-3gpp">7.5 3GPP LTE 与 5G NR (FR1)</a></li>
+          <li><a class="sub" href="#std-zigb">7.6 外置 C-ABI 插件 (ZIGB)</a></li>
           <li><a href="#sec-fetch">8. 结果与二进制迹线读取 (FETCh:)</a></li>
           <li><a class="sub" href="#fetch-cmds">8.1 复合快捷查询与二进制块</a></li>
           <li><a class="sub" href="#fetch-metrics">8.2 全量指标字典</a></li>
@@ -1807,7 +1808,27 @@
           </table>
         </div>
 
-        <h3 id="std-zigb">7.5 外置纯 C11 插件示例：Zigbee（<code>ZIGB:*</code>）</h3>
+        <h3 id="std-3gpp">7.5 3GPP LTE 与 5G NR (FR1) 层级指令与参数表（<code>LTE:*</code> / <code>NR5G:*</code>）</h3>
+        <p>
+          蜂窝制式同时支持扁平键值配置（<code>&lt;STD&gt;:CONF "bw=20;ch=PUSCH;mcs=20"</code>）与声明式 SCPI-1999 层级指令（支持根级及 <code>CC0</code>/<code>CC1</code> 载波索引，全部支持 <code>?</code> 只读安全回读）：
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>层级 SCPI / 参数键</th><th>LTE 合法值 / 预设</th><th>5G NR (FR1) 合法值 / 预设</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>PRESet</code> / <code>preset</code></td><td>上行：<code>RMC_A3-2..A7-7</code><br>下行：<code>R.4</code>, <code>R.7..R.9</code>, <code>DL_RMC_10M/20M</code>, <code>ETM_1.1..3.3</code></td><td>上行：<code>G-FR1-A1-1..5</code>, <code>UL_DFT_PI2BPSK</code>, <code>UL_DFT_64QAM</code>, <code>UL_CP_256QAM</code>, <code>REDCAP_20M</code><br>下行：<code>DL_RMC_20M/100M</code>, <code>NR-FR1-TM1.1..3.1A</code></td><td>一键加载 3GPP 一致性测试预设，后续单项参数可按需覆盖。</td></tr>
+              <tr><td><code>[CCn:]BW</code> / <code>bw</code> 与 <code>SCS</code></td><td><code>1.4</code> | <code>3</code> | <code>5</code> | <code>10</code> | <code>15</code> | <code>20</code> MHz（15 kHz SCS）</td><td><code>5..100</code> MHz · <code>SCS</code>：<code>15</code> | <code>30</code> | <code>60</code> kHz（TS 38.101-1 表 5.3.2-1）</td><td>载波带宽与子载波间隔；非 30.72M 族采样率自动经多相 Kaiser 重采样对齐。</td></tr>
+              <tr><td><code>CA[:STATe]</code> / <code>ca</code></td><td><code>1CC</code> | <code>2CC</code>（最高约 40 MHz）</td><td><code>1CC</code> | <code>2CC</code>（最高 200 MHz @ 245.76 MSps）</td><td>带内连续双载波聚合模式（通过 <code>CC0:*</code> 与 <code>CC1:*</code> 分别配置两路分量载波）。</td></tr>
+              <tr><td><code>[CCn:]CHANnel</code> / <code>ch</code></td><td><code>PUSCH</code> | <code>PUCCH</code> | <code>PRACH</code> | <code>SRS</code> | <code>PDSCH</code></td><td><code>PUSCH</code> | <code>PUCCH</code> | <code>PRACH</code> | <code>SRS</code> | <code>PDSCH</code></td><td>选择上行物理信道解调/发射或下行参考波形合成。</td></tr>
+              <tr><td><code>[CCn:]PUSCh:RB</code>, <code>MOD</code>, <code>MCS</code>, <code>TP</code></td><td><code>&lt;rb_start&gt;,&lt;rb_num&gt;</code> · <code>QPSK..256QAM</code> · <code>MCS 0..28</code></td><td><code>&lt;rb_start&gt;,&lt;rb_num&gt;</code> · <code>PI2BPSK..256QAM</code> · <code>MCS 0..27</code> · <code>TP 0|1</code></td><td>RB 分配、调制阶数、MCS 及 NR 变换预编码（<code>0</code>=CP-OFDM，<code>1</code>=DFT-s-OFDM；支持 <code>mux_uci=1;uci_bits=N</code>）。</td></tr>
+              <tr><td><code>PUCCh:FORMat</code> / <code>PRACh:FORMat</code> / <code>SRS:COMB</code></td><td>PUCCH <code>1..5</code>（<code>1A</code>/<code>2B</code>…）· PRACH <code>0..4</code></td><td>PUCCH <code>0..4</code> · PRACH <code>0..3</code>, <code>A1..C2</code> · SRS Comb <code>2|4</code></td><td>配置 PUCCH 格式（RM / TBCC / CA-SCL Polar UCI 译码）、PRACH ZC 前导格式与 <code>PRACh:INDex</code>、SRS 梳齿。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-zigb">7.6 外置纯 C11 插件示例：Zigbee（<code>ZIGB:*</code>）</h3>
         <p>
           通过 <code>--plugins-dir ./build/default/plugins</code> 启动后自动挂载 <code>plugins/sample_zigbee</code>（零 C++ 运行时依赖，实现 IEEE 802.15.4 2.4 GHz O-QPSK 测量）。支持以下参数（传入 <code>ZIGB:CONF</code> 或 <code>ZIGB:INIT</code>）：
         </p>
@@ -1934,6 +1955,10 @@
               <tr>
                 <td><strong>Wi-Fi Stitched Mask</strong></td>
                 <td><code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>MASK_WORST_OFFSET</code> (Hz), <code>MASK_REF_PEAK</code> (dBm), <code>STITCHED_SEGMENTS</code></td>
+              </tr>
+              <tr>
+                <td><strong>3GPP LTE 与 5G NR (FR1)</strong><br><span style="font-size:11.5px; color:var(--ink-3);">LTE / NR5G（含 2CC CA）</span></td>
+                <td><code>POWER_RMS</code> (dBm), <code>POWER_PEAK</code> (dBm), <code>PAPR</code> (dB), <code>EVM_RMS_PCT</code> (%, Annex F 双窗最差值), <code>EVM_RMS_DB</code> (dB), <code>EVM_PEAK_DB</code> (dB), <code>EVM_LOW_WIN_PCT</code> (%), <code>EVM_HIGH_WIN_PCT</code> (%), <code>DMRS_EVM_RMS_PCT</code> (%), <code>FREQ_ERROR</code> (Hz), <code>IQ_OFFSET_DBC</code> (dBc), <code>OBW_HZ</code> (Hz), <code>INBAND_MARGIN_DB</code> (dB), <code>ACP_ADJ1</code> / <code>ACP_ADJ2</code> (dBc), <code>ACLR_UTRA1_LOWER_DBC</code> / <code>ACLR_UTRA1_UPPER_DBC</code> (dBc), <code>MASK_PASS</code>, <code>MASK_MARGIN</code> (dB), <code>OFF_POWER_DBM</code> (dBm), <code>ON_OFF_MASK_PASS</code>, <code>CRC_PASS</code> (0/1), <code>UCI_PASS</code> (0/1), <code>BLER_PCT</code> (%), <code>DETECTED_PREAMBLE_IDX</code> 与 <code>PRACH_TA_US</code> (μs, PRACH), <code>CC0_*</code> / <code>CC1_*</code> (2CC 载波聚合)</td>
               </tr>
               <tr>
                 <td><strong>Zigbee (C-ABI)</strong></td>

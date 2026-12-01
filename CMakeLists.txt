@@ -93,6 +93,7 @@ target_link_libraries(astrolabe_core PUBLIC
 # 2. astrolabe_plugin — StandardRegistry + C-ABI dynamic plugin loader (isolates dlopen/LoadLibrary)
 add_library(astrolabe_plugin STATIC
     src/plugin/plugin_loader.cpp
+    src/plugin/scpi_param_rule.cpp
 )
 target_link_libraries(astrolabe_plugin PUBLIC
     astrolabe_core
@@ -101,10 +102,11 @@ target_link_libraries(astrolabe_plugin PRIVATE
     ${CMAKE_DL_LIBS}
 )
 
-# 3. astrolabe_dsp — Pure math: SIMD (NEON/AVX2), FIR filters, FFTW3/vDSP/Native FFT, Spectrum Stitcher
+# 3. astrolabe_dsp — Pure math: SIMD (NEON/AVX2), FIR filters, Resampler, FFT, Spectrum Stitcher
 add_library(astrolabe_dsp STATIC
     src/dsp/simd_ops.cpp
     src/dsp/fir_filter.cpp
+    src/dsp/rational_resampler.cpp
     src/dsp/fft.cpp
     src/dsp/fft_freq_estimator.cpp
     src/dsp/spectrum_stitcher.cpp
@@ -305,6 +307,56 @@ target_link_libraries(astrolabe_std_wifi PUBLIC
     astrolabe_dsp
 )
 
+add_library(astrolabe_std_3gpp_common STATIC
+    src/standards/3gpp/sequences.cpp
+    src/standards/3gpp/crc_and_rm.cpp
+    src/standards/3gpp/modulation_llr.cpp
+    src/standards/3gpp/ofdm_grid.cpp
+    src/standards/3gpp/slot_sync.cpp
+    src/standards/3gpp/annex_f_evm.cpp
+    src/standards/3gpp/rf_spectrum_time.cpp
+    src/standards/3gpp/ca_combiner.cpp
+)
+target_link_libraries(astrolabe_std_3gpp_common PUBLIC
+    astrolabe_core
+    astrolabe_dsp
+)
+
+add_library(astrolabe_std_lte STATIC
+    src/standards/lte/lte_tables.cpp
+    src/standards/lte/lte_fec_tbcc.cpp
+    src/standards/lte/lte_fec_turbo.cpp
+    src/standards/lte/lte_ul_pusch.cpp
+    src/standards/lte/lte_ul_pucch.cpp
+    src/standards/lte/lte_ul_prach_srs.cpp
+    src/standards/lte/lte_dl_tx.cpp
+    src/standards/lte/lte_module.cpp
+)
+target_link_libraries(astrolabe_std_lte PUBLIC
+    astrolabe_core
+    astrolabe_plugin
+    astrolabe_dsp
+    astrolabe_std_3gpp_common
+)
+
+add_library(astrolabe_std_nr STATIC
+    src/standards/nr/nr_tables.cpp
+    src/standards/nr/nr_fec_polar.cpp
+    src/standards/nr/nr_ldpc_tables.cpp
+    src/standards/nr/nr_fec_ldpc.cpp
+    src/standards/nr/nr_ul_pusch.cpp
+    src/standards/nr/nr_ul_pucch.cpp
+    src/standards/nr/nr_ul_prach_srs.cpp
+    src/standards/nr/nr_dl_tx.cpp
+    src/standards/nr/nr_module.cpp
+)
+target_link_libraries(astrolabe_std_nr PUBLIC
+    astrolabe_core
+    astrolabe_plugin
+    astrolabe_dsp
+    astrolabe_std_3gpp_common
+)
+
 # 9. Hardware + Hardware-Specific Calibration Backends (HAL)
 add_library(astrolabe_hal_virtual STATIC
     src/hal/virtual/virtual_calibrator.cpp
@@ -344,6 +396,8 @@ target_link_libraries(astrolabe-host PRIVATE
     astrolabe_std_gprf
     astrolabe_std_bt
     astrolabe_std_wifi
+    astrolabe_std_lte
+    astrolabe_std_nr
     astrolabe_hal_virtual
 )
 if(ASTROLABE_ENABLE_UHD)
@@ -358,6 +412,8 @@ target_link_libraries(astrolabe-wavegen PRIVATE
     astrolabe_std_gprf
     astrolabe_std_bt
     astrolabe_std_wifi
+    astrolabe_std_lte
+    astrolabe_std_nr
 )
 
 # Standalone external C-ABI plugin sample (Zigbee 802.15.4 O-QPSK) — ZERO C++ runtime deps!
@@ -395,6 +451,15 @@ if(ASTROLABE_BUILD_TESTS)
     )
     add_test(NAME unit_core_dsp_cal COMMAND test_core_dsp_cal)
 
+    add_executable(test_3gpp_common
+        tests/unit/test_3gpp_common.cpp
+    )
+    target_link_libraries(test_3gpp_common PRIVATE
+        astrolabe_std_3gpp_common
+        astrolabe_plugin
+    )
+    add_test(NAME unit_3gpp_common_and_dsp COMMAND test_3gpp_common)
+
     add_executable(test_gprf_and_hotcal
         tests/loopback/test_gprf_and_hotcal.cpp
     )
@@ -425,6 +490,28 @@ if(ASTROLABE_BUILD_TESTS)
     )
     add_test(NAME loopback_wifi_mimo_and_mask COMMAND test_wifi_mimo_and_mask)
 
+    add_executable(test_lte_loopback
+        tests/loopback/test_lte_loopback.cpp
+    )
+    target_link_libraries(test_lte_loopback PRIVATE
+        astrolabe_scpi
+        astrolabe_std_gprf
+        astrolabe_std_lte
+        astrolabe_hal_virtual
+    )
+    add_test(NAME loopback_lte_ul_dl_ca COMMAND test_lte_loopback)
+
+    add_executable(test_nr5g_loopback
+        tests/loopback/test_nr5g_loopback.cpp
+    )
+    target_link_libraries(test_nr5g_loopback PRIVATE
+        astrolabe_scpi
+        astrolabe_std_gprf
+        astrolabe_std_nr
+        astrolabe_hal_virtual
+    )
+    add_test(NAME loopback_nr5g_fr1_ca COMMAND test_nr5g_loopback)
+
     add_executable(test_phase4_wifi7_multidut_plugin
         tests/loopback/test_phase4_wifi7_multidut_plugin.cpp
     )
@@ -448,6 +535,8 @@ if(ASTROLABE_BUILD_TESTS)
         astrolabe_std_gprf
         astrolabe_std_bt
         astrolabe_std_wifi
+        astrolabe_std_lte
+        astrolabe_std_nr
         astrolabe_hal_virtual
     )
     add_test(NAME unit_concurrency_and_vsg_race COMMAND test_concurrency_and_vsg_race)
@@ -460,6 +549,8 @@ if(ASTROLABE_BUILD_TESTS)
         astrolabe_std_gprf
         astrolabe_std_bt
         astrolabe_std_wifi
+        astrolabe_std_lte
+        astrolabe_std_nr
         astrolabe_hal_virtual
     )
     add_test(NAME unit_web_server COMMAND test_web_server)

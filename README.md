@@ -30,7 +30,7 @@ Native C++23 DSP · Zero GNU Radio · Atomic Hot-Calibration · SCPI-1999 &amp; 
 
 <br />
 
-**Astrolabe** is a high-performance, cross-platform **C++23 SDR manufacturing RF test host** built for Ettus USRP (**B200 / X410**) and extensible SDR front-ends. It turns general-purpose SDR hardware into a non-signaling factory VSA/VSG instrument controlled externally over **SCPI-1999** (Raw TCP Socket and **IVI-6.1 HiSLIP 1.1**), with a built-in Virtual USRP simulator for offline development and CI. Every synchronization, equalization, spectral analysis, demodulation, and waveform-synthesis pipeline is implemented natively in C++23 with **zero GNU Radio dependency**.
+**Astrolabe** is a high-performance, cross-platform **C++23 SDR manufacturing RF test host** built for Ettus USRP (**B200 / X410**) and extensible SDR front-ends. It turns general-purpose SDR hardware into a non-signaling factory VSA/VSG instrument covering **GPRF, Bluetooth BR/EDR/BLE, Wi-Fi 4/5/6/7 (802.11b–11be), 3GPP LTE, and 5G NR (FR1)**, controlled externally over **SCPI-1999** (Raw TCP Socket and **IVI-6.1 HiSLIP 1.1**) with a built-in Virtual USRP simulator for offline development and CI. Every synchronization, equalization, channel-coding, spectral analysis, demodulation, and waveform-synthesis pipeline is implemented natively in C++23 with **zero GNU Radio dependency**.
 
 ## ✨ Capabilities
 
@@ -38,7 +38,7 @@ Native C++23 DSP · Zero GNU Radio · Atomic Hot-Calibration · SCPI-1999 &amp; 
   <tr>
     <td width="50%" valign="top">
       <h4>📡 Native C++23 DSP (zero GNU Radio)</h4>
-      Built from scratch with 64-byte aligned zero-copy slab pools, lock-free SPSC queues, cross-platform SIMD (ARM64 NEON / x86 AVX2), and high-throughput <b>FFTW3</b> single-precision SIMD FFT (<code>libfftw3f</code>, with automatic fallback to Apple <code>vDSP</code> / Radix-2+Bluestein).
+      Built from scratch with 64-byte aligned zero-copy slab pools, lock-free SPSC queues, cross-platform SIMD (ARM64 NEON / x86 AVX2), polyphase Kaiser rational resampling, and high-throughput <b>FFTW3</b> single-precision SIMD FFT (<code>libfftw3f</code>, with automatic fallback to Apple <code>vDSP</code> / Radix-2+Bluestein).
     </td>
     <td width="50%" valign="top">
       <h4>⚡ Zero-restart atomic calibration</h4>
@@ -52,7 +52,7 @@ Native C++23 DSP · Zero GNU Radio · Atomic Hot-Calibration · SCPI-1999 &amp; 
     </td>
     <td valign="top">
       <h4>📐 Adaptive segmented spectrum stitching</h4>
-      <code>SegmentedSpectrumStitcher</code> automatically splits wideband Spectral Emission Mask sweeps into 2 overlapping halves (56 MHz B200 measuring 80 MHz) or <i>N</i> segments (960 MHz 3-segment Wi-Fi 7 mask on X410) with per-segment calibration and RBW bin alignment.
+      <code>SegmentedSpectrumStitcher</code> automatically splits wideband Spectral Emission Mask sweeps into 2 overlapping halves (56 MHz B200 measuring 80 MHz) or <i>N</i> segments (360 MHz 5G NR FR1 / 960 MHz Wi-Fi 7 masks on X410) with per-segment calibration and RBW bin alignment.
     </td>
   </tr>
   <tr>
@@ -105,16 +105,19 @@ cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan --outp
   --cal-db ./astrolabe_cal.db \
   --plugins-dir ./build/default/plugins
 
-# Synthesize and inspect a compliant Wi-Fi 7 320 MHz 4096-QAM SigMF v1.2 waveform offline
+# Synthesize and inspect compliant Wi-Fi 7 320 MHz or 5G NR FR1 100 MHz SigMF v1.2 waveforms offline
 ./build/default/astrolabe-wavegen --standard wifi \
   --params "std=11be;bw=320;mcs=13;nss=1;srate=320e6" \
   --out ./waveforms/wifi7_320m_mcs13
-./build/default/astrolabe-wavegen --inspect ./waveforms/wifi7_320m_mcs13
+./build/default/astrolabe-wavegen --standard nr5g \
+  --params "preset=UL_CP_256QAM;bw=100;scs=30" \
+  --out ./waveforms/nr5g_100m_256qam
+./build/default/astrolabe-wavegen --inspect ./waveforms/nr5g_100m_256qam
 ```
 
 ## 📡 Standards and benchmarks
 
-All built-in standards and the sample external C11 plugin operate purely on calibrated baseband IQ and ship with matching TX waveform synthesis. Latencies below are measured on **Apple Silicon** (`ARM64-NEON` + Apple Accelerate `vDSP`, single capture loopback).
+All built-in standards and the sample external C11 plugin operate purely on calibrated baseband IQ and ship with matching TX waveform synthesis. Latencies below are measured on **Apple Silicon** (`ARM64-NEON` + FFTW3 / Apple Accelerate `vDSP`, single capture loopback).
 
 | Standard | Modes &amp; modulation | Key measurements | Measured demod latency |
 |---|---|---|---|
@@ -122,6 +125,8 @@ All built-in standards and the sample external C11 plugin operate purely on cali
 | **Bluetooth** | BR (1M GFSK), EDR 2M (π/4-DQPSK), EDR 3M (8DPSK), BLE 1M, BLE 2M, BLE Coded (S=2 &amp; S=8) | Power, power density, 20 dB BW, ACP, Δf1 / Δf2, ICFT, drift, EDR relative power, ω_i / ω_0, RMS / Peak / 99% DEVM | &lt; 0.5 ms |
 | **Wi-Fi 11b/a/g/n/ac** | DSSS/CCK (1–11 Mbps), OFDM 20–160 MHz, BPSK–256-QAM, IEEE BCC interleaver &amp; Annex F 648/1296/1944 QC-LDPC, 2×2 / 4×4 MIMO | Power, overall &amp; per-stream EVM, SIG &amp; PSDU FCS-32 check, frequency/clock/phase error, flatness, LO leakage, stitched Spectral Mask | 0.4–2.9 ms |
 | **Wi-Fi 6 / 7 (11ax / 11be)** | HE &amp; EHT 4× long symbols (12.8 μs), 20–320 MHz (4096-pt FFT), up to **4096-QAM (MCS13)**, IEEE Partial-RU OFDMA &amp; HE TB (26–996 tones), `D_TM` LDPC tone mapper, 2×2 / 4×4 MIMO | Full EVM, auto BW/MCS/RU detection (`HE-SIG-A/B`, `U-SIG` + `EHT-SIG`), 3-segment 960 MHz stitched Wi-Fi 7 Spectral Mask (`WIFI:MASK:STIT?`) | 0.25 ms (11ax 20M) · 2.71 ms (11be 320M) |
+| **3GPP LTE** | FDD &amp; TDD, 1.4–20 MHz (15 kHz SCS) + **2CC 40 MHz CA** (1×1 SISO), UL `PUSCH` (DFT-s-OFDM up to 256-QAM + MUX UCI), `PUCCH` (1..5), `PRACH` (0..4), `SRS`, DL RMC &amp; `E-TM 1.1..3.3`, TBCC + Max-Log-MAP Turbo | 3GPP Annex F High/Low Dual-Window EVM, UL-SCH CRC-24A &amp; UCI BLER, PRACH TA, IQ offset, partial-RB in-band emissions, 99% OBW, ACLR, TDD ON/OFF mask, stitched SEM (`LTE:MASK:STIT?`) | 0.16 ms (1.4M) · 3.80 ms (20M 256-QAM) |
+| **5G NR (FR1)** | FDD &amp; TDD, 5–100 MHz (SCS 15/30/60 kHz, incl. RedCap) + **2CC 200 MHz CA** (1×1 SISO), UL `PUSCH` (CP-OFDM &amp; DFT-s-OFDM π/2-BPSK–256-QAM + MUX UCI), `PUCCH` (0..4), `PRACH` (`0..3`, `A1..C2`), `SRS`, DL RMC &amp; `NR-FR1-TM`, CA-SCL Polar + BG1/BG2 QC-LDPC | 3GPP TS 38.521-1 Annex F High/Low Dual-Window EVM, UL-SCH LDPC &amp; Polar UCI BLER, PRACH TA, IQ offset, in-band emissions, 99% OBW, UTRA/NR ACLR, TDD ON/OFF mask, stitched SEM (`NR5G:MASK:STIT?`) | 1.96 ms (20M) · 10.79 ms (100M 256-QAM) |
 | **Zigbee (sample C-ABI)** | IEEE 802.15.4 O-QPSK (`plugins/sample_zigbee/`, pure C11) | RMS / Peak power, frequency error, O-QPSK RMS EVM via `ZIGB:*` | &lt; 0.2 ms |
 
 ## 🧭 Architecture
@@ -129,7 +134,7 @@ All built-in standards and the sample external C11 plugin operate purely on cali
 `astrolabe-host` hosts SCPI-1999 / HiSLIP transport, the embedded offline Web Console (`:8080`), zero-copy DSP orchestration, pure-baseband standard modules, and runtime-loaded C-ABI standard plugins in one low-latency process. A strict baseband gate separates software DSP and standards from hardware drivers and per-device calibration math, while `astrolabe-wavegen` shares the core DSP/waveform libraries for offline SigMF v1.2 synthesis.
 
 <p align="center">
-  <a href="docs/architecture/astrolabe-architecture.svg"><img src="docs/architecture/astrolabe-architecture.svg" alt="Astrolabe system architecture: astrolabe-host layers (SCPI/HiSLIP and embedded Web Console :8080, zero-copy Host Engine and SIMD/FFTW3 DSP, pure-baseband GPRF/Bluetooth/Wi-Fi standards and C-ABI plugins) separated by a strict root-milliwatt Baseband Gate from Virtual USRP HAL and Ettus UHD HAL, backed by lock-free Epoch-RCU SQLite3 WAL hot-calibration, opt-in 24h async logger, and the astrolabe-wavegen SigMF CLI." /></a>
+  <a href="docs/architecture/astrolabe-architecture.svg"><img src="docs/architecture/astrolabe-architecture.svg" alt="Astrolabe system architecture: astrolabe-host layers (SCPI/HiSLIP and embedded Web Console :8080, zero-copy Host Engine and SIMD/FFTW3 DSP, pure-baseband GPRF/Bluetooth/Wi-Fi/3GPP LTE/5G NR standards and C-ABI plugins) separated by a strict root-milliwatt Baseband Gate from Virtual USRP HAL and Ettus UHD HAL, backed by lock-free Epoch-RCU SQLite3 WAL hot-calibration, opt-in 24h async logger, and the astrolabe-wavegen SigMF CLI." /></a>
 </p>
 <p align="center"><sub><a href="docs/architecture/README.md">Module map and runtime paths</a> · <a href="docs/architecture/astrolabe-architecture.html">Diagram viewer</a> · <a href="docs/architecture/architecture_en.md">Detailed design (English)</a> · <a href="docs/architecture/architecture_zh.md">Detailed design (中文)</a></sub></p>
 
@@ -145,31 +150,31 @@ Astrolabe/
 │   ├── core/                      AlignedSlabPool, SPSC, ThreadPool, AtomicSnapshot, AsyncLogger, string_utils
 │   ├── engine/                    HostEngine VSA/VSG, Calibration, Fixture & Multi-DUT orchestrator
 │   ├── cal/                       Envelope + Payload SQLite3 WAL calibration & fixture loss store
-│   ├── dsp/                       SIMD kernels (NEON/AVX2), FIR, FFTW3/vDSP/Native FFT & Stitcher
+│   ├── dsp/                       SIMD kernels (NEON/AVX2), FIR, RationalResampler, FFTW3/vDSP/Native FFT & Stitcher
 │   ├── hal/                       IRfDevice, IHardwareCalibrator, 2D cal tables, Virtual & UHD backends
-│   ├── plugin/                    IStandardModule (C++23), StandardRegistry & pure-C ABI (plugin_abi.h)
+│   ├── plugin/                    IStandardModule (C++23), ScpiParamRule, StandardRegistry & pure-C ABI (plugin_abi.h)
 │   ├── scpi/                      SCPI-1999 parser, fine-grained router, Raw TCP & HiSLIP 1.1 transports
-│   ├── standards/                 Built-in pure-baseband standards (gprf, bluetooth, wifi)
+│   ├── standards/                 Built-in pure-baseband standards (gprf, bluetooth, wifi, 3gpp, lte, nr)
 │   ├── waveform/                  SigMF v1.2 codec (cf32_le / ci16_le)
 │   └── web/                       Embedded HTTP/1.1 + SSE + binary trace Web Console server
 ├── src/
 │   ├── core/ cal/ dsp/ waveform/  Pure C++23 foundation libraries (modularized <= 500L/file)
-│   ├── plugin/ engine/            Isolated C-ABI plugin loader & modular HostEngine (vsa/vsg/multidut/cal/fixture)
+│   ├── plugin/ engine/            Isolated C-ABI plugin loader, declarative SCPI rules & modular HostEngine
 │   ├── hal/virtual/               Virtual USRP B200/X410 simulator + VirtualHardwareCalibrator
 │   ├── hal/uhd/                   Optional Ettus UHD backend (ASTROLABE_ENABLE_UHD=ON)
 │   ├── scpi/                      Modular SCPI router, managed TCP (:5025) & IVI-6.1 HiSLIP 1.1 (:4880)
 │   ├── web/                       HTTP/1.1, JSON, SSE, binary trace encoders & read-only/token guard
-│   ├── standards/                 Modular C++23 GPRF, Bluetooth & Wi-Fi 11b–11be engines
+│   ├── standards/                 Modular C++23 GPRF, Bluetooth, Wi-Fi 11b–11be, 3GPP LTE & 5G NR (FR1) engines
 │   └── app/                       astrolabe-host daemon & astrolabe-wavegen offline CLI
 ├── web/                           Offline embedded Web UI (index.html, base/app.css, modular JS plots & controls)
 ├── plugins/sample_zigbee/         Standalone pure-C11 dynamic plugin (libastrolabe_plugin_zigbee)
 ├── tests/
-│   ├── unit/                      Core/DSP/Cal, TSan concurrency/VSG race & Web Server security/SSE tests
-│   ├── loopback/                  GPRF + hot-cal, BT + SigMF, Wi-Fi MIMO/Mask & Wi-Fi 7/Multi-DUT/Plugin
+│   ├── unit/                      Core/DSP/Cal, 3GPP common math, TSan concurrency/VSG race & Web Server security tests
+│   ├── loopback/                  GPRF + hot-cal, BT + SigMF, Wi-Fi MIMO/Mask, LTE UL/DL/2CC, NR5G FR1/2CC & Multi-DUT
 │   └── e2e/                       Live TCP/HiSLIP/CLI & live Web Console (ASPC/ATDM/ACNS/SSE) E2E tests
 └── docs/
     ├── architecture/              Module map, Precision SVG/HTML diagram & design specs (architecture_en.md / architecture_zh.md)
-    ├── theory/                    Wi-Fi & Bluetooth illustrated demodulation theory + code walkthrough HTML (EN / ZH)
+    ├── theory/                    First-principles Wi-Fi, Bluetooth, LTE & 5G NR theory + C++23 walkthrough HTML (EN / ZH)
     └── user-guide/                SCPI-1999 & HiSLIP 1.1 interactive HTML command reference & user manual (EN / ZH)
 ```
 
@@ -192,7 +197,7 @@ rm = pyvisa.ResourceManager("@py")
 host = rm.open_resource("TCPIP::127.0.0.1::hislip0::INSTR")
 
 print(host.query("*IDN?"))          # Astrolabe,Virtual USRP X410,SIM-X410-0001,1.0.0
-print(host.query("SYST:STD:LIST?")) # ZIGB,WIFI,BT,GPRF
+print(host.query("SYST:STD:LIST?")) # ZIGB,NR5G,LTE,WIFI,BT,GPRF
 
 # Enable 24-hour rotating async logging on demand (off by default)
 host.write("SYST:LOG:STAT ON")
@@ -218,7 +223,7 @@ print("Calibration:", host.query("CAL:STAT?"))
 | **Hardware &amp; Multi-DUT** | `HW:LIST?`, `HW:CAPabilities?`, `ROUTe:INSTance?`, `ROUTe:FIXTure <id>`, `ROUTe:FIXTure:LIST?`, `ROUTe:<PORT\|VSA<n>\|VSG<n>>:LOSS:TABLe <f1>,<l1>[,...]`, `ROUTe:<PORT>:LOSS:ADD`, `ROUTe:<PORT>:LOSS? [<freq>]`, `ROUTe:INST<n>:BIND`, `ROUTe:INST<n>:CONF`, `ROUTe:INST:PAR:RUN?` |
 | **Atomic calibration** | `CALibration:VSA:LOSS`, `CALibration:VSA:MEASure? <sg_dbm>[,<loss_db>[,<gain_db>]]` (returns `,SATURATED,<max_gain>` at knee without halting), `CALibration:VSG:LOSS`, `CALibration:VSG:CW`, `CALibration:VSG:MEASure?`, `CALibration:FREQuency:MEASure?`, `CALibration:IQDC`, `CALibration:TXIQdc`, `CALibration:COMMit`, `CALibration:ACTivate`, `CALibration:STATus?` |
 | **VSA / VSG &amp; SigMF** | `VSA:FREQuency`, `VSA:SRATe`, `VSA:BANDwidth`, `VSA:REFLevel`, `VSA:GAIN [<db>\|AUTO]`, `VSA:GAIN:EFFective?`, `VSA:TRIGger:SOURce`, `VSA:TRIGger:LEVel`, `VSA:LOSS <db\|AUTO>`, `VSA:LOSS:EFFective?`, `VSA:CAPTure:TIME`, `VSA:MASK:STITch`, `VSA:MASK:AGAIn`, `VSG:FREQuency`, `VSG:POWer`, `VSG:GAIN [<db>\|AUTO]`, `VSG:GAIN:EFFective?`, `VSG:CHANnels`, `VSG:LOSS <db\|AUTO>`, `VSG:LOSS:EFFective?`, `VSG:WAVEform:LOAD`, `VSG:PLAY:STATe` |
-| **Standards (dynamic)** | `GPRF:*`, `BT:*`, `WIFI:*` (`WIFI:MASK:STIT?`), `ZIGB:*` (external C-ABI plugin) |
+| **Standards (dynamic)** | `GPRF:*`, `BT:*`, `WIFI:*` (`WIFI:MASK:STIT?`), `LTE:*` (`LTE:CC<n>:*`, `LTE:MASK:STIT?`), `NR5G:*` (`NR5G:CC<n>:*`, `NR5G:MASK:STIT?`), `ZIGB:*` (external C-ABI plugin) |
 
 ## 💻 Platforms and packaging
 
@@ -235,7 +240,7 @@ cmake --preset default && cmake --build --preset default
 cpack --config build/default/CPackConfig.cmake -B build/packages
 ```
 
-- **Hardware envelope.** USRP **B200** covers 70 MHz–6.0 GHz SISO (56 MHz coherent BW; wideband masks stitched automatically in 2+ segments). USRP **X410 + ZBX** covers 1 MHz–7.2 GHz up to 4×4 MIMO / 4-DUT parallel testing (400 MHz/ch coherent BW; 960 MHz Wi-Fi 7 mask stitched in 3 segments).
+- **Hardware envelope.** USRP **B200** covers 70 MHz–6.0 GHz SISO (56 MHz coherent BW; LTE 1.4–20 MHz / 2CC 40 MHz, NR FR1 up to 40 MHz, and wideband masks stitched automatically in 2+ segments). USRP **X410 + ZBX** covers 1 MHz–7.2 GHz up to 4×4 MIMO / 4-DUT parallel testing (400 MHz/ch coherent BW; single-shot 5G NR FR1 100 MHz &amp; 2CC 200 MHz CA, plus 3-segment 960 MHz Wi-Fi 7 mask stitching).
 - **Calibration lifecycle.** Calibrate each hardware serial once before production deployment; `astrolabe_cal.db` persists records across restarts and supports zero-downtime live recalibration via `CAL:COMMIT`.
 - **Portability.** SigMF v1.2 waveforms, `astrolabe_cal.db`, daily log formats, SCPI/HiSLIP wire schemas, and `plugin_abi.h` v1 are identical across all three operating systems.
 
@@ -247,8 +252,8 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 | | [Architecture diagram viewer](docs/architecture/astrolabe-architecture.html) | Light/dark interactive Precision-theme system topology |
 | | [Detailed design specification (English)](docs/architecture/architecture_en.md) | Full architectural design, 2D calibration, stitcher, Web Console &amp; SCPI reference |
 | | [Detailed design specification (中文)](docs/architecture/architecture_zh.md) | Chinese edition of the full architectural design specification |
-| | [Wi-Fi &amp; Bluetooth demodulation theory (English)](docs/theory/wifi_bt_demodulation_en.html) | IQ-to-metric DSP theory with IEEE/Bluetooth citations &amp; C++23 code walkthrough |
-| | [Wi-Fi 与蓝牙解调原理与代码详解 (中文)](docs/theory/wifi_bt_demodulation_zh.html) | Chinese edition of the Wi-Fi &amp; Bluetooth demodulation theory &amp; code guide |
+| | [Wireless PHY demodulation theory (English)](docs/theory/demodulation_theory_en.html) | First-principles &amp; ELI5 visual guide to Wi-Fi, Bluetooth, LTE &amp; 5G NR with interactive labs &amp; C++23 code walkthrough |
+| | [无线通信物理层第一性原理与源码精读 (中文)](docs/theory/demodulation_theory_zh.html) | Chinese edition of the illustrated Wi-Fi, Bluetooth, LTE &amp; 5G NR demodulation theory &amp; C++23 code guide |
 | **Use** | [SCPI &amp; HiSLIP command manual (English)](docs/user-guide/scpi_manual_en.html) | Complete SCPI-1999 / HiSLIP 1.1 interactive reference, standard parameters, recipes &amp; error codes |
 | | [SCPI 与 HiSLIP 指令使用手册 (中文)](docs/user-guide/scpi_manual_zh.html) | Chinese edition of the interactive SCPI-1999 / HiSLIP 1.1 command reference &amp; user manual |
 | **Extend** | [Pure-C plugin ABI header](include/astrolabe/plugin/plugin_abi.h) | Versioned C-ABI contract for external standard shared libraries |
