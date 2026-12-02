@@ -24,9 +24,7 @@ Result<MeasurementResult> ScpiRouter::initiate_inst_measurement(std::string_view
             merged = sp_it->second;
         }
     }
-    for (const auto& [k, v] : extra_params) {
-        merged[k] = v;
-    }
+    merge_standard_param_map(merged, extra_params);
 
     auto res = ctx->is_global
                    ? engine_.initiate_measurement(std_key, merged)
@@ -76,9 +74,7 @@ Result<MeasurementResult> ScpiRouter::run_inst_stitched_mask(std::string_view in
             merged = sp_it->second;
         }
     }
-    for (const auto& [k, v] : extra_params) {
-        merged[k] = v;
-    }
+    merge_standard_param_map(merged, extra_params);
     auto res = ctx->is_global
                    ? engine_.run_stitched_mask(std_key, total_span_hz, rbw_hz, merged)
                    : engine_.run_stitched_mask_with_config(get_vsa_config(*ctx), std_key,

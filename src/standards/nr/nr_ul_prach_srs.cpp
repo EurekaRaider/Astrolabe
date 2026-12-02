@@ -338,7 +338,12 @@ Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
     res.hw_gain_db = meta.hw_gain_db;
+    std::vector<std::size_t> srs_syms;
+    for (std::size_t s = 0; s < n_sym; ++s) srs_syms.push_back(14 - n_sym + s);
     res.spectrum = std::move(*spec_tr);
+    res.rb_profile = threegpp::build_rb_power_profile(
+        evm->center_raw_grid, cfg.rb_start, cfg.rb_num, static_cast<double>(cfg.grid.scs_khz),
+        srs_syms);
     res.metrics = {
         MetricEntry{"POWER_RMS", p_rms_dbm, "dBm"},
         MetricEntry{"EVM_RMS_PCT", evm_pct, "%"},

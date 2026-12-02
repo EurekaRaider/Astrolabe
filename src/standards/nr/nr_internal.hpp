@@ -85,6 +85,7 @@ struct NrResolvedConfig {
     std::optional<double> evm_limit_pct;
     std::optional<double> aclr_limit_dbc;
     std::optional<double> freq_err_limit_ppm;
+    bool skip_single_cc_oob{false};
 };
 
 [[nodiscard]] Result<NrFr1GridEntry> lookup_nr_fr1_grid(int bw_mhz, int scs_khz);

@@ -303,7 +303,10 @@ Result<MeasurementResult> analyze_lte_srs(std::span<const ComplexF> iq,
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
     res.hw_gain_db = meta.hw_gain_db;
+    constexpr std::array<std::size_t, 1> kSrsSym{{13}};
     res.spectrum = std::move(*spec_tr);
+    res.rb_profile = threegpp::build_rb_power_profile(
+        evm->center_raw_grid, cfg.rb_start, cfg.rb_num, 15.0, kSrsSym);
     res.metrics = {
         MetricEntry{"POWER_RMS", p_rms_dbm, "dBm"},
         MetricEntry{"EVM_RMS_PCT", evm_pct, "%"},

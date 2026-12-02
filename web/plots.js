@@ -7,7 +7,7 @@
   function prepCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width < 80 || rect.height < 50) return null;
     canvas.width = Math.round(rect.width * dpr);
     canvas.height = Math.round(rect.height * dpr);
     const ctx = canvas.getContext('2d');
@@ -45,9 +45,20 @@
       if (Number.isFinite(sp.min[i]) && sp.min[i] < lo) lo = sp.min[i];
       if (Number.isFinite(sp.max[i]) && sp.max[i] > hi) hi = sp.max[i];
     }
+    const spanHz = sp.spacingHz * Math.max(1, sp.bins - 1);
+    if (state.showMaskOverlay && !state.showingStitchedSpec && state.resultObj &&
+        state.resultObj.traces && Array.isArray(state.resultObj.traces.mask_segments)) {
+      const fEnd = sp.startHz + spanHz;
+      state.resultObj.traces.mask_segments.forEach((s) => {
+        if (s.f1 >= sp.startHz && s.f0 <= fEnd) {
+          if (Number.isFinite(s.l0) && s.l0 > hi) hi = s.l0;
+          if (Number.isFinite(s.l1) && s.l1 > hi) hi = s.l1;
+        }
+      });
+    }
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = -120; hi = 0; }
     const maxDb = Math.ceil((hi + 8) / 10) * 10;
-    const minDb = Math.min(maxDb - 60, Math.floor((lo - 6) / 10) * 10);
+    const minDb = Math.max(maxDb - 115, Math.min(maxDb - 60, Math.floor((lo - 6) / 10) * 10));
     const yDb = (v) => {
       const sv = Number.isFinite(v) ? v : minDb;
       return padT + ((maxDb - Math.max(minDb, Math.min(maxDb, sv))) / Math.max(1, maxDb - minDb)) * ph;
@@ -67,7 +78,6 @@
       ctx.textAlign = 'right'; ctx.fillText(db.toFixed(0), padL - 7, y + 3.5);
     }
 
-    const spanHz = sp.spacingHz * Math.max(1, sp.bins - 1);
     for (let i = 0; i <= 4; i++) {
       const x = padL + (i / 4) * pw;
       ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
@@ -109,6 +119,9 @@
     ctx.strokeStyle = css('--plot-trace');
     ctx.lineWidth = 1.5;
     ctx.stroke();
+    if (A.drawSpectrumMaskOverlay) {
+      A.drawSpectrumMaskOverlay(ctx, sp, padL, pw, padT, ph, yDb);
+    }
 
     // Drag zoom selection
     if (state.specDrag) {
@@ -361,7 +374,12 @@
     });
   }
 
-  function drawResultsCanvases() { drawSpectrum(); drawConstellation(); drawTimeDomain(); }
+  function drawResultsCanvases() {
+    drawSpectrum();
+    drawConstellation();
+    drawTimeDomain();
+    if (A.renderCellularSection) A.renderCellularSection();
+  }
   function drawVisibleCanvases() {
     if (state.view === 'results') drawResultsCanvases();
     if (state.view === 'calibration') drawLossCurve();

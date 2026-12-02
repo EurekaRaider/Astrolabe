@@ -97,4 +97,10 @@ struct SpectralMaskEval {
                                                            WifiStandard std,
                                                            WifiBandwidth bw);
 
+[[nodiscard]] std::vector<SpectrumMaskSegment> build_wifi_spectral_mask_overlay(
+    double center_freq_hz,
+    double ref_peak_dbm,
+    WifiStandard std,
+    WifiBandwidth bw);
+
 } // namespace astrolabe::standards::wifi

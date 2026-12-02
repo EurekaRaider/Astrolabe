@@ -79,11 +79,15 @@ std::optional<std::string> find_nr_key(const ParameterMap& pm,
     if (!pfx.empty()) {
         const std::string full = std::string(pfx) + std::string(key);
         if (auto it = pm.find(full); it != pm.end()) return it->second;
-    } else {
-        const std::string cc0 = "cc0." + std::string(key);
-        if (auto it0 = pm.find(cc0); it0 != pm.end()) return it0->second;
+        return pm.contains(std::string(key)) ? std::optional<std::string>(pm.at(std::string(key)))
+                                             : std::nullopt;
     }
     if (auto it = pm.find(std::string(key)); it != pm.end()) return it->second;
+    if (auto ca_it = pm.find("ca"); ca_it != pm.end()) {
+        const std::string cu = to_upper(trim(ca_it->second));
+        if (cu == "1CC" || cu == "OFF" || cu == "0" || cu == "FALSE") return std::nullopt;
+    }
+    if (auto it0 = pm.find("cc0." + std::string(key)); it0 != pm.end()) return it0->second;
     return std::nullopt;
 }
 
@@ -198,6 +202,7 @@ Result<void> parse_nr_channel_and_dir(const ParameterMap& pm,
     for (const auto& r : kNrUlChAliases) {
         if (u == r.alias) {
             cfg.ul_ch = r.ch;
+            if (!find_nr_key(pm, pfx, "dir").has_value()) cfg.dir = NrLinkDir::Uplink;
             return {};
         }
     }
@@ -278,6 +283,20 @@ Result<void> parse_nr_subchannels_and_timing(const ParameterMap& pm,
         if (!v || *v > 1007) return make_error(ErrorCode::InvalidArgument, "NR cell_id 0..1007");
         cfg.cell_id = static_cast<std::uint16_t>(*v);
     }
+    if (auto rnti_s = find_nr_key(pm, pfx, "rnti")) {
+        auto v = parse_u64(*rnti_s);
+        if (!v || *v > 65535) return make_error(ErrorCode::InvalidArgument, "Invalid NR RNTI");
+        cfg.rnti = static_cast<std::uint16_t>(*v);
+    }
+    if (auto pc_s = find_nr_key(pm, pfx, "pc")) {
+        const std::string u = to_upper(trim(*pc_s));
+        if (u == "PC2" || u == "2") cfg.power_class = NrPowerClass::Pc2_26dBm;
+        else if (u == "PC3" || u == "3") cfg.power_class = NrPowerClass::Pc3_23dBm;
+        else return make_error(ErrorCode::InvalidArgument, "Invalid NR power class: " + u);
+    }
+    if (cfg.dir == NrLinkDir::Uplink && cfg.ul_ch == NrUlChannel::Srs && cfg.rb_num < 4) {
+        return make_error(ErrorCode::InvalidArgument, "NR5G SRS rb_num must be >= 4");
+    }
     if (auto idl = find_nr_key(pm, pfx, "idle_us")) {
         auto v = parse_double(*idl);
         if (!v || *v < 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
@@ -292,6 +311,18 @@ Result<void> parse_nr_subchannels_and_timing(const ParameterMap& pm,
         auto v = parse_double(*evm_l);
         if (!v || *v <= 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid evm_limit_pct");
         cfg.evm_limit_pct = *v;
+    }
+    if (auto aclr_l = find_nr_key(pm, pfx, "aclr_limit_dbc")) {
+        auto v = parse_double(*aclr_l);
+        if (!v) return std::unexpected(v.error());
+        cfg.aclr_limit_dbc = *v;
+    }
+    if (auto fe_l = find_nr_key(pm, pfx, "freq_err_limit_ppm")) {
+        auto v = parse_double(*fe_l);
+        if (!v || *v <= 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid freq_err_limit_ppm");
+        }
+        cfg.freq_err_limit_ppm = *v;
     }
     return {};
 }

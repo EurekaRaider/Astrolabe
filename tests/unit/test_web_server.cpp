@@ -203,6 +203,18 @@ void test_web_server_api_binary_and_sse_tsan() {
     CHECK(api_js.status == 200);
     CHECK(api_js.body.find("decodeSpectrumBin") != std::string::npos);
 
+    const auto st_js = http_request(port, "GET", "/std_tables.js");
+    CHECK(st_js.status == 200);
+    CHECK(st_js.body.find("resolveMaskStitchPlan") != std::string::npos);
+
+    const auto sb_js = http_request(port, "GET", "/std_builder.js");
+    CHECK(sb_js.status == 200);
+    CHECK(sb_js.body.find("renderStandardBuilder") != std::string::npos);
+
+    const auto cp_js = http_request(port, "GET", "/cellular_plots.js");
+    CHECK(cp_js.status == 200);
+    CHECK(cp_js.body.find("drawRbProfile") != std::string::npos);
+
     const auto js = http_request(port, "GET", "/app.js");
     CHECK(js.status == 200);
     CHECK(js.body.find("connectSse") != std::string::npos);
@@ -212,6 +224,7 @@ void test_web_server_api_binary_and_sse_tsan() {
     CHECK(info.status == 200);
     CHECK(info.body.find("\"token_required\":true") != std::string::npos);
     CHECK(info.body.find("SIM-X410-WEB") != std::string::npos);
+    CHECK(info.body.find("\"has_stitched_mask\":true") != std::string::npos);
 
     const auto scpi_q = http_request(port, "POST", "/api/v1/scpi",
                                      "Content-Type: application/json\r\n",
@@ -539,6 +552,23 @@ void test_web_server_api_binary_and_sse_tsan() {
     CHECK(http_request(port, "POST", "/api/v1/inst/GLOBAL/spectrum-stitch", unlock_hdrs,
                        R"({"span_hz":"bad"})")
               .status == 400);
+
+    // 3GPP LTE 1.4 MHz fractional-BW SCPI MASK:STITch + Downlink VSA guard regression checks
+    CHECK(http_request(port, "POST", "/api/v1/inst/GLOBAL/reset", unlock_hdrs, "{}").status == 200);
+    const auto lte_play_1m4 = http_request(
+        port, "POST", "/api/v1/inst/GLOBAL/vsg/play", unlock_hdrs,
+        R"({"standard":"LTE","params":{"preset":"RMC_A3-2"}})");
+    CHECK(lte_play_1m4.status == 200);
+    const auto lte_mask_1m4 = http_request(
+        port, "POST", "/api/v1/scpi", unlock_hdrs,
+        R"({"inst_id":"GLOBAL","command":"LTE:MASK:STIT? 1.4,10,30e3"})");
+    CHECK(lte_mask_1m4.status == 200 &&
+          lte_mask_1m4.body.find(",1,") != std::string::npos);
+
+    const auto dl_vsa_reject = http_request(
+        port, "POST", "/api/v1/inst/GLOBAL/measure", unlock_hdrs,
+        R"({"standard":"LTE","params":{"preset":"ETM_3.1"}})");
+    CHECK(dl_vsa_reject.status == 400);
 
     // Wait for SSE update then verify clean deterministic stop with open SSE stream!
     CHECK(astrolabe::test::wait_until(

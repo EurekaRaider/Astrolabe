@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const A = window.AstrolabeApp;
-  const { state, $, t, toast } = A;
+  const { state, $, toast } = A;
 
   function parseOptionalNumber(raw, label) {
     const s = (raw == null ? '' : String(raw)).trim();
@@ -21,8 +21,73 @@
     return v;
   }
 
-  function bindCalAndFixtureEvents() {
-    // Calibration & Fixtures
+  function formatCalSatMessage(info) {
+    if (!info) return '';
+    const ceilStr = info.maxLinearGainDb != null ? Number(info.maxLinearGainDb).toFixed(2) : '--';
+    const gStr = Number(info.gainDb || 0).toFixed(2);
+    if (info.kind === 'vsg') {
+      return state.lang === 'zh'
+        ? `SATURATED — 增益 ${gStr} dB 已进入 PA 压缩饱和区（未写入校准表），线性上限锁定为 ${ceilStr} dB；本频段有效增益已校完，请继续下一校准项。`
+        : `SATURATED — Gain ${gStr} dB entered PA compression (skipped); max linear gain locked at ${ceilStr} dB. Band sweep complete — proceed to next item.`;
+    }
+    return state.lang === 'zh'
+      ? `SATURATED — 增益 ${gStr} dB 已进入压缩饱和区（未写入校准表），线性上限锁定为 ${ceilStr} dB；本频段有效增益已校完，请继续下一校准项。`
+      : `SATURATED — Gain ${gStr} dB entered compression (skipped); max linear gain locked at ${ceilStr} dB. Band sweep complete — proceed to next item.`;
+  }
+
+  async function runCalibrationMeasureStep() {
+    const v1 = parseRequiredNumber($('in-cal-v1').value, 'Reference Value');
+    const ext = parseOptionalNumber($('in-cal-loss').value, 'External Loss (dB)');
+    const gval = parseOptionalNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'Gain Lock (dB)');
+    const repBox = $('cal-rep');
+    if (state.calTab === 'vsa') {
+      const payload = { sg_power_dbm: v1, inst_id: state.ctx };
+      if (ext !== undefined) payload.ext_loss_db = ext;
+      if (gval !== undefined) payload.gain_db = gval;
+      const rep = await A.apiJson('POST', '/api/v1/cal/vsa/measure', payload, true);
+      const vsaGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
+      if (rep.gain_saturated) {
+        state.lastCalSatReport = { kind: 'vsa', gainDb: vsaGainDb, maxLinearGainDb: rep.max_linear_gain_db };
+        repBox.style.borderColor = 'var(--warn)';
+        repBox.style.color = 'var(--warn)';
+        repBox.textContent = formatCalSatMessage(state.lastCalSatReport);
+      } else {
+        state.lastCalSatReport = null;
+        repBox.style.borderColor = 'var(--hairline)';
+        repBox.style.color = 'var(--ink)';
+        repBox.textContent = `LINEAR · VSA Gain ${vsaGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Raw ${rep.raw_measured_dbm.toFixed(2)} dBm, PortRef ${rep.port_ref_dbm.toFixed(2)} dBm)`;
+      }
+    } else if (state.calTab === 'vsg') {
+      const payload = { sa_measured_dbm: v1, inst_id: state.ctx };
+      if (ext !== undefined) payload.ext_loss_db = ext;
+      if (gval !== undefined) payload.gain_db = gval;
+      const rep = await A.apiJson('POST', '/api/v1/cal/vsg/measure', payload, true);
+      const vsgGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
+      if (rep.gain_saturated) {
+        state.lastCalSatReport = { kind: 'vsg', gainDb: vsgGainDb, maxLinearGainDb: rep.max_linear_gain_db };
+        repBox.style.borderColor = 'var(--warn)';
+        repBox.style.color = 'var(--warn)';
+        repBox.textContent = formatCalSatMessage(state.lastCalSatReport);
+      } else {
+        state.lastCalSatReport = null;
+        repBox.style.borderColor = 'var(--hairline)';
+        repBox.style.color = 'var(--ink)';
+        repBox.textContent = `LINEAR · VSG Gain ${vsgGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Actual ${rep.port_actual_dbm.toFixed(2)} dBm, Target ${rep.target_power_dbm.toFixed(2)} dBm)`;
+      }
+    } else {
+      const rep = await A.apiJson('POST', '/api/v1/cal/freq/measure',
+        { expected_offset_hz: v1, inst_id: state.ctx }, true);
+      state.lastCalSatReport = null;
+      repBox.style.borderColor = 'var(--hairline)';
+      repBox.style.color = 'var(--ink)';
+      repBox.textContent = `Freq PPM: ${rep.freq_ppm.toFixed(4)} ppm (Measured BB ${rep.measured_bb_hz.toFixed(2)} Hz)`;
+    }
+    A.clearDriveAlert();
+    repBox.dataset.hasReport = '1';
+    await A.loadCalibrationAndFixtures();
+  }
+
+  function bindCalibrationWizardEvents() {
     document.querySelectorAll('.cal-tab').forEach((b) => b.addEventListener('click', () => {
       const prevTab = state.calTab;
       state.calTab = b.dataset.ctab;
@@ -48,63 +113,13 @@
     });
 
     $('btn-cal-meas').addEventListener('click', async () => {
-      try {
-        const v1 = parseRequiredNumber($('in-cal-v1').value, 'Reference Value');
-        const ext = parseOptionalNumber($('in-cal-loss').value, 'External Loss (dB)');
-        const gval = parseOptionalNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'Gain Lock (dB)');
-        const repBox = $('cal-rep');
-        let rep;
-        if (state.calTab === 'vsa') {
-          const payload = { sg_power_dbm: v1, inst_id: state.ctx };
-          if (ext !== undefined) payload.ext_loss_db = ext;
-          if (gval !== undefined) payload.gain_db = gval;
-          rep = await A.apiJson('POST', '/api/v1/cal/vsa/measure', payload, true);
-          const vsaGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
-          if (rep.gain_saturated) {
-            const ceilStr = rep.max_linear_gain_db != null ? Number(rep.max_linear_gain_db).toFixed(2) : '--';
-            repBox.style.borderColor = 'var(--warn)';
-            repBox.style.color = 'var(--warn)';
-            repBox.textContent = state.lang === 'zh'
-              ? `SATURATED — 增益 ${vsaGainDb.toFixed(2)} dB 已进入压缩饱和区（未写入校准表），线性上限锁定为 ${ceilStr} dB；本频段有效增益已校完，请继续下一校准项。`
-              : `SATURATED — Gain ${vsaGainDb.toFixed(2)} dB entered compression (skipped); max linear gain locked at ${ceilStr} dB. Band sweep complete — proceed to next item.`;
-          } else {
-            repBox.style.borderColor = 'var(--hairline)';
-            repBox.style.color = 'var(--ink)';
-            repBox.textContent = `LINEAR · VSA Gain ${vsaGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Raw ${rep.raw_measured_dbm.toFixed(2)} dBm, PortRef ${rep.port_ref_dbm.toFixed(2)} dBm)`;
-          }
-        } else if (state.calTab === 'vsg') {
-          const payload = { sa_measured_dbm: v1, inst_id: state.ctx };
-          if (ext !== undefined) payload.ext_loss_db = ext;
-          if (gval !== undefined) payload.gain_db = gval;
-          rep = await A.apiJson('POST', '/api/v1/cal/vsg/measure', payload, true);
-          const vsgGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
-          if (rep.gain_saturated) {
-            const ceilStr = rep.max_linear_gain_db != null ? Number(rep.max_linear_gain_db).toFixed(2) : '--';
-            repBox.style.borderColor = 'var(--warn)';
-            repBox.style.color = 'var(--warn)';
-            repBox.textContent = state.lang === 'zh'
-              ? `SATURATED — 增益 ${vsgGainDb.toFixed(2)} dB 已进入 PA 压缩饱和区（未写入校准表），线性上限锁定为 ${ceilStr} dB；本频段有效增益已校完，请继续下一校准项。`
-              : `SATURATED — Gain ${vsgGainDb.toFixed(2)} dB entered PA compression (skipped); max linear gain locked at ${ceilStr} dB. Band sweep complete — proceed to next item.`;
-          } else {
-            repBox.style.borderColor = 'var(--hairline)';
-            repBox.style.color = 'var(--ink)';
-            repBox.textContent = `LINEAR · VSG Gain ${vsgGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Actual ${rep.port_actual_dbm.toFixed(2)} dBm, Target ${rep.target_power_dbm.toFixed(2)} dBm)`;
-          }
-        } else {
-          rep = await A.apiJson('POST', '/api/v1/cal/freq/measure', { expected_offset_hz: v1, inst_id: state.ctx }, true);
-          repBox.style.borderColor = 'var(--hairline)';
-          repBox.style.color = 'var(--ink)';
-          repBox.textContent = `Freq PPM: ${rep.freq_ppm.toFixed(4)} ppm (Measured BB ${rep.measured_bb_hz.toFixed(2)} Hz)`;
-        }
-        A.clearDriveAlert();
-        repBox.dataset.hasReport = '1';
-        await A.loadCalibrationAndFixtures();
-      } catch (err) { toast(err.message, true); }
+      try { await runCalibrationMeasureStep(); } catch (err) { toast(err.message, true); }
     });
 
     $('btn-cal-clear').addEventListener('click', async () => {
       try {
         await A.apiJson('POST', '/api/v1/cal/clear', {}, true);
+        state.lastCalSatReport = null;
         delete $('cal-rep').dataset.hasReport;
         $('cal-rep').style.borderColor = 'var(--hairline)';
         $('cal-rep').style.color = '';
@@ -120,7 +135,9 @@
         await Promise.all([A.loadCalibrationAndFixtures(), A.loadInfoAndStations()]);
       } catch (err) { toast(err.message, true); }
     });
+  }
 
+  function bindFixtureEvents() {
     $('sel-fix').addEventListener('change', () => A.loadCalibrationAndFixtures());
     $('sel-port').addEventListener('change', () => A.loadCalibrationAndFixtures());
     $('btn-set-active-fix').addEventListener('click', async () => {
@@ -148,13 +165,18 @@
       } catch (err) { toast(err.message, true); }
     });
     $('btn-add-loss').addEventListener('click', () => {
-      const f = parseFloat($('in-lf').value) * 1e6;
-      const l = parseFloat($('in-ld').value);
-      if (isNaN(f) || isNaN(l) || f < 0) return;
-      state.lossDraft.push({ freq_hz: f, loss_db: l });
-      state.lossDraftDirty = true;
-      A.renderFixtureTable();
-      A.drawLossCurve();
+      try {
+        const fMhz = parseRequiredNumber($('in-lf').value, 'Frequency (MHz)');
+        const l = parseRequiredNumber($('in-ld').value, 'Path Loss (dB)');
+        if (fMhz <= 0) throw new Error('Frequency (MHz) must be > 0');
+        const fHz = fMhz * 1e6;
+        const idx = state.lossDraft.findIndex((p) => Math.round(p.freq_hz) === Math.round(fHz));
+        if (idx >= 0) state.lossDraft[idx] = { freq_hz: fHz, loss_db: l };
+        else state.lossDraft.push({ freq_hz: fHz, loss_db: l });
+        state.lossDraftDirty = true;
+        A.renderFixtureTable();
+        A.drawLossCurve();
+      } catch (err) { toast(err.message, true); }
     });
     $('btn-save-loss').addEventListener('click', async () => {
       try {
@@ -168,11 +190,14 @@
         await Promise.all([A.loadCalibrationAndFixtures(false), A.loadInstState()]);
       } catch (err) { toast(err.message, true); }
     });
+  }
 
+  function bindCalAndFixtureEvents() {
+    bindCalibrationWizardEvents();
+    bindFixtureEvents();
   }
 
   function bindDiagnosticsAndScpiEvents() {
-    // Diagnostics & SCPI
     $('btn-log-toggle').addEventListener('click', async () => {
       try {
         const cur = state.info && state.info.logger && state.info.logger.enabled;
@@ -209,9 +234,7 @@
 
     function pushScpiLog(entry) {
       state.scpiLog.push(entry);
-      if (state.scpiLog.length > 500) {
-        state.scpiLog.splice(0, state.scpiLog.length - 500);
-      }
+      if (state.scpiLog.length > 500) state.scpiLog.splice(0, state.scpiLog.length - 500);
     }
 
     async function sendScpi(cmdText) {
@@ -263,12 +286,12 @@
 
   function bindEvents() {
     A.bindNavigationAndResultsEvents();
+    if (A.bindCellularPlotEvents) A.bindCellularPlotEvents();
     A.bindControlPanelEvents();
     bindCalAndFixtureEvents();
     bindDiagnosticsAndScpiEvents();
   }
 
-  // ==================== SSE LIVE PUSH (COALESCED, ZERO-SPAM) ====================
   function mergeRefreshEvent(prev, next) {
     if (next && next.kind === 'measurement' && next.standard) return next;
     if (prev && prev.kind === 'measurement' && prev.standard) return prev;
@@ -276,11 +299,7 @@
   }
 
   function scheduleRefresh(ev) {
-    if (state.refreshInFlight) {
-      state.queuedRefreshEv = mergeRefreshEvent(state.queuedRefreshEv, ev);
-      return;
-    }
-    if (state.refreshPending) {
+    if (state.refreshInFlight || state.refreshPending) {
       state.queuedRefreshEv = mergeRefreshEvent(state.queuedRefreshEv, ev);
       return;
     }
@@ -297,8 +316,7 @@
         await A.loadInstState();
         if (state.view === 'results' && !state.historyId) {
           if (curEv && curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
-            state.std = curEv.standard;
-            A.syncStandardTabs();
+            await A.selectContextAndStandard(state.ctx, curEv.standard, null);
           }
           await A.loadResultsAndTraces();
         } else if (state.view === 'calibration') {
@@ -324,18 +342,16 @@
         if (ev.kind !== 'connected') scheduleRefresh(ev);
       } catch (_) {}
     });
-    es.onerror = () => {
-      $('sse-dot').style.background = 'var(--warn)';
-    };
+    es.onerror = () => { $('sse-dot').style.background = 'var(--warn)'; };
   }
 
-  // ==================== BOOT ====================
+  Object.assign(A, {
+    parseOptionalNumber, parseRequiredNumber, formatCalSatMessage,
+    bindCalAndFixtureEvents, bindDiagnosticsAndScpiEvents, bindEvents, scheduleRefresh, connectSse
+  });
+
   bindEvents();
   A.applyTheme();
   A.applyLanguage();
   Promise.all([A.loadInfoAndStations(), A.loadInstState()]).then(() => connectSse());
-
-  Object.assign(A, {
-    parseOptionalNumber, parseRequiredNumber, bindCalAndFixtureEvents, bindDiagnosticsAndScpiEvents, bindEvents, scheduleRefresh, connectSse
-  });
 })();

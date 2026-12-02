@@ -90,21 +90,118 @@ Result<bool> assign_scpi_rule(const ScpiParamRule& rule,
     }
     const std::string a0 = trim(args[0]);
     if (a0.empty()) return make_error(ErrorCode::ScpiSyntaxError, "Empty SCPI parameter value");
-    params[k1] = a0;
-    if (cc_digit == '\0') params.erase("cc0." + k1);
+
+    const std::string_view rel_pat =
+        (rule.pattern.rfind("CC#:", 0) == 0) ? rule.pattern.substr(4) : rule.pattern;
+    const std::string ch_key =
+        (cc_digit != '\0') ? (std::string("cc") + cc_digit + ".ch") : std::string("ch");
+    if (rel_pat.rfind("PUSCh:", 0) == 0) {
+        merge_standard_param_entry(params, ch_key, "PUSCH");
+    } else if (rel_pat.rfind("PUCCh:", 0) == 0) {
+        merge_standard_param_entry(params, ch_key, "PUCCH");
+    } else if (rel_pat.rfind("PRACh:", 0) == 0) {
+        merge_standard_param_entry(params, ch_key, "PRACH");
+    } else if (rel_pat.rfind("SRS:", 0) == 0) {
+        merge_standard_param_entry(params, ch_key, "SRS");
+    }
+
+    merge_standard_param_entry(params, k1, a0);
 
     if (rule.arity == ScpiParamArity::PairCsv) {
         const std::string a1 = trim(args[1]);
         if (a1.empty()) {
             return make_error(ErrorCode::ScpiSyntaxError, "Empty second SCPI parameter value");
         }
-        params[k2] = a1;
-        if (cc_digit == '\0') params.erase("cc0." + k2);
+        merge_standard_param_entry(params, k2, a1);
     }
     return true;
 }
 
 } // namespace
+
+void merge_standard_param_entry(ParameterMap& params,
+                                std::string_view key,
+                                std::string_view value) {
+    const std::string k(trim(key));
+    const std::string v(trim(value));
+    if (k.empty()) return;
+
+    auto erase_all_cc_prefixes = [&]() {
+        for (auto it = params.begin(); it != params.end();) {
+            if (it->first.size() > 4 && it->first[0] == 'c' && it->first[1] == 'c' &&
+                it->first[2] >= '0' && it->first[2] <= '7' && it->first[3] == '.') {
+                it = params.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+
+    params[k] = v;
+    if (k == "ca") {
+        const std::string u = to_upper(v);
+        if (u == "1CC" || u == "OFF" || u == "0" || u == "FALSE") {
+            erase_all_cc_prefixes();
+        } else {
+            for (std::string_view stale :
+                 {"ch", "dir", "preset", "bw", "scs", "mod", "mcs", "tp", "waveform",
+                  "rb_start", "rb_num", "rb_len", "uci_bits", "dmrs_type_map", "mux_uci",
+                  "pucch_fmt", "prach_fmt", "prach_idx", "srs_comb"}) {
+                params.erase(std::string(stale));
+            }
+        }
+        return;
+    }
+    if (k == "preset") {
+        const std::string u = to_upper(v);
+        if (!u.empty() && u != "NONE" && u != "CUSTOM") {
+            erase_all_cc_prefixes();
+            for (std::string_view stale :
+                 {"ca", "ch", "dir", "bw", "scs", "mod", "mcs", "tp", "waveform",
+                  "rb_start", "rb_num", "rb_len", "uci_bits", "mux_uci", "pucch_fmt",
+                  "prach_fmt", "prach_idx", "srs_comb", "dmrs_type_map"}) {
+                params.erase(std::string(stale));
+            }
+        }
+        return;
+    }
+    if (k == "ch" || (k.size() == 6 && k.rfind("cc", 0) == 0 && k.substr(3) == ".ch")) {
+        const std::string u = to_upper(v);
+        if (u == "PUSCH" || u == "ULSCH" || u == "PUCCH" || u == "PRACH" || u == "RACH" ||
+            u == "SRS") {
+            const std::string pfx = (k == "ch") ? "" : k.substr(0, 4);
+            if (auto pr_it = params.find(pfx + "preset"); pr_it != params.end()) {
+                const std::string pu = to_upper(trim(pr_it->second));
+                const bool is_dl_pr = pu.rfind("ETM", 0) == 0 || pu.rfind("NR-FR1-TM", 0) == 0 ||
+                                      pu.rfind("DL_", 0) == 0 || pu.rfind("R.", 0) == 0;
+                const bool non_pusch = (u != "PUSCH" && u != "ULSCH");
+                if (pu != "NONE" && (is_dl_pr || non_pusch)) params.erase(pr_it);
+            }
+            if (auto dir_it = params.find(pfx + "dir"); dir_it != params.end()) {
+                const std::string du = to_upper(trim(dir_it->second));
+                if (du == "DL" || du == "DOWNLINK") params.erase(dir_it);
+            }
+        }
+    }
+    if (k.rfind("cc0.", 0) == 0 && k.size() > 4) {
+        params.erase(k.substr(4));
+    } else if (k.rfind("cc", 0) != 0) {
+        params.erase("cc0." + k);
+    }
+}
+
+void merge_standard_param_map(ParameterMap& dst, const ParameterMap& incoming) {
+    if (const auto ca_it = incoming.find("ca"); ca_it != incoming.end()) {
+        merge_standard_param_entry(dst, ca_it->first, ca_it->second);
+    }
+    if (const auto pr_it = incoming.find("preset"); pr_it != incoming.end()) {
+        merge_standard_param_entry(dst, pr_it->first, pr_it->second);
+    }
+    for (const auto& [k, v] : incoming) {
+        if (k == "ca" || k == "preset") continue;
+        merge_standard_param_entry(dst, k, v);
+    }
+}
 
 bool matches_scpi_param_rule(std::span<const ScpiParamRule> rules,
                              std::span<const std::string> subnodes) noexcept {

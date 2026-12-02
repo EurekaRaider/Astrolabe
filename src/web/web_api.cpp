@@ -67,8 +67,9 @@ HttpResponse handle_info_route(scpi::ScpiRouter& router,
         jw.field_string("prefix", mod->scpi_prefix());
         jw.field_string("name", mod->name());
         jw.field_string("version", mod->version());
-        const bool has_wg = (mod->create_waveform_generator() != nullptr);
+        const bool has_wg = mod->supports_waveform_generation();
         jw.field_bool("has_waveform_gen", has_wg);
+        jw.field_bool("has_stitched_mask", mod->supports_stitched_mask());
         jw.field_bool("external_plugin", !has_wg);
         jw.end_object();
     }
@@ -276,6 +277,57 @@ void write_vsg_config(JsonWriter& jw,
     jw.end_object();
 }
 
+namespace {
+
+void write_trace_overlays_json(JsonWriter& jw, const MeasurementResult& res) {
+    std::vector<SpectrumMaskSegment> valid_segs;
+    valid_segs.reserve(res.spectrum.mask_segments.size());
+    for (const auto& s : res.spectrum.mask_segments) {
+        if (std::isfinite(s.start_freq_hz) && std::isfinite(s.stop_freq_hz) &&
+            std::isfinite(s.start_limit_dbm) && std::isfinite(s.stop_limit_dbm)) {
+            valid_segs.push_back(s);
+        }
+    }
+    jw.field_bool("has_mask", !valid_segs.empty());
+    jw.key("mask_segments");
+    jw.begin_array();
+    for (const auto& s : valid_segs) {
+        jw.begin_object();
+        jw.field_double("f0", s.start_freq_hz);
+        jw.field_double("f1", s.stop_freq_hz);
+        jw.field_double("l0", s.start_limit_dbm);
+        jw.field_double("l1", s.stop_limit_dbm);
+        jw.end_object();
+    }
+    jw.end_array();
+
+    const auto& rbp = res.rb_profile;
+    const bool has_rbp = rbp.total_rb > 0 && std::isfinite(rbp.scs_khz) && rbp.scs_khz > 0.0 &&
+                         rbp.rb_power_dbc.size() == rbp.total_rb &&
+                         rbp.rb_allocated.size() == rbp.total_rb;
+    jw.field_bool("has_rb_profile", has_rbp);
+    if (!has_rbp) return;
+
+    jw.key("rb_profile");
+    jw.begin_object();
+    jw.field_uint("total_rb", static_cast<std::uint64_t>(rbp.total_rb));
+    jw.field_uint("cc_split_rb", static_cast<std::uint64_t>(rbp.cc_split_rb));
+    jw.field_double("scs_khz", rbp.scs_khz);
+    jw.key("power_dbc");
+    jw.begin_array();
+    for (float v : rbp.rb_power_dbc) {
+        jw.value_double(std::isfinite(v) ? static_cast<double>(v) : -85.0);
+    }
+    jw.end_array();
+    jw.key("allocated");
+    jw.begin_array();
+    for (std::uint8_t a : rbp.rb_allocated) jw.value_uint(a != 0 ? 1u : 0u);
+    jw.end_array();
+    jw.end_object();
+}
+
+} // namespace
+
 void write_measurement_json(JsonWriter& jw,
                             const MeasurementResult& res,
                             const std::string& std_key) {
@@ -318,6 +370,7 @@ void write_measurement_json(JsonWriter& jw,
                   static_cast<std::uint64_t>(res.time_domain.total_samples));
     jw.field_double("timedomain_duration_s", res.time_domain.duration_s);
     jw.field_bool("is_saturated", res.time_domain.is_saturated);
+    write_trace_overlays_json(jw, res);
     jw.end_object();
 
     jw.end_object();

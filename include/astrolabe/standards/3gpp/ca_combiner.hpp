@@ -2,7 +2,9 @@
 
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/dsp/fft.hpp>
+#include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 
+#include <span>
 #include <utility>
 
 namespace astrolabe::standards::threegpp {
@@ -40,11 +42,14 @@ namespace astrolabe::standards::threegpp {
 
 // Merge single-CC measurement results (`cc0`, `cc1`) with wideband aggregated RF metrics into
 // a unified 2CC MeasurementResult (prefixing per-CC metrics as CC0_* and CC1_*).
-[[nodiscard]] Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
-                                                          const CalibratedIqBurst& wide_burst,
-                                                          const MeasurementResult& cc0,
-                                                          const MeasurementResult& cc1,
-                                                          double aggregated_bw_hz,
-                                                          dsp::IFftBackend& fft);
+[[nodiscard]] Result<MeasurementResult> merge_2cc_results(
+    const std::string& standard_label,
+    const CalibratedIqBurst& wide_burst,
+    const MeasurementResult& cc0,
+    const MeasurementResult& cc1,
+    double aggregated_bw_hz,
+    std::span<const SemLimitSegment> agg_sem_segments,
+    dsp::IFftBackend& fft,
+    double aclr_limit_dbc = -30.0);
 
 } // namespace astrolabe::standards::threegpp

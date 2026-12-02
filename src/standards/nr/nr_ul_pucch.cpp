@@ -470,6 +470,14 @@ Result<MeasurementResult> analyze_nr_pucch(std::span<const ComplexF> iq,
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
     res.hw_gain_db = meta.hw_gain_db;
+    if (auto g = threegpp::demodulate_slot_grid(grid_spec, rx_ev->synced_slot, cfg.slot_idx, 0, fft)) {
+        constexpr std::array<std::size_t, 2> kShortSyms{{12, 13}};
+        const auto syms = (cfg.pucch_format == 0 || cfg.pucch_format == 2)
+                              ? std::span<const std::size_t>(kShortSyms)
+                              : std::span<const std::size_t>{};
+        res.rb_profile = threegpp::build_rb_power_profile(
+            *g, sc_start / 12, n_rb, static_cast<double>(cfg.grid.scs_khz), syms);
+    }
     res.spectrum = std::move(*spec_tr);
     res.constellation = std::move(rx_ev->const_pts);
     res.metrics = {

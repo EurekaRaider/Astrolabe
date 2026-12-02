@@ -84,19 +84,10 @@
         </tr>`;
       }).join('');
       tb.querySelectorAll('.row-click').forEach((row) => {
-        row.addEventListener('click', () => {
+        row.addEventListener('click', async () => {
           const id = row.dataset.inst;
-          if ([...$('ctx-select').options].some((o) => o.value === id)) {
-            state.ctx = id;
-            $('ctx-select').value = id;
-            $('res-ctx').textContent = id;
-            $('ctrl-ctx').textContent = id;
-            $('scpi-ctx').textContent = `[${id}] >`;
-          }
-          state.std = row.dataset.std || state.std;
-          state.historyId = null;
-          state.showingStitchedSpec = false;
-          A.syncStandardTabs();
+          const nextCtx = [...$('ctx-select').options].some((o) => o.value === id) ? id : state.ctx;
+          await A.selectContextAndStandard(nextCtx, row.dataset.std || state.std, null);
           A.goView('results');
         });
       });
@@ -123,7 +114,7 @@
         $(`kpi-val-${i}`).textContent = '--';
         $(`kpi-val-${i}`).style.color = 'var(--ink)';
       }
-      $('metrics-tbody').innerHTML = `<tr><td colspan="3" class="empty-state">${t('empty_result')}</td></tr>`;
+      $('metrics-tbody').innerHTML = `<tr><td colspan="3" class="empty-state">${escHtml(t('empty_result'))}</td></tr>`;
     } else {
       vp.textContent = r.pass ? 'PASS' : 'FAIL';
       vp.className = `verdict-pill mono ${r.pass ? 'pill-ok' : 'pill-danger'}`;
@@ -134,20 +125,28 @@
       const metrics = r.metrics || [];
       for (let i = 0; i < 4; i++) {
         const m = metrics[i];
+        const mFin = m && m.value !== null && Number.isFinite(Number(m.value));
         $(`kpi-lbl-${i + 1}`).textContent = m ? m.name : '--';
-        $(`kpi-val-${i + 1}`).textContent = m ? `${Number(m.value).toFixed(2)} ${m.unit || ''}`.trim() : '--';
-        $(`kpi-val-${i + 1}`).style.color = (i === 1 && m) ? (r.pass ? 'var(--ok)' : 'var(--danger)') : 'var(--ink)';
+        $(`kpi-val-${i + 1}`).textContent = mFin ? `${Number(m.value).toFixed(2)} ${m.unit || ''}`.trim() : '--';
+        $(`kpi-val-${i + 1}`).style.color = (i === 1 && mFin) ? (r.pass ? 'var(--ok)' : 'var(--danger)') : 'var(--ink)';
       }
-      $('metrics-tbody').innerHTML = metrics.map((m) => `
+      $('metrics-tbody').innerHTML = metrics.map((m) => {
+        const vTxt = (m && m.value !== null && Number.isFinite(Number(m.value))) ? Number(m.value).toFixed(4) : '--';
+        return `
         <tr>
           <td><strong>${escHtml(m.name)}</strong></td>
-          <td class="text-right">${Number(m.value).toFixed(4)}</td>
+          <td class="text-right">${vTxt}</td>
           <td class="faint">${escHtml(m.unit || '')}</td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
 
       const tr = r.traces || {};
-      $('spec-seg-pill').textContent = tr.spectrum_segments > 1 ? `${tr.spectrum_segments} Segments` : `${tr.spectrum_bins || 0} bins`;
+      if (state.showingStitchedSpec && state.spec) {
+        $('spec-seg-pill').textContent = `${state.spec.segments} Segments (Stitched)`;
+      } else {
+        $('spec-seg-pill').textContent = tr.spectrum_segments > 1 ? `${tr.spectrum_segments} Segments` : `${tr.spectrum_bins || 0} bins`;
+      }
       $('const-perf-pill').textContent = `${(tr.constellation_points || 0).toLocaleString()} pts`;
       $('time-meta-pill').textContent = `${(tr.timedomain_total_samples || 0).toLocaleString()} IQ → ${tr.timedomain_buckets || 0} buckets${tr.is_saturated ? ' · SATURATED!' : ''}`;
       $('time-meta-pill').className = `pill mono ${tr.is_saturated ? 'pill-danger' : 'pill-ok'}`;
@@ -155,11 +154,12 @@
 
     const hbox = $('history-list');
     if (!state.history.length) {
-      hbox.innerHTML = `<div class="empty-state">${t('empty_history')}</div>`;
+      hbox.innerHTML = `<div class="empty-state">${escHtml(t('empty_history'))}</div>`;
     } else {
       hbox.innerHTML = state.history.map((h) => {
         const ts = h.timestamp_ms ? new Date(h.timestamp_ms).toLocaleTimeString() : '';
-        return `<button type="button" class="history-btn" data-hid="${Number(h.id)}" data-std="${escHtml(h.standard)}">
+        const hid = Number(h.id);
+        return `<button type="button" class="history-btn" data-hid="${hid}" data-std="${escHtml(h.standard)}" data-active="${state.historyId === hid}">
           <div class="mono" style="min-width:0;">
             <div class="truncate" style="font-size:12px;"><span class="faint">${escHtml(ts)}</span> · ${escHtml(h.inst_id)} · <strong>${escHtml(h.standard)}</strong></div>
             <div class="truncate muted" style="font-size:11.5px;">${escHtml(h.headline || fmtFreq(h.center_freq_hz))}</div>
@@ -168,16 +168,15 @@
         </button>`;
       }).join('');
       hbox.querySelectorAll('.history-btn').forEach((b) => {
-        b.addEventListener('click', () => {
-          state.historyId = Number(b.dataset.hid);
-          state.std = b.dataset.std;
-          state.specZoom = null;
-          state.showingStitchedSpec = false;
-          A.syncStandardTabs();
+        b.addEventListener('click', async () => {
+          const clickedHid = Number(b.dataset.hid);
+          const nextHid = state.historyId === clickedHid ? null : clickedHid;
+          await A.selectContextAndStandard(state.ctx, b.dataset.std, nextHid);
           A.loadResultsAndTraces();
         });
       });
     }
+    if (A.renderCellularSection) A.renderCellularSection();
   }
 
   function setValIfIdle(id, val) {
@@ -188,28 +187,36 @@
   function renderControlPanel() {
     const s = state.instState;
     if (!s) return;
-    setValIfIdle('in-vsa-f', (s.vsa.center_freq_hz / 1e6).toFixed(3));
-    setValIfIdle('in-vsa-srate', (s.vsa.sample_rate_hz / 1e6).toFixed(3));
-    setValIfIdle('in-vsa-bw', (s.vsa.bandwidth_hz / 1e6).toFixed(3));
-    setValIfIdle('in-vsa-refl', s.vsa.ref_level_dbm);
-    setValIfIdle('in-vsa-time', (s.vsa.capture_time_s * 1e3).toFixed(3));
-    setValIfIdle('in-vsa-count', s.vsa.capture_count);
-    setValIfIdle('in-vsa-trig', s.vsa.trigger_source);
-    setValIfIdle('in-vsa-trig-lvl', s.vsa.trigger_level_dbm);
-    setValIfIdle('in-vsa-loss', s.vsa.path_loss_override_db !== null ? s.vsa.path_loss_override_db : '');
+    if (!state.vsaDirty) {
+      setValIfIdle('in-vsa-f', (s.vsa.center_freq_hz / 1e6).toFixed(3));
+      setValIfIdle('in-vsa-srate', (s.vsa.sample_rate_hz / 1e6).toFixed(3));
+      setValIfIdle('in-vsa-bw', (s.vsa.bandwidth_hz / 1e6).toFixed(3));
+      setValIfIdle('in-vsa-refl', s.vsa.ref_level_dbm);
+      setValIfIdle('in-vsa-time', (s.vsa.capture_time_s * 1e3).toFixed(3));
+      setValIfIdle('in-vsa-count', s.vsa.capture_count);
+      setValIfIdle('in-vsa-trig', s.vsa.trigger_source);
+      setValIfIdle('in-vsa-trig-lvl', s.vsa.trigger_level_dbm);
+      setValIfIdle('in-vsa-loss', s.vsa.path_loss_override_db !== null ? s.vsa.path_loss_override_db : '');
+      if ($('in-vsa-gain')) {
+        setValIfIdle('in-vsa-gain',
+          (s.vsa.hw_gain_override_db !== null && s.vsa.hw_gain_override_db !== undefined)
+            ? s.vsa.hw_gain_override_db : '');
+      }
+      setValIfIdle('in-vsa-ch', (s.vsa.channels || [0]).join(','));
+      if (document.activeElement !== $('chk-vsa-stitch')) $('chk-vsa-stitch').checked = s.vsa.stitch_mode !== 'OFF';
+      if (document.activeElement !== $('chk-vsa-again')) $('chk-vsa-again').checked = s.vsa.mask_auto_gain !== false;
+    }
     $('in-vsa-loss').placeholder = `AUTO (${Number(s.vsa.effective_loss_db).toFixed(2)} dB)`;
     if ($('in-vsa-gain')) {
-      setValIfIdle('in-vsa-gain',
-        (s.vsa.hw_gain_override_db !== null && s.vsa.hw_gain_override_db !== undefined)
-          ? s.vsa.hw_gain_override_db : '');
       const effRxG = (s.vsa.effective_rx_gain_db !== undefined) ? Number(s.vsa.effective_rx_gain_db).toFixed(2) : '--';
       $('in-vsa-gain').placeholder = `AUTO (${effRxG} dB)`;
     }
-    setValIfIdle('in-vsa-ch', (s.vsa.channels || [0]).join(','));
-    if (document.activeElement !== $('chk-vsa-stitch')) $('chk-vsa-stitch').checked = s.vsa.stitch_mode !== 'OFF';
-    if (document.activeElement !== $('chk-vsa-again')) $('chk-vsa-again').checked = s.vsa.mask_auto_gain !== false;
-    const curStdParams = (s.standard_params && s.standard_params[state.std]) || {};
-    setValIfIdle('in-rx-params', Object.entries(curStdParams).map(([k, v]) => `${k}=${v}`).join(';'));
+    const rxBuilder = $('rx-std-builder');
+    if (!state.rxParamsDirty && !(rxBuilder && rxBuilder.contains(document.activeElement))) {
+      const curStdParams = (s.standard_params && s.standard_params[state.std]) || {};
+      setValIfIdle('in-rx-params', Object.entries(curStdParams).map(([k, v]) => `${k}=${v}`).join(';'));
+    }
+    if (A.renderAllStandardBuilders) A.renderAllStandardBuilders(false);
     updateGuardrailPreview();
 
     setValIfIdle('in-vsg-f', (s.vsg.center_freq_hz / 1e6).toFixed(3));
@@ -302,7 +309,7 @@
     const box = $('cal-ver-list');
     const recs = state.calStatus.records || [];
     if (!recs.length) {
-      box.innerHTML = `<div class="empty-state">${t('empty_cal')}</div>`;
+      box.innerHTML = `<div class="empty-state">${escHtml(t('empty_cal'))}</div>`;
       return;
     }
     box.innerHTML = recs.map((r) => `
@@ -334,18 +341,19 @@
     const fd = state.fixtureData;
     const sel = $('sel-fix');
     const opts = fd.fixtures || ['DEFAULT'];
-    sel.innerHTML = opts.map((f) => `<option value="${escHtml(f)}" ${f === fd.selected_fixture ? 'selected' : ''}>${escHtml(f)}${f === fd.active_fixture ? ' ★' : ''}</option>`).join('');
+    const fHtml = opts.map((f) => `<option value="${escHtml(f)}">${escHtml(f)}${f === fd.active_fixture ? ' ★' : ''}</option>`).join('');
+    if (A.updateSelectSafely) A.updateSelectSafely(sel, fHtml, fd.selected_fixture || 'DEFAULT');
 
     const tb = $('loss-tbody');
     state.lossDraft.sort((a, b) => a.freq_hz - b.freq_hz);
     if (!state.lossDraft.length) {
-      tb.innerHTML = `<tr><td colspan="3" class="empty-state">${t('empty_loss')}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="3" class="empty-state">${escHtml(t('empty_loss'))}</td></tr>`;
     } else {
       tb.innerHTML = state.lossDraft.map((p, i) => `
         <tr>
           <td>${(p.freq_hz / 1e6).toFixed(2)}</td>
           <td>${Number(p.loss_db).toFixed(2)}</td>
-          <td class="text-right"><button type="button" data-dl="${i}" class="ctrl-write btn btn-ghost btn-sm danger" style="height:22px;padding:0 6px;">${t('btn_delete')}</button></td>
+          <td class="text-right"><button type="button" data-dl="${i}" class="ctrl-write btn btn-ghost btn-sm danger" style="height:22px;padding:0 6px;">${escHtml(t('btn_delete'))}</button></td>
         </tr>
       `).join('');
       tb.querySelectorAll('[data-dl]').forEach((b) => {

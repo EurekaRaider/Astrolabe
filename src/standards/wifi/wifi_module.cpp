@@ -181,6 +181,8 @@ Result<MeasurementResult> WifiModule::evaluate_stitched_mask(
     res.standard = "WIFI_" + wifi::wifi_standard_to_string(std) + "_MASK";
     res.pass = eval.pass;
     res.spectrum = trace;
+    res.spectrum.mask_segments =
+        wifi::build_wifi_spectral_mask_overlay(center_freq_hz, eval.reference_peak_dbm, std, *bw_res);
     res.metrics = {
         MetricEntry{"MASK_PASS", eval.pass ? 1.0 : 0.0, ""},
         MetricEntry{"MASK_MARGIN", eval.worst_margin_db, "dB"},

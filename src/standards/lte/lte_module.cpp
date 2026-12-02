@@ -74,6 +74,11 @@ Result<MeasurementResult> analyze_single_lte_cc(const CalibratedIqBurst& burst,
     if (burst.meta.num_channels == 0 || burst.channel_view(0).empty()) {
         return make_error(ErrorCode::InvalidArgument, "Empty IQ burst for LTE analysis");
     }
+    if (cfg.dir == LteLinkDir::Downlink) {
+        return make_error(ErrorCode::NotSupported,
+                          "LTE Downlink presets/channels are for VSG TX or stitched SEM/ACLR; "
+                          "VSA demodulates UL (PUSCH/PUCCH/PRACH/SRS)");
+    }
     const auto grid = make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, burst.meta.sample_rate_hz);
     const double target_fs = grid.sample_rate_hz();
     std::vector<ComplexF> resampled_buf;
@@ -125,6 +130,8 @@ public:
         if (!cfg0) return std::unexpected(cfg0.error());
         auto cfg1 = resolve_lte_config(params, "cc1.");
         if (!cfg1) return std::unexpected(cfg1.error());
+        cfg0->skip_single_cc_oob = true;
+        cfg1->skip_single_cc_oob = true;
 
         const double spacing = threegpp::compute_lte_2cc_spacing_hz(cfg0->bw.bw_mhz, cfg1->bw.bw_mhz);
         const auto [off0, off1] =
@@ -142,7 +149,11 @@ public:
         if (!res0) return std::unexpected(res0.error());
         auto res1 = analyze_single_lte_cc(*sub1, *cfg1, *fft_);
         if (!res1) return std::unexpected(res1.error());
-        return threegpp::merge_2cc_results("LTE_CA_2CC", burst, *res0, *res1, agg_bw, *fft_);
+        const auto segs = build_lte_sem_segments(std::min(agg_bw / 1e6, 20.0));
+        const double aclr_lim =
+            cfg0->aclr_limit_dbc.value_or(cfg1->aclr_limit_dbc.value_or(-30.0));
+        return threegpp::merge_2cc_results("LTE_CA_2CC", burst, *res0, *res1, agg_bw, segs, *fft_,
+                                           aclr_lim);
     }
 
 private:
@@ -222,16 +233,28 @@ SignalCharacteristics LteModule::signal_characteristics(const VsaConfig& vsa,
     sc.min_required_snr_db = 18.0;
     sc.required_evm_floor_db = -30.0;
 
-    if (auto cfg = resolve_lte_config(params)) {
-        sc.occupied_bw_hz = is_2cc_enabled(params) ? (2.0 * cfg->bw.occupied_bw_hz())
-                                                   : cfg->bw.occupied_bw_hz();
-        if (cfg->mod == threegpp::ModScheme::Qam256) {
-            sc.min_required_snr_db = 32.0;
-            sc.required_evm_floor_db = -36.0;
-        } else if (cfg->mod == threegpp::ModScheme::Qam64) {
-            sc.min_required_snr_db = 24.0;
-            sc.required_evm_floor_db = -32.0;
+    auto apply_mod_reqs = [&](threegpp::ModScheme m) {
+        if (m == threegpp::ModScheme::Qam256) {
+            sc.min_required_snr_db = std::max(sc.min_required_snr_db, 32.0);
+            sc.required_evm_floor_db = std::min(sc.required_evm_floor_db, -36.0);
+        } else if (m == threegpp::ModScheme::Qam64) {
+            sc.min_required_snr_db = std::max(sc.min_required_snr_db, 24.0);
+            sc.required_evm_floor_db = std::min(sc.required_evm_floor_db, -32.0);
         }
+    };
+    if (is_2cc_enabled(params)) {
+        auto c0 = resolve_lte_config(params, "cc0.");
+        auto c1 = resolve_lte_config(params, "cc1.");
+        if (c0 && c1) {
+            sc.occupied_bw_hz = c0->bw.occupied_bw_hz() + c1->bw.occupied_bw_hz();
+            apply_mod_reqs(c0->mod);
+            apply_mod_reqs(c1->mod);
+        }
+        return sc;
+    }
+    if (auto cfg = resolve_lte_config(params)) {
+        sc.occupied_bw_hz = cfg->bw.occupied_bw_hz();
+        apply_mod_reqs(cfg->mod);
     }
     return sc;
 }
@@ -240,33 +263,47 @@ Result<MeasurementResult> LteModule::evaluate_stitched_mask(const SpectrumTrace&
                                                             double center_freq_hz,
                                                             const ParameterMap& params) const {
     double bw_mhz = 20.0;
+    double aclr_lim = -30.0;
+    threegpp::AclrSpec aclr_spec;
     if (is_2cc_enabled(params)) {
         auto c0 = resolve_lte_config(params, "cc0.");
         auto c1 = resolve_lte_config(params, "cc1.");
         if (!c0) return std::unexpected(c0.error());
         if (!c1) return std::unexpected(c1.error());
+        aclr_lim = c0->aclr_limit_dbc.value_or(c1->aclr_limit_dbc.value_or(-30.0));
         const double sp = threegpp::compute_lte_2cc_spacing_hz(c0->bw.bw_mhz, c1->bw.bw_mhz);
         bw_mhz = (sp + 0.5 * (c0->bw.bw_hz() + c1->bw.bw_hz())) / 1e6;
+        aclr_spec.carrier_bw_hz = bw_mhz * 1e6;
+        aclr_spec.main_integ_bw_hz = 0.94 * bw_mhz * 1e6;
+        aclr_spec.adj_offset_hz = bw_mhz * 1e6;
+        aclr_spec.adj_integ_bw_hz = 0.94 * bw_mhz * 1e6;
+        aclr_spec.utra1_offset_hz = 0.5 * bw_mhz * 1e6 + 2.5e6;
+        aclr_spec.utra2_offset_hz = 0.5 * bw_mhz * 1e6 + 7.5e6;
     } else if (auto cfg = resolve_lte_config(params)) {
         bw_mhz = cfg->bw.bw_mhz;
+        aclr_lim = cfg->aclr_limit_dbc.value_or(-30.0);
+        aclr_spec = build_lte_aclr_spec(cfg->bw);
     } else {
         return std::unexpected(cfg.error());
     }
 
     const auto segs = build_lte_sem_segments(std::min(bw_mhz, 20.0));
-    const auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, bw_mhz * 1e6, segs);
-
-    threegpp::AclrSpec aclr_spec;
-    aclr_spec.carrier_bw_hz = bw_mhz * 1e6;
-    aclr_spec.main_integ_bw_hz = 0.9 * bw_mhz * 1e6;
-    aclr_spec.adj_offset_hz = bw_mhz * 1e6;
-    aclr_spec.adj_integ_bw_hz = 0.9 * bw_mhz * 1e6;
+    auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, bw_mhz * 1e6, segs);
+    if (eval.evaluated_points == 0) {
+        eval.pass = false;
+        eval.worst_margin_db = -999.0;
+    }
     const auto aclr = threegpp::evaluate_3gpp_aclr(trace, center_freq_hz, aclr_spec);
+    const bool aclr_ok = !aclr.available || (aclr.worst_adj_dbc <= aclr_lim);
 
     MeasurementResult res;
     res.standard = "LTE_MASK";
-    res.pass = eval.pass;
+    res.pass = eval.pass && aclr_ok;
     res.spectrum = trace;
+    if (eval.evaluated_points > 0) {
+        res.spectrum.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
+            res.spectrum, center_freq_hz, bw_mhz * 1e6, eval.reference_power_dbm, segs);
+    }
     res.metrics = {
         MetricEntry{"MASK_PASS", eval.pass ? 1.0 : 0.0, ""},
         MetricEntry{"MASK_MARGIN", eval.worst_margin_db, "dB"},
@@ -274,6 +311,9 @@ Result<MeasurementResult> LteModule::evaluate_stitched_mask(const SpectrumTrace&
         MetricEntry{"MASK_REF_PEAK", eval.reference_power_dbm, "dBm"},
         MetricEntry{"ACP_ADJ1", aclr.adj_lower_dbc, "dBc"},
         MetricEntry{"ACP_ADJ2", aclr.adj_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA1_LOWER_DBC", aclr.utra1_lower_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA1_UPPER_DBC", aclr.utra1_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_LIMIT_DBC", aclr_lim, "dBc"},
         MetricEntry{"STITCHED_SEGMENTS", static_cast<double>(trace.stitched_segments), ""},
     };
     return res;

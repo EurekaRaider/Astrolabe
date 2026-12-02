@@ -42,6 +42,9 @@ public:
     [[nodiscard]] virtual std::unique_ptr<IDemodulator> create_demodulator() const = 0;
     [[nodiscard]] virtual std::unique_ptr<IWaveformGenerator> create_waveform_generator() const = 0;
 
+    // O(1) capability query avoiding transient generator/FFT allocation on status endpoints.
+    [[nodiscard]] virtual bool supports_waveform_generation() const noexcept { return true; }
+
     // Declare signal-side characteristics (PAPR, occupied BW, min SNR, EVM floor requirement)
     // so HostEngine can verify hardware dynamic-range compatibility without coupling!
     [[nodiscard]] virtual SignalCharacteristics signal_characteristics(
@@ -54,6 +57,9 @@ public:
             .required_evm_floor_db = -20.0,
         };
     }
+
+    // Indicates whether evaluate_stitched_mask() is implemented by this standard.
+    [[nodiscard]] virtual bool supports_stitched_mask() const noexcept { return false; }
 
     // Optional hook: evaluate standard-specific Spectral Emission Mask on a stitched
     // multi-segment SpectrumTrace (enables <STD>:MASK:STITch? with zero SCPI coupling!).

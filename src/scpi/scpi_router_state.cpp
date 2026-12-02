@@ -328,11 +328,11 @@ Result<void> ScpiRouter::set_inst_standard_params(std::string_view inst_id,
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
         if (replace) {
-            ctx->standard_params[std_key] = params;
+            ParameterMap normalized;
+            merge_standard_param_map(normalized, params);
+            ctx->standard_params[std_key] = std::move(normalized);
         } else {
-            for (const auto& [k, v] : params) {
-                ctx->standard_params[std_key][k] = v;
-            }
+            merge_standard_param_map(ctx->standard_params[std_key], params);
         }
     }
     notify_change("standard_params", ctx->inst_id, std_key);

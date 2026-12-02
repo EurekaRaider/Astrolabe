@@ -317,6 +317,8 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
         trace.rbw_hz = 1.5 * psd_res->bin_spacing_hz;
         trace.power_dbm = psd_res->power_dbm;
         mask_eval = evaluate_wifi_spectral_mask(trace, burst.meta.center_freq_hz, fmt.std, fmt.bw);
+        trace.mask_segments = build_wifi_spectral_mask_overlay(
+            burst.meta.center_freq_hz, mask_eval.reference_peak_dbm, fmt.std, fmt.bw);
     }
 
     double evm_limit_db = -5.0;

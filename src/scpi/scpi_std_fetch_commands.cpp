@@ -21,10 +21,67 @@ void apply_kv_tokens(std::string_view arg, ParameterMap& pm) {
         tok = trim(tok);
         const auto eq = tok.find('=');
         if (eq == std::string::npos || eq == 0) continue;
-        const std::string k = trim(tok.substr(0, eq));
-        pm[k] = trim(tok.substr(eq + 1));
-        if (k.rfind("cc", 0) != 0) pm.erase("cc0." + k);
+        merge_standard_param_entry(pm, tok.substr(0, eq), tok.substr(eq + 1));
     }
+}
+
+Result<void> parse_mask_stitch_args(const ScpiCommand& cmd,
+                                    const IStandardModule& mod,
+                                    const VsaConfig& vsa_cfg,
+                                    ParameterMap& params,
+                                    double& span_hz_out,
+                                    double& rbw_hz_out) {
+    double bw_mhz = 0.0;
+    bool span_explicit = false;
+    rbw_hz_out = 100e3;
+    std::size_t pos_idx = 0;
+
+    for (const auto& a : cmd.args) {
+        if (a.find('=') != std::string::npos) {
+            apply_kv_tokens(a, params);
+            continue;
+        }
+        auto num = parse_double(a);
+        if (!num || !std::isfinite(*num) || *num <= 0.0 || *num > 10000.0e6) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid MASK:STITch numeric argument");
+        }
+        if (pos_idx == 0) {
+            if (*num > 10000.0) return make_error(ErrorCode::InvalidArgument, "bw_mhz out of range");
+            bw_mhz = *num;
+            if (!span_explicit) span_hz_out = bw_mhz * 1e6;
+        } else if (pos_idx == 1) {
+            if (*num > 10000.0) return make_error(ErrorCode::InvalidArgument, "span_mhz out of range");
+            span_hz_out = *num * 1e6;
+            span_explicit = true;
+        } else if (pos_idx == 2) {
+            rbw_hz_out = *num;
+        }
+        ++pos_idx;
+    }
+
+    if (pos_idx > 0) {
+        const std::string bw_str = (std::floor(bw_mhz) == bw_mhz)
+                                       ? std::to_string(static_cast<int>(bw_mhz))
+                                       : fmt_double(bw_mhz, 1);
+        merge_standard_param_entry(params, "bw", bw_str);
+    } else if (!span_explicit) {
+        double est_bw_hz = mod.signal_characteristics(vsa_cfg, params).occupied_bw_hz / 0.9;
+        bool is_2cc = false;
+        if (const auto ca_it = params.find("ca"); ca_it != params.end()) {
+            const std::string cu = to_upper(trim(ca_it->second));
+            is_2cc = (cu == "2CC" || cu == "ON" || cu == "2" || cu == "1" || cu == "TRUE");
+        }
+        if (!is_2cc) {
+            if (const auto bw_it = params.find("bw"); bw_it != params.end()) {
+                if (auto p_bw = parse_double(bw_it->second);
+                    p_bw && *p_bw > 0.0 && *p_bw <= 10000.0) {
+                    est_bw_hz = *p_bw * 1e6;
+                }
+            }
+        }
+        span_hz_out = std::min(1.2e9, std::max(80.0e6, est_bw_hz * 3.6));
+    }
+    return {};
 }
 
 std::string serialize_param_map(const ParameterMap& pm) {
@@ -90,7 +147,7 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
             if (cmd.args[i].find('=') != std::string::npos) {
                 apply_kv_tokens(cmd.args[i], pm);
             } else if (i < kPositionalConfKeys.size()) {
-                pm[std::string(kPositionalConfKeys[i])] = cmd.args[i];
+                merge_standard_param_entry(pm, kPositionalConfKeys[i], cmd.args[i]);
             }
         }
         return true;
@@ -104,39 +161,19 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
                 params = sp_it->second;
             }
         }
-        double bw_mhz = 80.0;
-        double span_hz = bw_mhz * 1e6;
-        bool span_explicit = false;
+        double span_hz = 80.0e6;
         double rbw_hz = 100e3;
-        std::size_t pos_idx = 0;
-        for (const auto& a : cmd.args) {
-            if (a.find('=') != std::string::npos) {
-                apply_kv_tokens(a, params);
-                continue;
-            }
-            auto num = parse_double(a);
-            if (!num) {
-                push_error(ctx, -104, num.error().message);
-                if (cmd.is_query) out = "ERROR";
-                return true;
-            }
-            if (pos_idx == 0) {
-                bw_mhz = *num;
-                if (!span_explicit) span_hz = bw_mhz * 1e6;
-            } else if (pos_idx == 1) {
-                span_hz = *num * 1e6;
-                span_explicit = true;
-            } else if (pos_idx == 2) {
-                rbw_hz = *num;
-            }
-            ++pos_idx;
+        const VsaConfig cur_vsa = get_vsa_config(ctx);
+        if (auto pr = parse_mask_stitch_args(cmd, *mod, cur_vsa, params, span_hz, rbw_hz); !pr) {
+            push_error(ctx, -222, pr.error().message);
+            if (cmd.is_query) out = "ERROR";
+            return true;
         }
-        params["bw"] = std::to_string(static_cast<int>(bw_mhz));
 
         auto res = ctx.is_global
                        ? engine_.run_stitched_mask(std_key, span_hz, rbw_hz, params)
-                       : engine_.run_stitched_mask_with_config(get_vsa_config(ctx), std_key,
-                                                               span_hz, rbw_hz, params);
+                       : engine_.run_stitched_mask_with_config(cur_vsa, std_key, span_hz, rbw_hz,
+                                                               params);
         if (!res) {
             push_error(ctx, -200, res.error().message);
             if (cmd.is_query) out = "ERROR";

@@ -301,6 +301,9 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
         trace.power_dbm = psd_res->power_dbm;
         mask_eval = evaluate_wifi_spectral_mask(
             trace, burst.meta.center_freq_hz, WifiStandard::Dot11b, WifiBandwidth::Bw20);
+        trace.mask_segments = build_wifi_spectral_mask_overlay(
+            burst.meta.center_freq_hz, mask_eval.reference_peak_dbm, WifiStandard::Dot11b,
+            WifiBandwidth::Bw20);
     }
 
     const auto rrc = dsp::build_rrc_taps(sps, 0.35, 12);

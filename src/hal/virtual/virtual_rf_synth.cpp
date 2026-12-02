@@ -5,6 +5,7 @@
 #include <astrolabe/hal/virtual/virtual_rf_device.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <numbers>
@@ -113,6 +114,88 @@ void mix_tx_exact_rate(std::span<ComplexF> out,
     }
 }
 
+constexpr int kUpHalf = 16;
+constexpr std::size_t kUpTaps = static_cast<std::size_t>(2 * kUpHalf + 1);
+constexpr std::size_t kUpPhases = 256;
+
+const std::array<float, kUpPhases * kUpTaps>& upsample_polyphase_table() {
+    static const auto table = []() {
+        std::array<float, kUpPhases * kUpTaps> poly{};
+        constexpr double cutoff = 0.485;
+        for (std::size_t p = 0; p < kUpPhases; ++p) {
+            const double frac = static_cast<double>(p) / static_cast<double>(kUpPhases);
+            double wsum = 0.0;
+            for (int m = -kUpHalf; m <= kUpHalf; ++m) {
+                const double d = static_cast<double>(m) - frac;
+                const double sinc = (std::abs(d) < 1e-12)
+                                        ? (2.0 * cutoff)
+                                        : (std::sin(2.0 * std::numbers::pi * cutoff * d) /
+                                           (std::numbers::pi * d));
+                const double w = 0.42 + 0.50 * std::cos(std::numbers::pi * d / kUpHalf) +
+                                 0.08 * std::cos(2.0 * std::numbers::pi * d / kUpHalf);
+                poly[p * kUpTaps + static_cast<std::size_t>(m + kUpHalf)] =
+                    static_cast<float>(sinc * w);
+                wsum += sinc * w;
+            }
+            if (std::abs(wsum) > 1e-12) {
+                const float inv = static_cast<float>(1.0 / wsum);
+                for (std::size_t k = 0; k < kUpTaps; ++k) poly[p * kUpTaps + k] *= inv;
+            }
+        }
+        return poly;
+    }();
+    return table;
+}
+
+void mix_tx_upsampled(std::span<ComplexF> out,
+                      const ComplexF* src_data,
+                      std::size_t tx_ch_len,
+                      std::uint64_t repeat_count,
+                      std::uint64_t max_tx_samp,
+                      double freq_diff,
+                      double tx_fs,
+                      double rx_fs,
+                      ComplexF h_scaled,
+                      const TxModulatorParams& mod) {
+    if (std::abs(freq_diff) > 0.48 * rx_fs + 0.5 * tx_fs) return;
+    const auto& poly = upsample_polyphase_table();
+    const double rate_ratio = tx_fs / rx_fs;
+    const double dphi_rx = 2.0 * std::numbers::pi * freq_diff / rx_fs;
+    const double step_re = std::cos(dphi_rx);
+    const double step_im = std::sin(dphi_rx);
+    const auto len_i64 = static_cast<std::int64_t>(tx_ch_len);
+    constexpr std::size_t kAnchor = 256;
+
+    for (std::size_t base = 0; base < out.size(); base += kAnchor) {
+        const double aph = dphi_rx * static_cast<double>(base);
+        double ore = std::cos(aph);
+        double oim = std::sin(aph);
+        const std::size_t end = std::min(out.size(), base + kAnchor);
+        for (std::size_t n = base; n < end; ++n) {
+            const double center_pos = static_cast<double>(n) * rate_ratio;
+            if (repeat_count > 0 && center_pos >= static_cast<double>(max_tx_samp)) return;
+            const auto c_idx = static_cast<std::int64_t>(std::floor(center_pos));
+            const double frac = center_pos - static_cast<double>(c_idx);
+            const auto p_idx = std::min<std::size_t>(
+                kUpPhases - 1, static_cast<std::size_t>(frac * static_cast<double>(kUpPhases)));
+            const float* taps = &poly[p_idx * kUpTaps];
+
+            ComplexF bb{0.0f, 0.0f};
+            for (int m = -kUpHalf; m <= kUpHalf; ++m) {
+                const auto wrapped =
+                    static_cast<std::size_t>(((c_idx + m) % len_i64 + len_i64) % len_i64);
+                bb += mod.apply(src_data[wrapped]) * taps[static_cast<std::size_t>(m + kUpHalf)];
+            }
+            const ComplexF rot(static_cast<float>(ore), static_cast<float>(oim));
+            out[n] += (bb * h_scaled) * rot;
+            const double nre = ore * step_re - oim * step_im;
+            const double nim = ore * step_im + oim * step_re;
+            ore = nre;
+            oim = nim;
+        }
+    }
+}
+
 void mix_tx_resampled(std::span<ComplexF> out,
                       const ComplexF* src_data,
                       std::size_t tx_ch_len,
@@ -123,6 +206,11 @@ void mix_tx_resampled(std::span<ComplexF> out,
                       double rx_fs,
                       ComplexF h_scaled,
                       const TxModulatorParams& mod) {
+    if (tx_fs < rx_fs) {
+        mix_tx_upsampled(out, src_data, tx_ch_len, repeat_count, max_tx_samp, freq_diff, tx_fs,
+                         rx_fs, h_scaled, mod);
+        return;
+    }
     const double rate_ratio = tx_fs / rx_fs;
     const double dphi_tx = 2.0 * std::numbers::pi * freq_diff / tx_fs;
     const double step_re = std::cos(dphi_tx);

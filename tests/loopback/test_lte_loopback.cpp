@@ -150,7 +150,16 @@ void test_lte_pucch_prach_srs_dl_and_2cc(LteTestRig& rig) {
     const auto st_out = rig.router->execute_line("LTE:MASK:STIT? 20,70,100e3");
     CHECK(st_out.has_value() && st_out->find(",1,") != std::string::npos);
 
+    // 0-arg & preset-configured LTE:MASK:STIT? + extreme BW overflow rejection
+    (void)rig.router->execute_line("LTE:PRES RMC_A5-7");
+    const auto st_zero_arg = rig.router->execute_line("LTE:MASK:STIT?");
+    CHECK(st_zero_arg.has_value() && st_zero_arg->find(",1,") != std::string::npos);
+    const auto st_bad_bw = rig.router->execute_line("LTE:MASK:STIT? 1e20");
+    CHECK(st_bad_bw.has_value() && *st_bad_bw == "ERROR");
+    (void)rig.router->execute_line("*CLS");
+
     // Intra-band Contiguous 2CC Carrier Aggregation (20 MHz + 20 MHz = ~40 MHz)
+    (void)rig.router->execute_line("VSG:POW -5.0; :VSA:REFL 5.0");
     (void)rig.router->execute_line(
         "VSG:PLAY:STAT ON,LTE,\"ca=2cc;cc0.bw=20;cc0.mod=64QAM;cc1.bw=20;cc1.mod=16QAM\"");
     (void)rig.router->execute_line(
@@ -159,11 +168,63 @@ void test_lte_pucch_prach_srs_dl_and_2cc(LteTestRig& rig) {
         ":LTE:CC1:BW 20; :LTE:CC1:PUSCh:MOD 16QAM; :LTE:INIT");
     auto ca_res = rig.engine->last_result("LTE");
     CHECK(ca_res.has_value() && ca_res->pass);
+    CHECK(ASTROLABE_METRIC(ca_res, "MASK_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca_res, "CC0_CRC_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca_res, "CC1_CRC_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca_res, "EVM_RMS_PCT", g_failures) < 2.5);
     CHECK(ASTROLABE_METRIC(ca_res, "OBW_HZ", g_failures) > 35.0e6);
     CHECK(ca_res->find_metric("ACP_ADJ1") != nullptr);
+
+    // High-power +23 dBm (3GPP UE PC3 max output) 2CC CalibratedIqBurst SEM & CRC check
+    {
+        const ParameterMap ca_pm{
+            {"ca", "2CC"}, {"cc0.bw", "20"}, {"cc0.mod", "64QAM"}, {"cc1.bw", "20"}, {"cc1.mod", "16QAM"}};
+        auto ca_wf = gen->generate(ca_pm);
+        CHECK(ca_wf.has_value());
+        if (ca_wf) {
+            CalibratedIqBurst hi_burst;
+            hi_burst.meta.center_freq_hz = 1950e6;
+            hi_burst.meta.sample_rate_hz = ca_wf->sample_rate_hz;
+            hi_burst.meta.num_channels = 1;
+            hi_burst.meta.samples_per_channel = ca_wf->samples.size();
+            const float scale_23dbm = std::pow(10.0f, 23.0f / 20.0f);
+            hi_burst.samples.resize(ca_wf->samples.size());
+            for (std::size_t i = 0; i < ca_wf->samples.size(); ++i) {
+                hi_burst.samples[i] = ca_wf->samples[i] * scale_23dbm;
+            }
+            auto hi_res = standards::create_lte_module()->create_demodulator()->analyze(hi_burst, ca_pm);
+            CHECK(hi_res.has_value() && hi_res->pass);
+            CHECK(ASTROLABE_METRIC(hi_res, "MASK_PASS", g_failures) == 1.0);
+        }
+    }
+
+    // 2CC -> 1CC switch WITHOUT *RST, plus DL preset (ETM_3.1) -> UL PUSCH transition WITHOUT *RST
+    (void)rig.router->execute_line("VSG:POW -10.0; :VSA:REFL 0.0");
+    (void)rig.router->execute_line("LTE:PRES ETM_3.1");
+    (void)rig.router->execute_line("VSG:PLAY:STAT ON,LTE,\"preset=RMC_A3-4\"");
+    (void)rig.router->execute_line(
+        "VSA:SRAT 30.72e6; :VSA:BW 20e6; :LTE:CA 1CC; "
+        ":LTE:BW 5; :LTE:PUSCh:MCS 4; :LTE:PUSCh:MOD QPSK; :LTE:PUSCh:RB 0,25; :LTE:INIT");
+    auto back_1cc = rig.engine->last_result("LTE");
+    CHECK(back_1cc.has_value() && back_1cc->pass);
+    CHECK(ASTROLABE_METRIC(back_1cc, "CRC_PASS", g_failures) == 1.0);
+
+    // 1CC PUCCH (rb_num=1) -> 2CC (20+20 MHz, no explicit cc#.rb_num) -> 2CC -> Preset WITHOUT *RST
+    (void)rig.router->execute_line("LTE:CONF ch=pucch,bw=20,rb_start=0,rb_num=1");
+    (void)rig.router->execute_line(
+        "VSG:PLAY:STAT ON,LTE,\"ca=2cc;cc0.bw=20;cc0.mod=64QAM;cc1.bw=20;cc1.mod=64QAM\"");
+    (void)rig.router->execute_line(
+        "VSA:SRAT 61.44e6; :VSA:BW 50e6; :LTE:CA 2CC; :LTE:CC0:BW 20; :LTE:CC0:PUSCh:MOD 64QAM; "
+        ":LTE:CC1:BW 20; :LTE:CC1:PUSCh:MOD 64QAM; :LTE:INIT");
+    auto ca_after_pucch = rig.engine->last_result("LTE");
+    CHECK(ca_after_pucch.has_value() && ca_after_pucch->pass);
+    CHECK(ASTROLABE_METRIC(ca_after_pucch, "CC0_CRC_PASS", g_failures) == 1.0);
+
+    (void)rig.router->execute_line("VSG:PLAY:STAT ON,LTE,\"preset=RMC_A5-7\"");
+    (void)rig.router->execute_line("VSA:SRAT 30.72e6; :VSA:BW 20e6; :LTE:PRES RMC_A5-7; :LTE:INIT");
+    auto preset_after_2cc = rig.engine->last_result("LTE");
+    CHECK(preset_after_2cc.has_value() && preset_after_2cc->pass);
+    CHECK(ASTROLABE_METRIC(preset_after_2cc, "CRC_PASS", g_failures) == 1.0);
 
     // Negative / boundary validation checks (NaN/Inf, RB overflow, short capture)
     CHECK(!gen->generate({{"srate", "nan"}}).has_value());

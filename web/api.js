@@ -19,6 +19,7 @@
   function showDriveAlert(code, message) {
     const banner = $('drive-alert-banner');
     if (!banner) return;
+    state.lastDriveAlertCode = code;
     const isUnder = (code === 'SIGNAL_UNDERDRIVEN');
     banner.dataset.kind = isUnder ? 'under' : 'over';
     $('drive-alert-pill').textContent = code;
@@ -31,6 +32,7 @@
   }
 
   function clearDriveAlert() {
+    state.lastDriveAlertCode = '';
     const banner = $('drive-alert-banner');
     if (banner) banner.classList.add('hidden');
   }
@@ -250,22 +252,54 @@
     }
   }
 
+  function updateSelectSafely(sel, newHtml, targetVal) {
+    if (!sel) return;
+    if (document.activeElement !== sel && sel.innerHTML !== newHtml) {
+      sel.innerHTML = newHtml;
+    }
+    if (targetVal !== undefined && [...sel.options].some((o) => o.value === targetVal)) {
+      sel.value = targetVal;
+    }
+  }
+
+  async function selectContextAndStandard(nextCtx, nextStd, historyId = null) {
+    const ctxChanged = Boolean(nextCtx && nextCtx !== state.ctx);
+    const stdChanged = Boolean(nextStd && nextStd !== state.std);
+    state.historyId = historyId;
+    state.specZoom = null;
+    state.showingStitchedSpec = false;
+    if ($('btn-spec-zoom-reset')) $('btn-spec-zoom-reset').classList.add('hidden');
+    if (ctxChanged) {
+      state.ctx = nextCtx;
+      state.vsaDirty = false;
+      state.rxParamsDirty = false;
+      if ($('ctx-select')) $('ctx-select').value = state.ctx;
+      $('res-ctx').textContent = state.ctx;
+      $('ctrl-ctx').textContent = state.ctx;
+      $('scpi-ctx').textContent = `[${state.ctx}] >`;
+      await loadInstState();
+    }
+    if (stdChanged) {
+      state.std = nextStd;
+      state.rxParamsDirty = false;
+    }
+    syncStandardTabs();
+    A.renderControlPanel();
+  }
+
   function syncContextDropdown() {
     if (!state.info) return;
     const sel = $('ctx-select');
     const prev = state.ctx;
     const eps = state.info.inst_contexts || state.info.instances || [{ inst_id: 'GLOBAL', physical_channels: [], bound_port: 0 }];
-    sel.innerHTML = eps.map((ep) => {
+    const html = eps.map((ep) => {
       const chArr = ep.physical_channels || ep.channels || [];
       const chTxt = chArr.length ? ` · CH${chArr.map(Number).join('+')}` : '';
       return `<option value="${escHtml(ep.inst_id)}">${escHtml(ep.inst_id)}${escHtml(chTxt)}</option>`;
     }).join('');
-    if ([...sel.options].some((o) => o.value === prev)) {
-      sel.value = prev;
-    } else {
-      state.ctx = 'GLOBAL';
-      sel.value = 'GLOBAL';
-    }
+    const validPrev = eps.some((ep) => ep.inst_id === prev);
+    state.ctx = validPrev ? prev : 'GLOBAL';
+    updateSelectSafely(sel, html, state.ctx);
     $('res-ctx').textContent = state.ctx;
     $('ctrl-ctx').textContent = state.ctx;
     $('scpi-ctx').textContent = `[${state.ctx}] >`;
@@ -279,8 +313,8 @@
       for (let i = 1; i <= maxPorts; i++) {
         portOpts.push(`PORT${i}`, `VSA${i}`, `VSG${i}`);
       }
-      portSel.innerHTML = portOpts.map((p) => `<option value="${p}">${p}</option>`).join('');
-      if (portOpts.includes(prevPort)) portSel.value = prevPort;
+      const pHtml = portOpts.map((p) => `<option value="${p}">${p}</option>`).join('');
+      updateSelectSafely(portSel, pHtml, portOpts.includes(prevPort) ? prevPort : 'PORT1');
     }
   }
 
@@ -296,37 +330,31 @@
       return `<button type="button" class="std-btn seg-item" data-std="${pfx}" data-active="${s.prefix === state.std}">${pfx}</button>`;
     }).join('');
     grp.querySelectorAll('.std-btn').forEach((b) => {
-      b.addEventListener('click', () => {
-        state.std = b.dataset.std;
-        if ($('in-rx-std')) $('in-rx-std').value = state.std;
-        state.historyId = null;
-        state.specZoom = null;
-        state.showingStitchedSpec = false;
-        $('btn-spec-zoom-reset').classList.add('hidden');
-        grp.querySelectorAll('.std-btn').forEach((x) => x.dataset.active = String(x.dataset.std === state.std));
-        A.renderControlPanel();
+      b.addEventListener('click', async () => {
+        await selectContextAndStandard(state.ctx, b.dataset.std, null);
         loadResultsAndTraces();
       });
     });
 
-    // Also update VSA & VSG standard selectors
-    const stdOptionsHtml = stds.map((s) => {
-      const pfx = escHtml(s.prefix);
-      return `<option value="${pfx}">${pfx}</option>`;
-    }).join('');
-    const rxSel = $('in-rx-std');
-    if (rxSel) {
-      rxSel.innerHTML = stdOptionsHtml;
-      if ([...rxSel.options].some((o) => o.value === state.std)) rxSel.value = state.std;
-    }
+    const rxHtml = stds.map((s) => `<option value="${escHtml(s.prefix)}">${escHtml(s.prefix)}</option>`).join('');
+    updateSelectSafely($('in-rx-std'), rxHtml, state.std);
+
+    const txStds = stds.filter((s) => s.has_waveform_gen !== false);
+    const txHtml = txStds.map((s) => `<option value="${escHtml(s.prefix)}">${escHtml(s.prefix)}</option>`).join('');
     const wfSel = $('in-wf-std');
-    const curWf = wfSel.value;
-    wfSel.innerHTML = stdOptionsHtml;
-    if ([...wfSel.options].some((o) => o.value === curWf)) wfSel.value = curWf;
+    const curWf = wfSel && txStds.some((s) => s.prefix === wfSel.value)
+      ? wfSel.value
+      : (txStds[0] ? txStds[0].prefix : 'GPRF');
+    updateSelectSafely(wfSel, txHtml, curWf);
+
+    if ($('btn-mask-stitch') && A.stdSupportsMaskStitch) {
+      $('btn-mask-stitch').disabled = !state.unlocked || !A.stdSupportsMaskStitch(state.std);
+    }
+    if (A.renderAllStandardBuilders) A.renderAllStandardBuilders(false);
   }
 
 
   Object.assign(A, {
-    authHeaders, showDriveAlert, clearDriveAlert, apiJson, apiBinary, decodeSpectrumBin, decodeTimeDomainBin, decodeConstellationBin, loadInfoAndStations, loadInstState, loadResultsAndTraces, loadCalibrationAndFixtures, syncContextDropdown, syncStandardTabs
+    authHeaders, showDriveAlert, clearDriveAlert, apiJson, apiBinary, decodeSpectrumBin, decodeTimeDomainBin, decodeConstellationBin, loadInfoAndStations, loadInstState, loadResultsAndTraces, loadCalibrationAndFixtures, updateSelectSafely, selectContextAndStandard, syncContextDropdown, syncStandardTabs
   });
 })();

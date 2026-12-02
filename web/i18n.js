@@ -69,7 +69,28 @@
       empty_err: '0,"No error" — 错误队列为空',
       btn_activate: '热切换', btn_delete: '删除', log_on: '开启日志', log_off: '关闭日志',
       drag_zoom: '拖拽选区可缩放 · 悬停读数', hover_time: '悬停读取时间 / 峰值 / 平均包络',
-      no_const: '当前制式未产生解调星座点'
+      no_const: '当前制式未产生解调星座点',
+      btn_mask_line: '模板线',
+      plot_rb: 'RB 频域功率与带内杂散 (Resource Blocks)',
+      plot_aclr: '邻道泄漏比 (3GPP ACLR)',
+      hover_rb: '悬停查看 RB 编号 / 分配状态 / 相对功率',
+      no_rb_profile: '当前信道或模板测试无 OFDM RB 网格分布',
+      no_aclr: '当前测量未包含邻道 ACLR 指标',
+      aclr_need_span: '采样跨度不足 · 点「分段模板」测邻道',
+      ca_split_hd: '双载波聚合分项对比 (2CC Carrier Aggregation)',
+      ca_cc_lbl: '分量载波', ca_pwr: '载波功率', ca_ferr: '频偏', ca_obw: '99% 带宽',
+      ca_contig_tag: '2CC 带内连续聚合',
+      rb_alloc: '已分配', rb_unalloc: '未分配', aclr_worst: '最差邻道',
+      sb_custom: '自定义 (NONE)', sb_1cc: '1CC 单载波', sb_2cc: '2CC 连续载波聚合',
+      sb_ca: '载波聚合', sb_duplex: '双工模式', sb_dir: '链路方向', sb_preset: '3GPP 标准模板',
+      sb_ch: '物理信道', sb_bw: '信道带宽', sb_scs: '子载波间隔', sb_wf: '波形体制',
+      sb_mod: '调制阶数', sb_mcs: 'MCS 编码', sb_rb0: '起始 RB', sb_rblen: 'RB 数量',
+      sb_pucch_fmt: 'PUCCH 格式', sb_uci_bits: 'UCI 比特数',
+      sb_prach_fmt: 'PRACH 格式', sb_prach_idx: '前导码索引', sb_srs_comb: 'SRS 梳齿',
+      sb_auto_srbw: '匹配采样率/带宽', sb_sync_rx: '同步至 VSA 解调',
+      sb_dl_tx_only: '下行 (DL) 波形仅供 VSG 发射或分段模板测试，VSA 仅解调上行 (UL)',
+      sb_dl_mask_synced: '已同步下行频点与带宽参数至 VSA（可前往结果页运行「分段模板」测试）',
+      sb_synced_ok: '已将发射制式、频点、上行参数与推荐采样率同步至 VSA'
     },
     en: {
       nav_overview: 'Overview', nav_results: 'Results & Signals', nav_control: 'Control',
@@ -137,7 +158,28 @@
       empty_err: '0,"No error" — Queue is clean',
       btn_activate: 'Activate', btn_delete: 'Remove', log_on: 'Enable', log_off: 'Disable',
       drag_zoom: 'Drag to zoom · Hover to inspect', hover_time: 'Hover to inspect Time / Peak / Avg',
-      no_const: 'No demodulated constellation symbols for this standard'
+      no_const: 'No demodulated constellation symbols for this standard',
+      btn_mask_line: 'Mask Limit',
+      plot_rb: 'Resource Block Power & In-Band Emissions',
+      plot_aclr: '3GPP Adjacent Channel Leakage (ACLR)',
+      hover_rb: 'Hover to inspect RB index / allocation / dBc',
+      no_rb_profile: 'No OFDM RB grid profile for this channel / mask run',
+      no_aclr: 'No ACLR metrics in current result',
+      aclr_need_span: 'Narrow span · Run Mask Stitch for ACLR',
+      ca_split_hd: '2CC Carrier Aggregation Per-Carrier Breakdown',
+      ca_cc_lbl: 'Component Carrier', ca_pwr: 'Power', ca_ferr: 'Freq Err', ca_obw: '99% OBW',
+      ca_contig_tag: '2CC Intra-band Contiguous',
+      rb_alloc: 'Alloc', rb_unalloc: 'Unalloc', aclr_worst: 'Worst',
+      sb_custom: 'Custom (NONE)', sb_1cc: '1CC Single', sb_2cc: '2CC Contig CA',
+      sb_ca: 'Carrier Mode', sb_duplex: 'Duplex', sb_dir: 'Link Dir', sb_preset: '3GPP Preset',
+      sb_ch: 'Channel', sb_bw: 'Bandwidth', sb_scs: 'SCS (kHz)', sb_wf: 'Waveform',
+      sb_mod: 'Modulation', sb_mcs: 'MCS', sb_rb0: 'RB Start', sb_rblen: 'RB Len',
+      sb_pucch_fmt: 'PUCCH Fmt', sb_uci_bits: 'UCI Bits',
+      sb_prach_fmt: 'PRACH Fmt', sb_prach_idx: 'Preamble Idx', sb_srs_comb: 'SRS Comb',
+      sb_auto_srbw: 'Auto VSA SR/BW', sb_sync_rx: 'Sync to VSA RX',
+      sb_dl_tx_only: 'Downlink (DL) is for VSG TX or Mask Stitch; VSA demodulates Uplink (UL)',
+      sb_dl_mask_synced: 'Synced DL frequency & bandwidth to VSA (ready for Mask Stitch)',
+      sb_synced_ok: 'Synced TX frequency, UL parameters, and sample rate to VSA'
     }
   };
 
@@ -172,6 +214,14 @@
     specZoom: null, // { startHz, stopHz }
     specDrag: null,
     specHover: -1,
+    showingStitchedSpec: false,
+    showMaskOverlay: true,
+    rbHover: -1,
+    vsaDirty: false,
+    rxParamsDirty: false,
+    lastDriveAlertCode: '',
+    lastCalSatReport: null,
+    lastArbNote: '',
     constData: null,
     timeData: null,
     timeHover: -1,
@@ -230,13 +280,24 @@
     $('scpi-in').placeholder = t('scpi_ph');
     $('lang-zh').dataset.active = String(state.lang === 'zh');
     $('lang-en').dataset.active = String(state.lang === 'en');
+    if (state.lastDriveAlertCode && $('drive-alert-banner') && !$('drive-alert-banner').classList.contains('hidden')) {
+      A.showDriveAlert(state.lastDriveAlertCode, $('drive-alert-msg').textContent);
+    }
+    if (state.lastCalSatReport && A.formatCalSatMessage && $('cal-rep')) {
+      $('cal-rep').textContent = A.formatCalSatMessage(state.lastCalSatReport);
+    }
     syncLockUI();
     A.renderOverview();
     A.renderResultPanel();
     A.renderControlPanel();
+    if (A.renderAllStandardBuilders) A.renderAllStandardBuilders(true);
     A.renderCalPanel();
     A.renderFixtureTable();
     A.renderDiagnostics();
+    if (state.lastArbNote && $('par-arb-note')) {
+      $('par-arb-note').textContent = state.lastArbNote;
+      $('par-arb-note').style.color = 'var(--ok)';
+    }
     requestAnimationFrame(A.drawVisibleCanvases);
   }
 
@@ -273,6 +334,9 @@
       banner.classList.remove('hidden');
     }
     document.querySelectorAll('.ctrl-write').forEach((el) => { el.disabled = !state.unlocked; });
+    if ($('btn-mask-stitch') && A.stdSupportsMaskStitch) {
+      $('btn-mask-stitch').disabled = !state.unlocked || !A.stdSupportsMaskStitch(state.std);
+    }
   }
 
   function openUnlockModal() {

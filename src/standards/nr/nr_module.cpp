@@ -82,6 +82,11 @@ Result<MeasurementResult> analyze_single_nr_cc(const CalibratedIqBurst& burst,
     if (burst.meta.num_channels == 0 || burst.channel_view(0).empty()) {
         return make_error(ErrorCode::InvalidArgument, "Empty IQ burst for NR5G analysis");
     }
+    if (cfg.dir == NrLinkDir::Downlink) {
+        return make_error(ErrorCode::NotSupported,
+                          "NR5G Downlink presets/channels are for VSG TX or stitched SEM/ACLR; "
+                          "VSA demodulates UL (PUSCH/PUCCH/PRACH/SRS)");
+    }
     const auto grid = make_nr_slot_grid(cfg.grid, burst.meta.sample_rate_hz);
     const double target_fs = grid.sample_rate_hz();
     std::vector<ComplexF> resampled_buf;
@@ -139,6 +144,8 @@ public:
         if (!cfg0) return std::unexpected(cfg0.error());
         auto cfg1 = resolve_nr_config(params, "cc1.");
         if (!cfg1) return std::unexpected(cfg1.error());
+        cfg0->skip_single_cc_oob = true;
+        cfg1->skip_single_cc_oob = true;
 
         const double max_scs =
             static_cast<double>(std::max(cfg0->grid.scs_khz, cfg1->grid.scs_khz));
@@ -159,7 +166,15 @@ public:
         if (!res0) return std::unexpected(res0.error());
         auto res1 = analyze_single_nr_cc(*sub1, *cfg1, *fft_);
         if (!res1) return std::unexpected(res1.error());
-        return threegpp::merge_2cc_results("NR5G_CA_2CC", burst, *res0, *res1, agg_bw, *fft_);
+        const auto segs = build_nr_fr1_sem_segments(agg_bw / 1e6);
+        const double def_lim =
+            (cfg0->power_class == NrPowerClass::Pc2_26dBm ||
+             cfg1->power_class == NrPowerClass::Pc2_26dBm)
+                ? -31.0
+                : -30.0;
+        const double aclr_lim = cfg0->aclr_limit_dbc.value_or(cfg1->aclr_limit_dbc.value_or(def_lim));
+        return threegpp::merge_2cc_results("NR5G_CA_2CC", burst, *res0, *res1, agg_bw, segs, *fft_,
+                                           aclr_lim);
     }
 
 private:
@@ -243,19 +258,31 @@ SignalCharacteristics NrModule::signal_characteristics(const VsaConfig& vsa,
     sc.min_required_snr_db = 18.0;
     sc.required_evm_floor_db = -30.0;
 
+    auto apply_mod_reqs = [&](threegpp::ModScheme m) {
+        if (m == threegpp::ModScheme::Qam256) {
+            sc.min_required_snr_db = std::max(sc.min_required_snr_db, 32.0);
+            sc.required_evm_floor_db = std::min(sc.required_evm_floor_db, -36.0);
+        } else if (m == threegpp::ModScheme::Qam64) {
+            sc.min_required_snr_db = std::max(sc.min_required_snr_db, 24.0);
+            sc.required_evm_floor_db = std::min(sc.required_evm_floor_db, -32.0);
+        }
+    };
+    if (is_nr_2cc(params)) {
+        auto c0 = resolve_nr_config(params, "cc0.");
+        auto c1 = resolve_nr_config(params, "cc1.");
+        if (c0 && c1) {
+            sc.occupied_bw_hz = c0->grid.occupied_bw_hz() + c1->grid.occupied_bw_hz();
+            apply_mod_reqs(c0->mod);
+            apply_mod_reqs(c1->mod);
+        }
+        return sc;
+    }
     if (auto cfg = resolve_nr_config(params)) {
-        if (cfg->transform_precoding && !is_nr_2cc(params)) {
+        if (cfg->transform_precoding) {
             sc.papr_db = (cfg->mod == threegpp::ModScheme::Pi2Bpsk) ? 6.0 : 8.5;
         }
-        sc.occupied_bw_hz = is_nr_2cc(params) ? (2.0 * cfg->grid.occupied_bw_hz())
-                                              : cfg->grid.occupied_bw_hz();
-        if (cfg->mod == threegpp::ModScheme::Qam256) {
-            sc.min_required_snr_db = 32.0;
-            sc.required_evm_floor_db = -36.0;
-        } else if (cfg->mod == threegpp::ModScheme::Qam64) {
-            sc.min_required_snr_db = 24.0;
-            sc.required_evm_floor_db = -32.0;
-        }
+        sc.occupied_bw_hz = cfg->grid.occupied_bw_hz();
+        apply_mod_reqs(cfg->mod);
     }
     return sc;
 }
@@ -264,36 +291,56 @@ Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& 
                                                            double center_freq_hz,
                                                            const ParameterMap& params) const {
     double bw_mhz = 100.0;
+    double aclr_lim = -30.0;
+    threegpp::AclrSpec aclr_spec;
     if (is_nr_2cc(params)) {
         auto c0 = resolve_nr_config(params, "cc0.");
         auto c1 = resolve_nr_config(params, "cc1.");
         if (!c0) return std::unexpected(c0.error());
         if (!c1) return std::unexpected(c1.error());
+        const double def_lim =
+            (c0->power_class == NrPowerClass::Pc2_26dBm ||
+             c1->power_class == NrPowerClass::Pc2_26dBm)
+                ? -31.0
+                : -30.0;
+        aclr_lim = c0->aclr_limit_dbc.value_or(c1->aclr_limit_dbc.value_or(def_lim));
         const double max_scs =
             static_cast<double>(std::max(c0->grid.scs_khz, c1->grid.scs_khz));
         const double sp = threegpp::compute_nr_fr1_2cc_spacing_hz(
             static_cast<double>(c0->grid.bw_mhz), static_cast<double>(c1->grid.bw_mhz), max_scs);
         bw_mhz = (sp + 0.5 * (c0->grid.bw_hz() + c1->grid.bw_hz())) / 1e6;
+        aclr_spec.carrier_bw_hz = bw_mhz * 1e6;
+        aclr_spec.main_integ_bw_hz = 0.95 * bw_mhz * 1e6;
+        aclr_spec.adj_offset_hz = bw_mhz * 1e6;
+        aclr_spec.adj_integ_bw_hz = 0.95 * bw_mhz * 1e6;
+        aclr_spec.utra1_offset_hz = 0.5 * bw_mhz * 1e6 + 2.5e6;
+        aclr_spec.utra2_offset_hz = 0.5 * bw_mhz * 1e6 + 7.5e6;
     } else if (auto cfg = resolve_nr_config(params)) {
         bw_mhz = static_cast<double>(cfg->grid.bw_mhz);
+        aclr_lim = cfg->aclr_limit_dbc.value_or(
+            cfg->power_class == NrPowerClass::Pc2_26dBm ? -31.0 : -30.0);
+        aclr_spec = build_nr_aclr_spec(cfg->grid);
     } else {
         return std::unexpected(cfg.error());
     }
 
     const auto segs = build_nr_fr1_sem_segments(bw_mhz);
-    const auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, bw_mhz * 1e6, segs);
-
-    threegpp::AclrSpec aclr_spec;
-    aclr_spec.carrier_bw_hz = bw_mhz * 1e6;
-    aclr_spec.main_integ_bw_hz = 0.95 * bw_mhz * 1e6;
-    aclr_spec.adj_offset_hz = bw_mhz * 1e6;
-    aclr_spec.adj_integ_bw_hz = 0.95 * bw_mhz * 1e6;
+    auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, bw_mhz * 1e6, segs);
+    if (eval.evaluated_points == 0) {
+        eval.pass = false;
+        eval.worst_margin_db = -999.0;
+    }
     const auto aclr = threegpp::evaluate_3gpp_aclr(trace, center_freq_hz, aclr_spec);
+    const bool aclr_ok = !aclr.available || (aclr.worst_adj_dbc <= aclr_lim);
 
     MeasurementResult res;
     res.standard = "NR5G_MASK";
-    res.pass = eval.pass;
+    res.pass = eval.pass && aclr_ok;
     res.spectrum = trace;
+    if (eval.evaluated_points > 0) {
+        res.spectrum.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
+            res.spectrum, center_freq_hz, bw_mhz * 1e6, eval.reference_power_dbm, segs);
+    }
     res.metrics = {
         MetricEntry{"MASK_PASS", eval.pass ? 1.0 : 0.0, ""},
         MetricEntry{"MASK_MARGIN", eval.worst_margin_db, "dB"},
@@ -301,6 +348,9 @@ Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& 
         MetricEntry{"MASK_REF_PEAK", eval.reference_power_dbm, "dBm"},
         MetricEntry{"ACP_ADJ1", aclr.adj_lower_dbc, "dBc"},
         MetricEntry{"ACP_ADJ2", aclr.adj_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA1_LOWER_DBC", aclr.utra1_lower_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA1_UPPER_DBC", aclr.utra1_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_LIMIT_DBC", aclr_lim, "dBc"},
         MetricEntry{"STITCHED_SEGMENTS", static_cast<double>(trace.stitched_segments), ""},
     };
     return res;

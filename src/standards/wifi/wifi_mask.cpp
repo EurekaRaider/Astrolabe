@@ -83,4 +83,40 @@ SpectralMaskEval evaluate_wifi_spectral_mask(const SpectrumTrace& trace,
     return eval;
 }
 
+std::vector<SpectrumMaskSegment> build_wifi_spectral_mask_overlay(double center_freq_hz,
+                                                                  double ref_peak_dbm,
+                                                                  WifiStandard std,
+                                                                  WifiBandwidth bw) {
+    if (!std::isfinite(center_freq_hz) || !std::isfinite(ref_peak_dbm) || !(ref_peak_dbm > -199.0)) {
+        return {};
+    }
+    if (std == WifiStandard::Dot11b) {
+        return {
+            {center_freq_hz - 33e6, center_freq_hz - 22e6, ref_peak_dbm - 50.0, ref_peak_dbm - 50.0},
+            {center_freq_hz - 22e6, center_freq_hz - 11e6, ref_peak_dbm - 30.0, ref_peak_dbm - 30.0},
+            {center_freq_hz - 11e6, center_freq_hz + 11e6, ref_peak_dbm, ref_peak_dbm},
+            {center_freq_hz + 11e6, center_freq_hz + 22e6, ref_peak_dbm - 30.0, ref_peak_dbm - 30.0},
+            {center_freq_hz + 22e6, center_freq_hz + 33e6, ref_peak_dbm - 50.0, ref_peak_dbm - 50.0},
+        };
+    }
+    const double b = static_cast<double>(static_cast<int>(bw)) * 1e6;
+    const bool is_he_eht = (std == WifiStandard::Dot11ax || std == WifiStandard::Dot11be);
+    const double f1 = 0.5 * b - (is_he_eht ? 0.5e6 : 1.0e6);
+    const double f2 = 0.5 * b + 1.0e6;
+    const double f3 = b;
+    const double f4 = 1.5 * b;
+    const double f5 = 2.0 * b;
+    return {
+        {center_freq_hz - f5, center_freq_hz - f4, ref_peak_dbm - 40.0, ref_peak_dbm - 40.0},
+        {center_freq_hz - f4, center_freq_hz - f3, ref_peak_dbm - 40.0, ref_peak_dbm - 28.0},
+        {center_freq_hz - f3, center_freq_hz - f2, ref_peak_dbm - 28.0, ref_peak_dbm - 20.0},
+        {center_freq_hz - f2, center_freq_hz - f1, ref_peak_dbm - 20.0, ref_peak_dbm},
+        {center_freq_hz - f1, center_freq_hz + f1, ref_peak_dbm, ref_peak_dbm},
+        {center_freq_hz + f1, center_freq_hz + f2, ref_peak_dbm, ref_peak_dbm - 20.0},
+        {center_freq_hz + f2, center_freq_hz + f3, ref_peak_dbm - 20.0, ref_peak_dbm - 28.0},
+        {center_freq_hz + f3, center_freq_hz + f4, ref_peak_dbm - 28.0, ref_peak_dbm - 40.0},
+        {center_freq_hz + f4, center_freq_hz + f5, ref_peak_dbm - 40.0, ref_peak_dbm - 40.0},
+    };
+}
+
 } // namespace astrolabe::standards::wifi

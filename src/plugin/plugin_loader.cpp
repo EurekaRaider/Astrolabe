@@ -124,6 +124,8 @@ public:
         return nullptr;
     }
 
+    bool supports_waveform_generation() const noexcept override { return false; }
+
     SignalCharacteristics signal_characteristics(const VsaConfig& vsa,
                                                  const ParameterMap& /*params*/) const override {
         const double fallback_bw =

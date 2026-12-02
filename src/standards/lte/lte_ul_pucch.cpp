@@ -349,6 +349,9 @@ Result<MeasurementResult> analyze_lte_pucch(std::span<const ComplexF> iq,
     res.hw_gain_db = meta.hw_gain_db;
     res.spectrum = std::move(*spec_tr);
     res.constellation = std::move(rx_ev->const_pts);
+    if (auto g = threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, 0, 0, fft)) {
+        res.rb_profile = threegpp::build_rb_power_profile(*g, sc_start / 12, n_rb_pucch, 15.0);
+    }
     res.metrics = {
         MetricEntry{"POWER_RMS", p_rms_dbm, "dBm"},
         MetricEntry{"EVM_RMS_PCT", rx_ev->evm_pct, "%"},

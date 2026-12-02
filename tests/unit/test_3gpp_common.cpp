@@ -216,12 +216,91 @@ void test_ofdm_dft_s_ofdm_annex_f_and_ca() {
     CHECK(std::abs(compute_nr_fr1_2cc_spacing_hz(100.0, 100.0, 30.0) - 99.99e6) < 1.0);
 }
 
+void test_sem_fail_closed_nan_and_extreme_bounds() {
+    using namespace astrolabe::standards::threegpp;
+    const SemLimitSegment segs[] = {
+        {0.0, 1.0e6, -15.0, -15.0, 30e3},
+        {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+        {5.0e6, 20.0e6, -13.0, -25.0, 1.0e6},
+    };
+
+    // 1. Empty spectrum trace -> zero evaluated points
+    SpectrumTrace empty_spec;
+    const auto sem_empty = evaluate_3gpp_sem(empty_spec, 1950e6, 20.0e6, segs);
+    CHECK(sem_empty.evaluated_points == 0);
+
+    // 2. Narrow trace strictly inside +-BW/2 -> zero OOB bins evaluated
+    SpectrumTrace narrow_spec;
+    narrow_spec.start_freq_hz = 1945e6;
+    narrow_spec.bin_spacing_hz = 100e3;
+    narrow_spec.rbw_hz = 100e3;
+    narrow_spec.power_dbm.assign(100, -20.0f); // 1945..1954.9 MHz inside [1940, 1960] MHz
+    const auto sem_narrow = evaluate_3gpp_sem(narrow_spec, 1950e6, 20.0e6, segs);
+    CHECK(sem_narrow.evaluated_points == 0);
+
+    // 3. NaN bin inside OOB zone must fail closed (never pass)
+    SpectrumTrace nan_spec;
+    nan_spec.start_freq_hz = 1920e6;
+    nan_spec.bin_spacing_hz = 100e3;
+    nan_spec.rbw_hz = 100e3;
+    nan_spec.power_dbm.assign(601, -70.0f);
+    nan_spec.power_dbm[100] = std::numeric_limits<float>::quiet_NaN(); // 1930 MHz (10 MHz OOB)
+    const auto sem_nan = evaluate_3gpp_sem(nan_spec, 1950e6, 20.0e6, segs);
+    CHECK(!sem_nan.pass);
+
+    // 4. Extreme frequency bounds must clamp safely without float-to-int UB
+    SpectrumTrace extreme_spec;
+    extreme_spec.start_freq_hz = -1.0e18;
+    extreme_spec.bin_spacing_hz = 1.0e15;
+    extreme_spec.rbw_hz = 100e3;
+    extreme_spec.power_dbm.assign(64, -80.0f);
+    const auto sem_ext = evaluate_3gpp_sem(extreme_spec, 1.0e18, 20.0e6, segs);
+    CHECK(sem_ext.evaluated_points == 0);
+    AclrSpec aclr_spec{};
+    const auto aclr_ext = evaluate_3gpp_aclr(extreme_spec, 1.0e18, aclr_spec);
+    CHECK(!aclr_ext.available);
+
+    // 4b. Narrow 30.72 MS/s trace (+-15.36 MHz) covers UTRA1 (+-12.5 MHz) but NOT E-UTRA adj (+-20 MHz)
+    SpectrumTrace narrow_30m;
+    narrow_30m.start_freq_hz = 1950e6 - 15.36e6;
+    narrow_30m.bin_spacing_hz = 15e3;
+    narrow_30m.rbw_hz = 22.5e3;
+    narrow_30m.power_dbm.assign(2049, -60.0f);
+    const auto aclr_30m = evaluate_3gpp_aclr(narrow_30m, 1950e6, aclr_spec);
+    CHECK(!aclr_30m.available);
+
+    // 4c. NaN bin inside upper adjacent channel must fail closed (worst_adj_dbc > 0 dBc)
+    SpectrumTrace aclr_nan_spec;
+    aclr_nan_spec.start_freq_hz = 1910e6;
+    aclr_nan_spec.bin_spacing_hz = 100e3;
+    aclr_nan_spec.rbw_hz = 100e3;
+    aclr_nan_spec.power_dbm.assign(801, -70.0f); // 1910..1990 MHz
+    for (std::size_t i = 310; i <= 490; ++i) aclr_nan_spec.power_dbm[i] = -25.0f;
+    aclr_nan_spec.power_dbm[600] = std::numeric_limits<float>::quiet_NaN(); // 1970 MHz (+20 MHz adj_upper)
+    const auto aclr_nan = evaluate_3gpp_aclr(aclr_nan_spec, 1950e6, aclr_spec);
+    CHECK(aclr_nan.available && aclr_nan.worst_adj_dbc > 0.0);
+
+    // 5. SEM overlay segments finite and symmetric
+    SpectrumTrace ref_spec;
+    ref_spec.start_freq_hz = 3400e6;
+    ref_spec.bin_spacing_hz = 100e3;
+    ref_spec.rbw_hz = 100e3;
+    ref_spec.power_dbm.assign(2000, -60.0f);
+    const auto mask_segs = build_3gpp_sem_mask_overlay(ref_spec, 3500e6, 100.0e6, -10.0, segs);
+    CHECK(mask_segs.size() >= 6);
+    for (const auto& s : mask_segs) {
+        CHECK(std::isfinite(s.start_freq_hz) && std::isfinite(s.stop_freq_hz));
+        CHECK(std::isfinite(s.start_limit_dbm) && std::isfinite(s.stop_limit_dbm));
+    }
+}
+
 } // namespace
 
 int main() {
     test_rational_resampler_and_scpi_rules();
     test_sequences_crc_rm_and_mod();
     test_ofdm_dft_s_ofdm_annex_f_and_ca();
+    test_sem_fail_closed_nan_and_extreme_bounds();
 
     if (g_failures > 0) {
         std::cerr << "[test_3gpp_common] FAILED with " << g_failures << " failure(s)\n";

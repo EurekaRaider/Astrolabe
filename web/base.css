@@ -7,6 +7,7 @@ body {
 }
 
 #app[data-theme="light"] {
+  color-scheme: light;
   --canvas: #FAF9F5;
   --sidebar-bg: #F3F1EA;
   --surface: #FFFFFF;
@@ -16,7 +17,7 @@ body {
   --hairline-strong: #D5D0C3;
   --ink: #1C1B18;
   --ink-2: #5A574E;
-  --ink-3: #8D887D;
+  --ink-3: #6E6A60;
   --brand: #C96442;
   --brand-top: #D16D4B;
   --brand-bot: #BC5937;
@@ -46,6 +47,7 @@ body {
 }
 
 #app[data-theme="dark"] {
+  color-scheme: dark;
   --canvas: #191816;
   --sidebar-bg: #141311;
   --surface: #22211E;
@@ -55,7 +57,7 @@ body {
   --hairline-strong: #403D36;
   --ink: #EFECE5;
   --ink-2: #B3AEA2;
-  --ink-3: #807B70;
+  --ink-3: #969084;
   --brand: #DA7756;
   --brand-top: #E08161;
   --brand-bot: #CB6A4A;
@@ -297,5 +299,7 @@ body {
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .grid-form-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .grid-form-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.grid-form-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.grid-form-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .grid-stat-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 

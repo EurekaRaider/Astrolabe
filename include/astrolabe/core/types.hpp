@@ -142,12 +142,31 @@ struct MetricEntry {
     std::string unit;
 };
 
+struct SpectrumMaskSegment {
+    double start_freq_hz{0.0};
+    double stop_freq_hz{0.0};
+    // Limit normalized to SpectrumTrace::rbw_hz for direct 1:1 PSD trace overlay.
+    double start_limit_dbm{0.0};
+    double stop_limit_dbm{0.0};
+};
+
 struct SpectrumTrace {
     double start_freq_hz{0.0};
     double bin_spacing_hz{0.0};
     double rbw_hz{100e3};
     std::vector<float> power_dbm;
     std::size_t stitched_segments{1};
+    std::vector<SpectrumMaskSegment> mask_segments;
+};
+
+// Per-Resource-Block relative power & allocation profile (dBc relative to mean allocated RB).
+// Populated by cellular OFDM/SC-FDMA standards; empty (total_rb == 0) for non-RB standards.
+struct ResourceBlockProfile {
+    std::size_t total_rb{0};
+    std::size_t cc_split_rb{0}; // 0 for single-carrier; CC0 RB count for 2CC CA
+    double scs_khz{0.0};
+    std::vector<float> rb_power_dbc;
+    std::vector<std::uint8_t> rb_allocated;
 };
 
 // Lightweight peak-preserving Min/Avg/Max time-domain IQ envelope summary (in dBm at DUT plane).
@@ -176,6 +195,7 @@ struct MeasurementResult {
     SpectrumTrace spectrum;
     TimeDomainEnvelope time_domain;
     std::vector<ComplexF> constellation;
+    ResourceBlockProfile rb_profile;
 
     [[nodiscard]] const MetricEntry* find_metric(std::string_view key) const noexcept {
         for (const auto& m : metrics) {

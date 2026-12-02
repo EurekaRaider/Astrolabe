@@ -259,6 +259,7 @@
                   <span id="spec-seg-pill" class="pill pill-brand mono">--</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;">
+                  <button type="button" id="btn-mask-overlay" class="btn-chip hidden" data-active="true" data-i18n="btn_mask_line">模板线</button>
                   <button type="button" id="btn-spec-zoom-reset" class="btn-chip hidden" data-i18n="btn_zoom_reset">重置缩放</button>
                   <span id="spec-readout" class="mono faint">--</span>
                 </div>
@@ -291,6 +292,31 @@
               <span id="time-readout" class="mono faint" style="font-size:11.5px;">--</span>
             </div>
             <div class="plot-frame"><canvas id="cv-time" class="plot-canvas plot-time"></canvas></div>
+          </div>
+
+          <!-- 3GPP Cellular RF & Resource Grid Section (LTE / NR5G) -->
+          <div id="cellular-section" class="hidden" style="display:flex;flex-direction:column;gap:20px;">
+            <div id="ca-split-card" class="card card-pad-sm hidden"></div>
+            <div class="grid-7-5">
+              <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="card-title" data-i18n="plot_rb">RB 频域功率与带内杂散 (Resource Blocks)</span>
+                    <span id="rb-meta-pill" class="pill pill-brand mono">--</span>
+                  </div>
+                  <span id="rb-readout" class="mono faint" style="font-size:11.5px;">--</span>
+                </div>
+                <div class="plot-frame"><canvas id="cv-rb-profile" class="plot-canvas plot-rb"></canvas></div>
+              </div>
+
+              <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <span class="card-title" data-i18n="plot_aclr">邻道泄漏比 (3GPP ACLR)</span>
+                  <span id="aclr-meta-pill" class="pill mono">--</span>
+                </div>
+                <div class="plot-frame"><canvas id="cv-aclr" class="plot-canvas plot-aclr"></canvas></div>
+              </div>
+            </div>
           </div>
 
           <!-- Full Metrics + History Replay -->
@@ -424,6 +450,7 @@
                     <input id="in-rx-params" type="text" placeholder="mode=AUTO;bw=20" class="ctrl-write field mono" />
                   </div>
                 </div>
+                <div id="rx-std-builder" class="well std-builder hidden"></div>
 
                 <div class="well" style="padding:11px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
                   <div class="foot-row">
@@ -519,6 +546,7 @@
                     </select>
                     <input id="in-wf-params" type="text" placeholder="std=11ax;bw=20;mcs=7" class="ctrl-write field field-sm mono" />
                   </div>
+                  <div id="wf-std-builder" class="std-builder hidden"></div>
                   <div id="wf-file-box" class="hidden" style="display:flex;gap:8px;align-items:center;">
                     <input id="in-wf-path" type="text" placeholder="./waveforms/sample.sigmf-meta" class="ctrl-write field field-sm mono" style="flex:1;" />
                     <button type="button" id="btn-wf-load" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_load">加载</button>
@@ -706,6 +734,8 @@
                 <button type="button" class="scpi-chip btn-chip">CAL:STAT?</button>
                 <button type="button" class="scpi-chip btn-chip">ROUT:INST:LIST?</button>
                 <button type="button" class="scpi-chip btn-chip">VSA:LOSS:EFF?</button>
+                <button type="button" class="scpi-chip btn-chip">LTE:PUSCh:RB?</button>
+                <button type="button" class="scpi-chip btn-chip">NR5G:CC0:PUSCh:RB?</button>
                 <button type="button" class="scpi-chip btn-chip">SYST:LOG:STATus?</button>
               </div>
             </div>
@@ -721,14 +751,14 @@
     </div>
 
     <!-- Unlock Control Modal -->
-    <div id="unlock-modal" class="modal-backdrop hidden">
+    <div id="unlock-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="unlock-modal-title">
       <div class="card modal-box">
         <div>
-          <h3 class="font-editorial" style="margin:0;font-size:17px;font-weight:600;" data-i18n="unlock_title">切换为工程控制模式</h3>
+          <h3 id="unlock-modal-title" class="font-editorial" style="margin:0;font-size:17px;font-weight:600;" data-i18n="unlock_title">切换为工程控制模式</h3>
           <p class="muted" style="margin:6px 0 0;font-size:12.5px;" data-i18n="unlock_desc">解锁后可修改 VSA/VSG 参数、开启射频发射或切换校准版本。如启动时配置了 --web-token，需输入访问口令。</p>
         </div>
         <div class="field-group" id="token-field-wrap">
-          <label class="field-label" data-i18n="unlock_token_lbl">访问口令 (--web-token)</label>
+          <label for="in-token" class="field-label" data-i18n="unlock_token_lbl">访问口令 (--web-token)</label>
           <input id="in-token" type="password" class="field mono" placeholder="Optional token" />
           <div id="token-err" class="danger hidden" style="font-size:11.5px;"></div>
         </div>
@@ -742,9 +772,12 @@
     <div id="toast" class="toast hidden"></div>
   </div>
   <script src="/i18n.js"></script>
+  <script src="/std_tables.js"></script>
+  <script src="/std_builder.js"></script>
   <script src="/api.js"></script>
   <script src="/views.js"></script>
   <script src="/plots.js"></script>
+  <script src="/cellular_plots.js"></script>
   <script src="/controls.js"></script>
   <script src="/app.js"></script>
 </body>

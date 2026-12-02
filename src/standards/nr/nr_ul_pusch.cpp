@@ -207,17 +207,27 @@ MeasurementResult build_nr_pusch_result(std::span<const ComplexF> iq,
     const double aclr_lim = cfg.aclr_limit_dbc.value_or(
         cfg.power_class == NrPowerClass::Pc2_26dBm ? -31.0 : -30.0);
     const bool aclr_pass = !aclr.available || (aclr.worst_adj_dbc <= aclr_lim);
+    const bool ferr_pass = !cfg.freq_err_limit_ppm.has_value() || !(meta.center_freq_hz > 0.0) ||
+                           (std::isfinite(sync.freq_error_hz) &&
+                            std::abs(sync.freq_error_hz) <=
+                                meta.center_freq_hz * (*cfg.freq_err_limit_ppm) * 1e-6 + 15.0);
+    const bool oob_pass = cfg.skip_single_cc_oob || (sem.pass && aclr_pass);
 
     MeasurementResult res;
     res.standard = cfg.transform_precoding ? "NR5G_PUSCH_DFTS" : "NR5G_PUSCH_CPOFDM";
-    res.pass = (evm.evm_annex_f_rms_pct <= evm_lim) && crc_ok && uci_ok && sem.pass &&
-               inband.pass && tdd_mask.pass && aclr_pass;
+    res.pass = std::isfinite(evm.evm_annex_f_rms_pct) && std::isfinite(sync.freq_error_hz) &&
+               (evm.evm_annex_f_rms_pct <= evm_lim) && crc_ok && uci_ok && oob_pass &&
+               inband.pass && tdd_mask.pass && ferr_pass;
     res.center_freq_hz = meta.center_freq_hz;
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
     res.hw_gain_db = meta.hw_gain_db;
+    spec_tr.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
+        spec_tr, meta.center_freq_hz, cfg.grid.bw_hz(), sem.reference_power_dbm, sem_segs);
     res.spectrum = std::move(spec_tr);
     res.constellation = std::move(evm.equalized_data_symbols);
+    res.rb_profile = threegpp::build_rb_power_profile(
+        evm.center_raw_grid, cfg.rb_start, cfg.rb_num, static_cast<double>(cfg.grid.scs_khz));
     res.metrics = {
         MetricEntry{"POWER_RMS", p_rms_dbm, "dBm"},
         MetricEntry{"EVM_RMS_PCT", evm.evm_annex_f_rms_pct, "%"},
@@ -243,6 +253,7 @@ MeasurementResult build_nr_pusch_result(std::span<const ComplexF> iq,
         MetricEntry{"CRC_PASS", crc_ok ? 1.0 : 0.0, ""},
         MetricEntry{"UCI_PASS", uci_ok ? 1.0 : 0.0, ""},
         MetricEntry{"BLER_PCT", crc_ok ? 0.0 : 100.0, "%"},
+        MetricEntry{"ACLR_LIMIT_DBC", aclr_lim, "dBc"},
     };
     return res;
 }

@@ -221,9 +221,12 @@ add_custom_command(
         ${CMAKE_CURRENT_SOURCE_DIR}/web/base.css
         ${CMAKE_CURRENT_SOURCE_DIR}/web/app.css
         ${CMAKE_CURRENT_SOURCE_DIR}/web/i18n.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/std_tables.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/std_builder.js
         ${CMAKE_CURRENT_SOURCE_DIR}/web/api.js
         ${CMAKE_CURRENT_SOURCE_DIR}/web/views.js
         ${CMAKE_CURRENT_SOURCE_DIR}/web/plots.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/cellular_plots.js
         ${CMAKE_CURRENT_SOURCE_DIR}/web/controls.js
         ${CMAKE_CURRENT_SOURCE_DIR}/web/app.js
     COMMENT "Embedding offline Astrolabe Web UI static assets into C++ binary"

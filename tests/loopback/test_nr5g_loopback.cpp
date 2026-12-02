@@ -176,6 +176,7 @@ void test_nr_pucch_prach_srs_dl_and_200m_ca(NrTestRig& rig) {
     CHECK(st_out.has_value() && st_out->front() >= '2');
 
     // 200 MHz Intra-band Contiguous 2CC Carrier Aggregation (100 MHz + 100 MHz @ 245.76 MSps)
+    (void)rig.router->execute_line("VSG:POW -5.0; :VSA:REFL 5.0");
     (void)rig.router->execute_line(
         "VSG:PLAY:STAT ON,NR5G,\"ca=2cc;cc0.bw=100;cc0.scs=30;cc0.mod=64QAM;"
         "cc1.bw=100;cc1.scs=30;cc1.mod=64QAM\"");
@@ -186,16 +187,71 @@ void test_nr_pucch_prach_srs_dl_and_200m_ca(NrTestRig& rig) {
         ":NR5G:CC1:PUSCh:RB 0,273; :NR5G:CC1:PUSCh:MOD 64QAM; :NR5G:INIT");
     auto ca200 = rig.engine->last_result("NR5G");
     CHECK(ca200.has_value() && ca200->pass);
+    CHECK(ASTROLABE_METRIC(ca200, "MASK_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca200, "CC0_CRC_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca200, "CC1_CRC_PASS", g_failures) == 1.0);
     CHECK(ASTROLABE_METRIC(ca200, "EVM_RMS_PCT", g_failures) < 2.5);
     CHECK(ASTROLABE_METRIC(ca200, "OBW_HZ", g_failures) > 190.0e6);
     CHECK(ca200->find_metric("ACP_ADJ1") != nullptr);
 
-    // Negative / boundary validation checks (NaN/Inf, invalid numerology, RB overflow, short capture)
+    // Also verify +23 dBm (PC3 UE max power) 2CC CalibratedIqBurst directly via demodulator
+    {
+        const ParameterMap ca_pm{{"ca", "2CC"},    {"cc0.bw", "20"}, {"cc0.scs", "30"},
+                                 {"cc0.mod", "64QAM"}, {"cc1.bw", "20"}, {"cc1.scs", "30"},
+                                 {"cc1.mod", "64QAM"}};
+        auto ca_wf = gen->generate(ca_pm);
+        CHECK(ca_wf.has_value());
+        if (ca_wf) {
+            CalibratedIqBurst hi_burst;
+            hi_burst.meta.center_freq_hz = 3500e6;
+            hi_burst.meta.sample_rate_hz = ca_wf->sample_rate_hz;
+            hi_burst.meta.num_channels = 1;
+            hi_burst.meta.samples_per_channel = ca_wf->samples.size();
+            const float scale_23dbm = std::pow(10.0f, 23.0f / 20.0f);
+            hi_burst.samples.resize(ca_wf->samples.size());
+            for (std::size_t i = 0; i < ca_wf->samples.size(); ++i) {
+                hi_burst.samples[i] = ca_wf->samples[i] * scale_23dbm;
+            }
+            auto hi_res = standards::create_nr_module()->create_demodulator()->analyze(hi_burst, ca_pm);
+            CHECK(hi_res.has_value() && hi_res->pass);
+            CHECK(ASTROLABE_METRIC(hi_res, "MASK_PASS", g_failures) == 1.0);
+        }
+    }
+
+    // 2CC -> direct Preset (WITHOUT :NR5G:CA 1CC or *RST) + custom NR5G:RNTI scrambling verification
+    (void)rig.router->execute_line("VSG:POW -10.0; :VSA:REFL 0.0");
+    (void)rig.router->execute_line("VSG:PLAY:STAT ON,NR5G,\"preset=G-FR1-A1-2;rnti=12345\"");
+    (void)rig.router->execute_line(
+        "VSA:SRAT 30.72e6; :VSA:BW 25e6; :NR5G:PRES G-FR1-A1-2; "
+        ":NR5G:RNTI 12345; :NR5G:INIT");
+    auto rnti_ok = rig.engine->last_result("NR5G");
+    CHECK(rnti_ok.has_value() && rnti_ok->pass);
+    CHECK(ASTROLABE_METRIC(rnti_ok, "CRC_PASS", g_failures) == 1.0);
+
+    (void)rig.router->execute_line(":NR5G:RNTI 54321; :NR5G:INIT");
+    auto rnti_bad = rig.engine->last_result("NR5G");
+    CHECK(rnti_bad.has_value() && ASTROLABE_METRIC(rnti_bad, "CRC_PASS", g_failures) == 0.0);
+    (void)rig.router->execute_line(":NR5G:RNTI 17921");
+
+    // 1CC 100 MHz (rb_num=273) -> 2CC 20+20 MHz (no explicit cc#.rb_num) WITHOUT *RST
+    (void)rig.router->execute_line("NR5G:BW 100; :NR5G:PUSCh:RB 0,273");
+    (void)rig.router->execute_line(
+        "VSG:PLAY:STAT ON,NR5G,\"ca=2cc;cc0.bw=20;cc0.scs=30;cc0.mod=64QAM;"
+        "cc1.bw=20;cc1.scs=30;cc1.mod=64QAM\"");
+    (void)rig.router->execute_line(
+        "VSA:SRAT 61.44e6; :VSA:BW 45e6; :NR5G:CA 2CC; :NR5G:CC0:BW 20; :NR5G:CC0:SCS 30; "
+        ":NR5G:CC0:PUSCh:MOD 64QAM; :NR5G:CC1:BW 20; :NR5G:CC1:SCS 30; "
+        ":NR5G:CC1:PUSCh:MOD 64QAM; :NR5G:INIT");
+    auto ca40 = rig.engine->last_result("NR5G");
+    CHECK(ca40.has_value() && ca40->pass);
+    CHECK(ASTROLABE_METRIC(ca40, "CC0_CRC_PASS", g_failures) == 1.0);
+    CHECK(ASTROLABE_METRIC(ca40, "CC1_CRC_PASS", g_failures) == 1.0);
+
+    // Negative / boundary validation checks (NaN/Inf, invalid numerology, RB overflow, SRS < 4 RB, short capture)
     CHECK(!gen->generate({{"srate", "nan"}}).has_value());
     CHECK(!gen->generate({{"bw", "100"}, {"scs", "15"}}).has_value());
     CHECK(!gen->generate({{"bw", "20"}, {"scs", "30"}, {"rb_start", "50"}, {"rb_num", "5"}}).has_value());
+    CHECK(!gen->generate({{"ch", "SRS"}, {"bw", "20"}, {"scs", "30"}, {"rb_num", "2"}}).has_value());
     auto short_demod = standards::create_nr_module()->create_demodulator();
     CalibratedIqBurst tiny;
     tiny.meta.sample_rate_hz = 30.72e6;

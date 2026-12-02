@@ -74,6 +74,7 @@ struct LteResolvedConfig {
     std::optional<double> evm_limit_pct;
     std::optional<double> aclr_limit_dbc;
     std::optional<double> freq_err_limit_ppm;
+    bool skip_single_cc_oob{false};
 };
 
 [[nodiscard]] Result<LteBwSpec> lookup_lte_bw(double bw_mhz);

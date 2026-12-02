@@ -125,7 +125,7 @@ def main() -> int:
                 st, _, app_js = http_req(base, "GET", "/app.js")
                 assert st == 200 and b"gain_saturated" in app_js
                 assert b"rep.hw_gain_db." not in app_js, "Unprotected rep.hw_gain_db reference in app.js!"
-                for asset in ("/i18n.js", "/views.js", "/plots.js", "/controls.js"):
+                for asset in ("/i18n.js", "/std_tables.js", "/std_builder.js", "/views.js", "/plots.js", "/cellular_plots.js", "/controls.js"):
                     ast_st, _, ast_body = http_req(base, "GET", asset)
                     assert ast_st == 200 and len(ast_body) > 100, f"Missing embedded asset {asset}"
 
@@ -136,11 +136,19 @@ def main() -> int:
                 assert info["token_required"] is True
                 assert info["capabilities"]["num_rx_channels"] == 4
                 assert len(info["instances"]) == 5  # GLOBAL + INST1..INST4
-                prefixes = [s["prefix"] for s in info["standards"]]
+                std_map = {s["prefix"]: s for s in info["standards"]}
+                prefixes = list(std_map.keys())
                 for req_std in ("GPRF", "BT", "WIFI", "LTE", "NR5G"):
                     assert req_std in prefixes, f"Missing {req_std} in /api/v1/info standards: {prefixes}"
+                assert std_map["LTE"]["has_stitched_mask"] is True
+                assert std_map["NR5G"]["has_stitched_mask"] is True
+                assert std_map["WIFI"]["has_stitched_mask"] is True
+                assert std_map["GPRF"]["has_stitched_mask"] is False
+                assert std_map["BT"]["has_stitched_mask"] is False
                 if plugins_dir:
                     assert "ZIGB" in prefixes
+                    assert std_map["ZIGB"]["has_waveform_gen"] is False
+                    assert std_map["ZIGB"]["has_stitched_mask"] is False
 
                 # 3. Read-only lock enforced server-side (including compound SCPI relative-header bypasses)
                 st, _, _ = http_req(base, "PATCH", "/api/v1/inst/GLOBAL/vsa", {"center_freq_hz": 5.18e9})
@@ -241,8 +249,73 @@ def main() -> int:
                 assert st == 200
                 nr_res = json.loads(nr_raw)["result"]
                 assert nr_res["pass"] is True and nr_res["traces"]["has_constellation"]
+                assert nr_res["traces"]["has_mask"] is True and len(nr_res["traces"]["mask_segments"]) >= 5
+                assert nr_res["traces"]["has_rb_profile"] is True
+                nr_rbp = nr_res["traces"]["rb_profile"]
+                assert nr_rbp["total_rb"] == 51 and len(nr_rbp["power_dbc"]) == 51 and sum(nr_rbp["allocated"]) == 51
                 st, _, nr_cb = http_req(base, "GET", "/api/v1/inst/GLOBAL/trace/NR5G/constellation.bin?mode=scatter&max_points=512")
                 assert st == 200 and nr_cb[:4] == b"ACNS"
+
+                # 4c. NR5G 100 MHz multi-segment Mask Stitch (360 MHz span across >= 2 segments) via Web API!
+                st, _, _ = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/vsg/play",
+                    {"standard": "NR5G", "params": {"preset": "NR-FR1-TM3.1A"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, nr_ms_raw = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/mask-stitch",
+                    {"standard": "NR5G", "span_hz": 360e6, "rbw_hz": 100e3, "params": {"bw": "100", "scs": "30"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                nr_ms = json.loads(nr_ms_raw)["result"]
+                assert nr_ms["pass"] is True and nr_ms["traces"]["spectrum_segments"] >= 2
+                assert nr_ms["traces"]["has_mask"] is True and len(nr_ms["traces"]["mask_segments"]) >= 5
+
+                # 4d. LTE 2CC Contiguous CA (20+20 MHz) loopback + RB profile + CC0/CC1 breakdown via Web API!
+                st, _, _ = http_req(
+                    base, "PATCH", "/api/v1/inst/GLOBAL/vsa",
+                    {"center_freq_hz": 1.95e9, "sample_rate_hz": 61.44e6, "bandwidth_hz": 50e6,
+                     "ref_level_dbm": 0.0, "capture_time_s": 0.002, "channels": [0]},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, _ = http_req(
+                    base, "PATCH", "/api/v1/inst/GLOBAL/vsg",
+                    {"center_freq_hz": 1.95e9, "power_dbm": -10.0, "repeat_count": 0},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, _ = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/vsg/play",
+                    {"standard": "LTE", "params": {"ca": "2CC", "cc0.bw": "20", "cc0.mod": "64QAM", "cc1.bw": "20", "cc1.mod": "16QAM"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                st, _, lte_ca_raw = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/measure",
+                    {"standard": "LTE", "params": {"ca": "2CC", "cc0.bw": "20", "cc0.mod": "64QAM", "cc1.bw": "20", "cc1.mod": "16QAM"}},
+                    headers=hdrs,
+                )
+                assert st == 200
+                lte_ca = json.loads(lte_ca_raw)["result"]
+                assert lte_ca["pass"] is True and lte_ca["traces"]["has_mask"] is True
+                assert lte_ca["traces"]["has_rb_profile"] is True
+                lte_rbp = lte_ca["traces"]["rb_profile"]
+                assert lte_rbp["total_rb"] == 200 and lte_rbp["cc_split_rb"] == 100
+                lte_mnames = {m["name"]: m["value"] for m in lte_ca["metrics"]}
+                assert lte_mnames["CC0_CRC_PASS"] == 1.0 and lte_mnames["CC1_CRC_PASS"] == 1.0
+                assert "CC0_EVM_RMS_DB" in lte_mnames and "CC1_EVM_RMS_DB" in lte_mnames
+
+                # Explicit tight freq_err_limit_ppm must fail on uncalibrated -2.0 ppm LO
+                st, _, lte_tight_raw = http_req(
+                    base, "POST", "/api/v1/inst/GLOBAL/measure",
+                    {"standard": "LTE", "params": {"ca": "2CC", "cc0.bw": "20", "cc0.mod": "64QAM",
+                                                   "cc1.bw": "20", "cc1.mod": "16QAM", "freq_err_limit_ppm": "0.05"}},
+                    headers=hdrs,
+                )
+                assert st == 200 and json.loads(lte_tight_raw)["result"]["pass"] is False
 
                 # 5. Fixture loss + Calibration Wizard VSA/VSG JSON contract via Web API
                 st, _, _ = http_req(

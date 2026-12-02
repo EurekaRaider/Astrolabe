@@ -48,4 +48,14 @@ struct ScpiParamRule {
                                                   ParameterMap& params,
                                                   std::optional<std::string>& query_out);
 
+// Merge a single standard parameter key/value while keeping 1CC unprefixed keys and `cc0.*` /
+// `cc1.*` carrier-prefixed keys mutually consistent across `1CC <-> 2CC` and preset transitions.
+void merge_standard_param_entry(ParameterMap& params,
+                                std::string_view key,
+                                std::string_view value);
+
+// Merge a batch ParameterMap (e.g. from JSON API) applying `ca` and `preset` mode transitions
+// before per-field overrides so alphabetical map iteration order never clobbers explicit fields.
+void merge_standard_param_map(ParameterMap& dst, const ParameterMap& incoming);
+
 } // namespace astrolabe

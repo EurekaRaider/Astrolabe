@@ -68,6 +68,7 @@ struct SemEvalResult {
     double worst_margin_db{60.0}; // Positive = dB below limit (PASS); negative = violation (FAIL)
     double worst_offset_hz{0.0};
     double reference_power_dbm{-120.0};
+    std::size_t evaluated_points{0};
 };
 
 // Evaluate 3GPP TS 36.521-1 / TS 38.521-1 Spectrum Emission Mask over both lower and upper
@@ -76,6 +77,24 @@ struct SemEvalResult {
                                               double center_freq_hz,
                                               double channel_bw_hz,
                                               std::span<const SemLimitSegment> segments) noexcept;
+
+// Build display-ready SEM limit segments normalized to `trace.rbw_hz` across lower shoulder,
+// in-band reference cap, and upper shoulder for direct PSD overlay in UI/reports.
+[[nodiscard]] std::vector<SpectrumMaskSegment> build_3gpp_sem_mask_overlay(
+    const SpectrumTrace& trace,
+    double center_freq_hz,
+    double channel_bw_hz,
+    double ref_power_dbm,
+    std::span<const SemLimitSegment> segments);
+
+// Compute per-RB relative power (dBc relative to mean allocated RB power) and allocation flags.
+// If `active_symbols` is non-empty, integrates power only across those OFDM symbol indices.
+[[nodiscard]] ResourceBlockProfile build_rb_power_profile(
+    const ResourceGrid& grid,
+    std::size_t alloc_rb_start,
+    std::size_t alloc_rb_count,
+    double scs_khz,
+    std::span<const std::size_t> active_symbols = {});
 
 struct InBandEmissionResult {
     bool pass{true};

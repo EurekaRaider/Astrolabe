@@ -72,11 +72,15 @@ std::optional<std::string> find_prefixed(const ParameterMap& pm,
     if (!pfx.empty()) {
         const std::string full = std::string(pfx) + std::string(key);
         if (auto it = pm.find(full); it != pm.end()) return it->second;
-    } else {
-        const std::string cc0 = "cc0." + std::string(key);
-        if (auto it0 = pm.find(cc0); it0 != pm.end()) return it0->second;
+        return pm.contains(std::string(key)) ? std::optional<std::string>(pm.at(std::string(key)))
+                                             : std::nullopt;
     }
     if (auto it = pm.find(std::string(key)); it != pm.end()) return it->second;
+    if (auto ca_it = pm.find("ca"); ca_it != pm.end()) {
+        const std::string cu = to_upper(trim(ca_it->second));
+        if (cu == "1CC" || cu == "OFF" || cu == "0" || cu == "FALSE") return std::nullopt;
+    }
+    if (auto it0 = pm.find("cc0." + std::string(key)); it0 != pm.end()) return it0->second;
     return std::nullopt;
 }
 
@@ -165,6 +169,7 @@ Result<void> parse_channel_and_alloc(const ParameterMap& pm,
             for (const auto& r : kUlChAliases) {
                 if (u == r.alias) {
                     cfg.ul_ch = r.ch;
+                    if (!find_prefixed(pm, pfx, "dir").has_value()) cfg.dir = LteLinkDir::Uplink;
                     matched = true;
                     break;
                 }
@@ -292,6 +297,13 @@ Result<void> parse_lte_timing_and_limits(const ParameterMap& pm,
         auto v = parse_double(*aclr_l);
         if (!v) return std::unexpected(v.error());
         cfg.aclr_limit_dbc = *v;
+    }
+    if (auto fe_l = find_prefixed(pm, pfx, "freq_err_limit_ppm")) {
+        auto v = parse_double(*fe_l);
+        if (!v || *v <= 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid freq_err_limit_ppm");
+        }
+        cfg.freq_err_limit_ppm = *v;
     }
     return {};
 }

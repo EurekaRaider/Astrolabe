@@ -19,6 +19,8 @@ public:
         const VsaConfig& vsa,
         const ParameterMap& params) const override;
 
+    [[nodiscard]] bool supports_stitched_mask() const noexcept override { return true; }
+
     [[nodiscard]] Result<MeasurementResult> evaluate_stitched_mask(
         const SpectrumTrace& trace,
         double center_freq_hz,
