@@ -13,6 +13,68 @@ namespace astrolabe::standards {
 
 namespace {
 
+Result<double> compute_gprf_channel_power_dbm(std::span<const ComplexF> iq,
+                                              double fs,
+                                              double chan_bw,
+                                              dsp::IFftBackend& fft) {
+    if (!std::isfinite(chan_bw) || chan_bw <= 0.0 || chan_bw > fs) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "GPRF chan_bw_hz must be in (0, sample_rate_hz]");
+    }
+    const std::size_t n_fft = std::clamp<std::size_t>(std::bit_floor(iq.size()), 64, 16384);
+    std::vector<float> win(n_fft);
+    double win_pow = 0.0;
+    for (std::size_t i = 0; i < n_fft; ++i) {
+        const float w = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
+                                                static_cast<float>(i) /
+                                                static_cast<float>(n_fft)));
+        win[i] = w;
+        win_pow += static_cast<double>(w) * w;
+    }
+
+    const double half_bw = 0.5 * chan_bw;
+    const double df = fs / static_cast<double>(n_fft);
+    const double norm = 1.0 / (static_cast<double>(n_fft) * std::max(1e-12, win_pow));
+    const std::size_t step = std::max<std::size_t>(1, n_fft / 2);
+
+    std::vector<ComplexF> fft_in(n_fft);
+    std::vector<ComplexF> fft_out(n_fft);
+    double ch_mw_acc = 0.0;
+    std::size_t n_segs = 0;
+
+    auto eval_seg = [&](std::size_t off) -> Result<void> {
+        dsp::apply_real_window(iq.subspan(off, n_fft), win, fft_in);
+        if (auto fr = fft.forward(fft_in, fft_out); !fr) {
+            return std::unexpected(fr.error());
+        }
+        double seg_mw = 0.0;
+        for (std::size_t k = 0; k < n_fft; ++k) {
+            const double signed_k =
+                (k < n_fft / 2) ? static_cast<double>(k)
+                                : static_cast<double>(k) - static_cast<double>(n_fft);
+            if (std::abs(signed_k * df) <= half_bw) {
+                const double re = fft_out[k].real();
+                const double im = fft_out[k].imag();
+                seg_mw += (re * re + im * im) * norm;
+            }
+        }
+        ch_mw_acc += seg_mw;
+        ++n_segs;
+        return {};
+    };
+
+    std::size_t last_off = 0;
+    for (std::size_t off = 0; off + n_fft <= iq.size(); off += step) {
+        if (auto r = eval_seg(off); !r) return std::unexpected(r.error());
+        last_off = off;
+    }
+    if (iq.size() > n_fft && last_off + n_fft < iq.size()) {
+        if (auto r = eval_seg(iq.size() - n_fft); !r) return std::unexpected(r.error());
+    }
+    const double mean_ch_mw = (n_segs > 0) ? (ch_mw_acc / static_cast<double>(n_segs)) : 0.0;
+    return 10.0 * std::log10(std::max(1e-20, mean_ch_mw));
+}
+
 class GprfDemodulator final : public IDemodulator {
 public:
     GprfDemodulator() : fft_(dsp::create_default_fft_backend()) {}
@@ -24,6 +86,11 @@ public:
             burst.meta.sample_rate_hz <= 0.0) {
             return make_error(ErrorCode::InvalidArgument,
                               "GPRF requires at least 64 samples and finite positive sample rate");
+        }
+        for (const auto& s : iq) {
+            if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+                return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples in GPRF burst");
+            }
         }
 
         const auto pstats = dsp::compute_power_stats_mw(iq);
@@ -41,76 +108,63 @@ public:
         }
         if (auto it = params.find("gate_dbm"); it != params.end()) {
             auto r = parse_double(it->second);
-            if (!r) return std::unexpected(r.error());
+            if (!r || !std::isfinite(*r)) {
+                return make_error(ErrorCode::InvalidArgument, "Invalid GPRF gate_dbm");
+            }
             gate_thresh_dbm = *r;
         }
         if (gated_mode && !gate_thresh_dbm) {
             gate_thresh_dbm = peak_dbm - 20.0;
         }
 
+        bool gate_ok = true;
+        std::span<const ComplexF> meas_span = iq;
         std::optional<double> gated_rms_dbm;
         if (gate_thresh_dbm) {
             const double gate_mw = std::pow(10.0, *gate_thresh_dbm / 10.0);
             double g_sum_mw = 0.0;
             std::size_t g_cnt = 0;
-            for (const auto& s : iq) {
+            std::size_t g_first = iq.size();
+            std::size_t g_last = 0;
+            for (std::size_t idx = 0; idx < iq.size(); ++idx) {
+                const auto& s = iq[idx];
                 const double p = static_cast<double>(s.real()) * s.real() +
                                  static_cast<double>(s.imag()) * s.imag();
                 if (p >= gate_mw) {
                     g_sum_mw += p;
                     ++g_cnt;
+                    g_first = std::min(g_first, idx);
+                    g_last = idx;
                 }
             }
             const double g_mean_mw = (g_cnt > 0) ? (g_sum_mw / static_cast<double>(g_cnt)) : 0.0;
             gated_rms_dbm = 10.0 * std::log10(std::max(1e-20, g_mean_mw));
-            if (gated_mode && g_cnt > 0) {
-                rms_dbm = *gated_rms_dbm;
-                papr_db = peak_dbm - rms_dbm;
+            if (gated_mode) {
+                if (g_cnt == 0) {
+                    gate_ok = false;
+                    rms_dbm = -200.0;
+                    papr_db = 0.0;
+                } else {
+                    rms_dbm = *gated_rms_dbm;
+                    papr_db = peak_dbm - rms_dbm;
+                    if (g_last + 1 >= g_first + 64) {
+                        meas_span = iq.subspan(g_first, g_last - g_first + 1);
+                    }
+                }
             }
         }
 
         std::optional<double> channel_power_dbm;
         if (auto it = params.find("chan_bw_hz"); it != params.end()) {
             auto r = parse_double(it->second);
-            if (!r || *r <= 0.0) {
-                return make_error(ErrorCode::InvalidArgument, "GPRF chan_bw_hz must be positive");
-            }
-            const double chan_bw = *r;
-            const double fs = burst.meta.sample_rate_hz;
-            const std::size_t n_fft = std::clamp<std::size_t>(std::bit_floor(iq.size()), 64, 16384);
-            std::vector<float> win(n_fft);
-            double win_pow = 0.0;
-            for (std::size_t i = 0; i < n_fft; ++i) {
-                const float w = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
-                                                        static_cast<float>(i) /
-                                                        static_cast<float>(n_fft)));
-                win[i] = w;
-                win_pow += static_cast<double>(w) * w;
-            }
-            std::vector<ComplexF> fft_in(n_fft);
-            std::vector<ComplexF> fft_out(n_fft);
-            dsp::apply_real_window(iq.subspan(0, n_fft), win, fft_in);
-            if (auto fr = fft_->forward(fft_in, fft_out); !fr) {
-                return std::unexpected(fr.error());
-            }
-            const double half_bw = 0.5 * chan_bw;
-            const double df = fs / static_cast<double>(n_fft);
-            const double norm = 1.0 / (static_cast<double>(n_fft) * std::max(1e-12, win_pow));
-            double ch_mw = 0.0;
-            for (std::size_t k = 0; k < n_fft; ++k) {
-                const double signed_k =
-                    (k < n_fft / 2) ? static_cast<double>(k)
-                                    : static_cast<double>(k) - static_cast<double>(n_fft);
-                if (std::abs(signed_k * df) <= half_bw) {
-                    const double re = fft_out[k].real();
-                    const double im = fft_out[k].imag();
-                    ch_mw += (re * re + im * im) * norm;
-                }
-            }
-            channel_power_dbm = 10.0 * std::log10(std::max(1e-20, ch_mw));
+            if (!r) return std::unexpected(r.error());
+            auto cp = compute_gprf_channel_power_dbm(
+                meas_span, burst.meta.sample_rate_hz, *r, *fft_);
+            if (!cp) return std::unexpected(cp.error());
+            channel_power_dbm = *cp;
         }
 
-        auto ferr_res = dsp::estimate_cw_frequency_hz(iq, burst.meta.sample_rate_hz, *fft_);
+        auto ferr_res = dsp::estimate_cw_frequency_hz(meas_span, burst.meta.sample_rate_hz, *fft_);
         if (!ferr_res) {
             return std::unexpected(ferr_res.error());
         }
@@ -118,7 +172,7 @@ public:
 
         MeasurementResult res;
         res.standard = "GPRF";
-        res.pass = true;
+        res.pass = gate_ok;
         res.calibration_version = burst.meta.calibration_version;
         res.metrics = {
             MetricEntry{"POWER_RMS", rms_dbm, "dBm"},
@@ -196,9 +250,26 @@ public:
             if (!r) return std::unexpected(r.error());
             duration_s = *r;
         }
-        if (!std::isfinite(fs) || !std::isfinite(duration_s) || fs <= 0.0 || fs > 1.28e9 ||
+        if (!std::isfinite(fs) || !std::isfinite(duration_s) || !std::isfinite(tone_offset_hz) ||
+            !std::isfinite(spacing_hz) || fs <= 0.0 || fs > 1.28e9 ||
             duration_s <= 0.0 || duration_s > 1.0 || (fs * duration_s) > 33554432.0) {
             return make_error(ErrorCode::InvalidArgument, "Invalid GPRF waveform parameters");
+        }
+        if (std::abs(tone_offset_hz) >= 0.5 * fs) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "GPRF tone offset_hz exceeds Nyquist (+/-fs/2)");
+        }
+        if ((dual_tone || num_tones == 2) &&
+            (!std::isfinite(tone2_offset_hz) || std::abs(tone2_offset_hz) >= 0.5 * fs)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "GPRF second tone offset2_hz exceeds Nyquist (+/-fs/2)");
+        }
+        if (num_tones > 2) {
+            const double half_span = 0.5 * static_cast<double>(num_tones - 1) * spacing_hz;
+            if (std::abs(tone_offset_hz) + half_span >= 0.5 * fs) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "GPRF multi-tone span exceeds Nyquist (+/-fs/2)");
+            }
         }
 
         const auto n = static_cast<std::size_t>(std::max<double>(64.0, std::round(fs * duration_s)));

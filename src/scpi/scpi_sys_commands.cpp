@@ -30,7 +30,7 @@ bool is_strict_read_only_single(const ScpiCommand& cmd, const HostEngine& engine
             return true;
         }
         const bool valid_target = (engine.standards().find_by_prefix(n[1]) != nullptr) ||
-                                  (n[1].rfind("INST", 0) == 0);
+                                  ScpiParser::match_indexed_mnemonic(n[1], "INSTance").has_value();
         if (!valid_target) return false;
         if (n.size() == 3) return true;
         return n.size() == 4 && ScpiParser::match_mnemonic(n[2], "TRACe") &&
@@ -154,7 +154,7 @@ bool ScpiRouter::is_read_only_line(std::string_view line) const {
     const auto cmds = ScpiParser::resolve_compound_commands(ScpiParser::parse_line(line));
     if (cmds.empty()) return true;
     for (const auto& resolved : cmds) {
-        if (!is_strict_read_only_single(resolved, engine_)) {
+        if (resolved.syntax_error || !is_strict_read_only_single(resolved, engine_)) {
             return false;
         }
     }
@@ -177,43 +177,46 @@ bool ScpiRouter::handle_system_and_hw(InstContext& ctx,
     }
     if (match(cmd, 0, "*RST") && !cmd.is_query) {
         if (ctx.is_global) {
+            {
+                std::lock_guard<std::mutex> lock(ctx.state_mu);
+                ++ctx.tx_stop_seq;
+                ctx.cal_vsa_loss_override_db.reset();
+                ctx.cal_vsg_loss_override_db.reset();
+                ctx.cal_vsg_cw_gain_override_db.reset();
+                ctx.cal_vsg_cw_active = false;
+                ctx.last_spectrum.reset();
+                ctx.standard_params.clear();
+            }
             engine_.reset();
-            std::lock_guard<std::mutex> lock(ctx.state_mu);
-            ctx.cal_vsa_loss_override_db.reset();
-            ctx.cal_vsg_loss_override_db.reset();
-            ctx.cal_vsg_cw_gain_override_db.reset();
-            ctx.cal_vsg_cw_active = false;
-            ctx.last_spectrum.reset();
-            ctx.standard_params.clear();
         } else {
             std::vector<std::size_t> chs;
             {
                 std::lock_guard<std::mutex> lock(ctx.state_mu);
+                ++ctx.tx_stop_seq;
                 chs = ctx.physical_channels;
+                ctx.vsa_cfg = VsaConfig{};
+                ctx.vsa_explicitly_modified = false;
+                ctx.vsg_cfg = VsgConfig{};
+                ctx.cal_vsa_loss_override_db.reset();
+                ctx.cal_vsg_loss_override_db.reset();
+                ctx.cal_vsg_cw_gain_override_db.reset();
+                ctx.cal_vsg_cw_active = false;
+                if (!ctx.physical_channels.empty()) {
+                    ctx.vsa_cfg.channels = ctx.physical_channels;
+                    ctx.vsg_cfg.channels = ctx.physical_channels;
+                }
+                ctx.vsa_cfg.fixture_id = ctx.fixture_id;
+                ctx.vsg_cfg.fixture_id = ctx.fixture_id;
+                ctx.loaded_waveform.reset();
+                ctx.last_results.clear();
+                ctx.last_spectrum.reset();
+                ctx.standard_params.clear();
             }
             if (!chs.empty()) {
                 if (auto r = engine_.stop_tx_channels(chs); !r) {
                     push_error(ctx, -200, r.error().message);
                 }
             }
-            std::lock_guard<std::mutex> lock(ctx.state_mu);
-            ctx.vsa_cfg = VsaConfig{};
-            ctx.vsa_explicitly_modified = false;
-            ctx.vsg_cfg = VsgConfig{};
-            ctx.cal_vsa_loss_override_db.reset();
-            ctx.cal_vsg_loss_override_db.reset();
-            ctx.cal_vsg_cw_gain_override_db.reset();
-            ctx.cal_vsg_cw_active = false;
-            if (!ctx.physical_channels.empty()) {
-                ctx.vsa_cfg.channels = ctx.physical_channels;
-                ctx.vsg_cfg.channels = ctx.physical_channels;
-            }
-            ctx.vsa_cfg.fixture_id = ctx.fixture_id;
-            ctx.vsg_cfg.fixture_id = ctx.fixture_id;
-            ctx.loaded_waveform.reset();
-            ctx.last_results.clear();
-            ctx.last_spectrum.reset();
-            ctx.standard_params.clear();
         }
         return true;
     }

@@ -8,13 +8,9 @@
 namespace astrolabe::hal::detail {
 
 std::string UhdCalibrationSnapshot::summary() const {
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << "ver=" << ver << ",backend=" << backend << ",vsa_pts=" << rx_table.size()
-        << ",vsg_pts=" << tx_table.size() << ",rx_ceil=" << rx_gain_ceilings.size()
-        << ",tx_ceil=" << tx_gain_ceilings.size() << ",fixture=" << fixture_id
-        << ",fixture_pts=" << fixture_losses.size() << ",freq_ppm=" << freq_ppm;
-    return oss.str();
+    return format_linear_cal_summary(ver, backend, "", rx_table.size(), tx_table.size(),
+                                     rx_gain_ceilings.size(), tx_gain_ceilings.size(), fixture_id,
+                                     fixture_losses.size(), freq_ppm);
 }
 
 double UhdCalibrationSnapshot::lookup_rx_offset_db(double freq_hz,

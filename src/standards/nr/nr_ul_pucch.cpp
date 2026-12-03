@@ -74,13 +74,26 @@ bool decode_and_verify_nr_uci(std::span<const float> llrs,
     return d.has_value() && d->crc_pass;
 }
 
-void finalize_pucch_wf(IdealBasebandWaveform& wf, double idle_us) {
+std::size_t nr_pucch_active_offset_samples(const threegpp::SlotGridSpec& grid_spec,
+                                           std::size_t slot_idx,
+                                           int pucch_format) noexcept {
+    if (pucch_format != 0 && pucch_format != 2) return 0;
+    const auto cps = threegpp::compute_normal_cp_lengths(grid_spec, slot_idx);
+    std::size_t off = 0;
+    for (std::size_t l = 0; l < 12; ++l) off += cps[l] + grid_spec.n_fft;
+    return off;
+}
+
+void finalize_pucch_wf(IdealBasebandWaveform& wf, std::size_t active_off, double idle_us) {
     wf.packet_samples = wf.samples.size();
-    const auto st = dsp::compute_power_stats_mw(wf.samples);
+    const auto active_span = std::span<const ComplexF>(wf.samples).subspan(
+        std::min(active_off, wf.samples.size()));
+    const auto st = dsp::compute_power_stats_mw(active_span);
     const float inv_rms =
         (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
     for (auto& x : wf.samples) x *= inv_rms;
-    const auto nst = dsp::compute_power_stats_mw(wf.samples);
+    const auto nst = dsp::compute_power_stats_mw(
+        std::span<const ComplexF>(wf.samples).subspan(std::min(active_off, wf.samples.size())));
     wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
     wf.idle_samples =
         static_cast<std::size_t>(std::round(std::max(0.0, idle_us) * 1e-6 * wf.sample_rate_hz));
@@ -210,34 +223,63 @@ Result<NrPucchRxEval> rx_nr_pucch_f0(std::span<const ComplexF> iq,
         threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, cfg.slot_idx, 0, fft);
     if (!grid) return std::unexpected(grid.error());
     std::array<ComplexF, 12> h{};
+    double e12 = 0.0;
+    double e13 = 0.0;
+    const auto row12 = grid->symbol_row(12);
+    const auto row13 = grid->symbol_row(13);
     for (std::size_t k = 0; k < 12; ++k) {
-        h[k] = grid->symbol_row(12)[sc_start + k] * std::conj((*s12)[k]);
+        h[k] = row12[sc_start + k] * std::conj((*s12)[k]);
+        e12 += static_cast<double>(std::norm(h[k]));
+        e13 += static_cast<double>(std::norm(row13[sc_start + k]));
+    }
+    if (!(e12 > 1e-20) || !(e13 > 1e-20)) {
+        return make_error(ErrorCode::InvalidArgument, "Zero-energy NR PUCCH Format 0 burst");
     }
 
-    double best_mag = -1.0;
+    double best_corr_mag = -1.0;
+    std::complex<double> best_corr{1.0, 0.0};
+    std::array<ComplexF, 12> best_cand{};
     std::size_t best_mcs = 0;
     for (std::size_t m_cs : {0u, 3u, 6u, 9u}) {
         const double alpha13 = nr_pucch_hop_alpha(cfg.cell_id, cfg.slot_idx, 13) +
                                (2.0 * std::numbers::pi * static_cast<double>(m_cs)) / 12.0;
         auto cand = threegpp::generate_low_papr_sequence(12, cfg.cell_id % 30, 0, alpha13);
         if (!cand) continue;
-        ComplexF corr{0.0f, 0.0f};
+        std::complex<double> corr{0.0, 0.0};
         for (std::size_t k = 0; k < 12; ++k) {
-            const ComplexF eq = (grid->symbol_row(13)[sc_start + k] * std::conj(h[k])) /
-                                std::max(std::norm(h[k]), 1e-18f);
-            corr += eq * std::conj((*cand)[k]);
+            const ComplexF pred = h[k] * (*cand)[k];
+            const ComplexF y = row13[sc_start + k];
+            corr += std::complex<double>(y.real(), y.imag()) *
+                    std::conj(std::complex<double>(pred.real(), pred.imag()));
         }
-        const double mag = static_cast<double>(std::abs(corr)) / 12.0;
-        if (mag > best_mag) {
-            best_mag = mag;
+        const double mag = std::abs(corr);
+        if (mag > best_corr_mag) {
+            best_corr_mag = mag;
+            best_corr = corr;
+            std::copy_n(cand->begin(), 12, best_cand.begin());
             best_mcs = m_cs;
         }
     }
+    const double rho = best_corr_mag / std::sqrt(e12 * e13);
+    const double err2 = std::max(0.0, e13 + e12 - 2.0 * best_corr_mag);
     const auto dec_bits = format0_bits_from_mcs(best_mcs, expected_uci.size());
+    const std::complex<double> cpe_conj =
+        (best_corr_mag > 1e-20) ? (std::conj(best_corr) / best_corr_mag)
+                                : std::complex<double>{1.0, 0.0};
+
     NrPucchRxEval out;
-    out.uci_ok = std::equal(dec_bits.begin(), dec_bits.end(), expected_uci.begin(), expected_uci.end());
-    out.evm_pct = 100.0 * std::sqrt(std::max(0.0, 1.0 - std::min(1.0, best_mag * best_mag)));
+    out.uci_ok = (rho >= 0.80) &&
+                 std::equal(dec_bits.begin(), dec_bits.end(), expected_uci.begin(), expected_uci.end());
+    out.evm_pct = 100.0 * std::sqrt(err2 / e12);
     out.ferr_hz = sync->freq_error_hz;
+    out.const_pts.reserve(12);
+    for (std::size_t k = 0; k < 12; ++k) {
+        const ComplexF pred = h[k] * best_cand[k];
+        const ComplexF z = (row13[sc_start + k] * std::conj(pred)) /
+                           std::max(static_cast<float>(e12 / 12.0), 1e-18f);
+        out.const_pts.push_back(z * ComplexF(static_cast<float>(cpe_conj.real()),
+                                             static_cast<float>(cpe_conj.imag())));
+    }
     out.synced_slot = std::move(sync->cfo_corrected_slot);
     return out;
 }
@@ -293,8 +335,9 @@ Result<NrPucchRxEval> rx_nr_pucch_f1(std::span<const ComplexF> iq,
         out.const_pts.push_back(sym_d);
     }
     const auto sl_final = threegpp::slice_3gpp_symbol(avg_sym, mod, 0);
-    out.evm_pct = (ref2 > 0.0) ? (100.0 * std::sqrt(err2 / ref2)) : 0.0;
-    out.uci_ok = std::equal(expected_uci.begin(), expected_uci.end(), std::begin(sl_final.hard_bits));
+    out.evm_pct = (ref2 > 0.0) ? (100.0 * std::sqrt(err2 / ref2)) : 100.0;
+    out.uci_ok = (out.evm_pct < 60.0) &&
+                 std::equal(expected_uci.begin(), expected_uci.end(), std::begin(sl_final.hard_bits));
     out.ferr_hz = sync->freq_error_hz;
     out.synced_slot = std::move(sync->cfo_corrected_slot);
     return out;
@@ -437,7 +480,9 @@ Result<IdealBasebandWaveform> generate_nr_pucch(const NrResolvedConfig& cfg,
     wf.occupied_bw_hz = static_cast<double>(m_sc) * cfg.grid.scs_hz();
     wf.num_channels = 1;
     wf.samples = std::move(*slot_iq);
-    finalize_pucch_wf(wf, cfg.idle_us);
+    const std::size_t active_off =
+        nr_pucch_active_offset_samples(grid_spec, cfg.slot_idx, cfg.pucch_format);
+    finalize_pucch_wf(wf, active_off, cfg.idle_us);
     return wf;
 }
 
@@ -455,12 +500,16 @@ Result<MeasurementResult> analyze_nr_pucch(std::span<const ComplexF> iq,
     auto rx_ev = kNrPucchOps[fmt_idx].rx(iq, grid_spec, cfg, expected_uci, sc_start, m_sc, fft);
     if (!rx_ev) return std::unexpected(rx_ev.error());
 
-    const auto pwr = dsp::compute_power_stats_mw(rx_ev->synced_slot);
+    const std::size_t active_off = std::min(
+        nr_pucch_active_offset_samples(grid_spec, cfg.slot_idx, cfg.pucch_format),
+        rx_ev->synced_slot.size());
+    const auto active_td = std::span<const ComplexF>(rx_ev->synced_slot).subspan(active_off);
+    const auto pwr = dsp::compute_power_stats_mw(active_td);
     const double p_rms_dbm = 10.0 * std::log10(std::max(1e-20, pwr.mean_mw));
     const double p_peak_dbm = 10.0 * std::log10(std::max(1e-20, pwr.peak_mw));
     const double evm_db = 20.0 * std::log10(std::max(1e-5, rx_ev->evm_pct / 100.0));
     auto spec_tr = threegpp::build_burst_spectrum_trace(
-        rx_ev->synced_slot, meta.center_freq_hz, grid_spec.sample_rate_hz(), fft, 2048);
+        active_td, meta.center_freq_hz, grid_spec.sample_rate_hz(), fft, 2048);
     if (!spec_tr) return std::unexpected(spec_tr.error());
 
     MeasurementResult res;

@@ -155,6 +155,12 @@ struct NrLdpcDecodeOutput {
                                                          const CalibratedBurstMeta& meta,
                                                          const NrResolvedConfig& cfg,
                                                          dsp::IFftBackend& fft);
+[[nodiscard]] Result<MeasurementResult> analyze_nr_pusch_native(std::span<const ComplexF> iq,
+                                                                const CalibratedBurstMeta& meta,
+                                                                const NrResolvedConfig& cfg,
+                                                                dsp::IFftBackend& fft,
+                                                                std::span<const ComplexF> native_iq,
+                                                                double native_fs_hz);
 
 [[nodiscard]] Result<IdealBasebandWaveform> generate_nr_pucch(const NrResolvedConfig& cfg,
                                                               dsp::IFftBackend& fft);

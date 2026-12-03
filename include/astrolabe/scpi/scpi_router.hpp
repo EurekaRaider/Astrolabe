@@ -190,6 +190,7 @@ private:
         VsaConfig vsa_cfg;
         bool vsa_explicitly_modified{false};
         VsgConfig vsg_cfg;
+        std::uint64_t tx_stop_seq{0}; // Incremented on stop/reset to reject stale TX-start flags.
         std::optional<double> cal_vsa_loss_override_db;
         std::optional<double> cal_vsg_loss_override_db;
         std::optional<double> cal_vsg_cw_gain_override_db;

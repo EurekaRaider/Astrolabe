@@ -3,6 +3,7 @@
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/rational_resampler.hpp>
+#include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/ca_combiner.hpp>
 #include <astrolabe/standards/lte/lte_module.hpp>
 
@@ -68,31 +69,47 @@ bool is_2cc_enabled(const ParameterMap& params) {
     return false;
 }
 
+Result<void> validate_lte_burst_iq(const CalibratedIqBurst& burst) {
+    if (burst.meta.num_channels == 0 || burst.channel_view(0).empty() ||
+        !std::isfinite(burst.meta.sample_rate_hz) || !(burst.meta.sample_rate_hz > 0.0)) {
+        return make_error(ErrorCode::InvalidArgument, "Empty or invalid IQ burst for LTE analysis");
+    }
+    for (const auto& s : burst.channel_view(0)) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples in LTE burst");
+        }
+    }
+    return {};
+}
+
 Result<MeasurementResult> analyze_single_lte_cc(const CalibratedIqBurst& burst,
                                                 const LteResolvedConfig& cfg,
                                                 dsp::IFftBackend& fft) {
-    if (burst.meta.num_channels == 0 || burst.channel_view(0).empty()) {
-        return make_error(ErrorCode::InvalidArgument, "Empty IQ burst for LTE analysis");
-    }
+    if (auto v = validate_lte_burst_iq(burst); !v) return std::unexpected(v.error());
     if (cfg.dir == LteLinkDir::Downlink) {
         return make_error(ErrorCode::NotSupported,
                           "LTE Downlink presets/channels are for VSG TX or stitched SEM/ACLR; "
                           "VSA demodulates UL (PUSCH/PUCCH/PRACH/SRS)");
     }
-    const auto grid = make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, burst.meta.sample_rate_hz);
+    const auto raw_iq = burst.channel_view(0);
+    const double raw_fs = burst.meta.sample_rate_hz;
+    const auto grid = make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, raw_fs);
     const double target_fs = grid.sample_rate_hz();
     std::vector<ComplexF> resampled_buf;
-    std::span<const ComplexF> work_iq = burst.channel_view(0);
+    std::span<const ComplexF> work_iq = raw_iq;
     CalibratedBurstMeta work_meta = burst.meta;
 
-    if (!dsp::is_exact_sample_rate(burst.meta.sample_rate_hz, target_fs, 2.0)) {
-        auto r = dsp::resample_iq(work_iq, burst.meta.sample_rate_hz, target_fs);
+    if (!dsp::is_exact_sample_rate(raw_fs, target_fs, 2.0)) {
+        auto r = dsp::resample_iq(work_iq, raw_fs, target_fs);
         if (!r) return std::unexpected(r.error());
         resampled_buf = std::move(*r);
         work_iq = resampled_buf;
         work_meta.sample_rate_hz = target_fs;
     }
 
+    if (cfg.ul_ch == LteUlChannel::Pusch) {
+        return analyze_lte_pusch_native(work_iq, work_meta, cfg, fft, raw_iq, raw_fs);
+    }
     for (const auto& row : kLteUlTable) {
         if (row.ch == cfg.ul_ch) {
             return row.analyze(work_iq, work_meta, cfg, fft);
@@ -120,6 +137,7 @@ public:
 
     Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
                                       const ParameterMap& params) override {
+        if (auto v = validate_lte_burst_iq(burst); !v) return std::unexpected(v.error());
         if (!is_2cc_enabled(params)) {
             auto cfg = resolve_lte_config(params);
             if (!cfg) return std::unexpected(cfg.error());
@@ -165,13 +183,26 @@ Result<IdealBasebandWaveform> resample_lte_wf_if_needed(IdealBasebandWaveform&& 
     if (!(target_srate > 0.0) || dsp::is_exact_sample_rate(wf.sample_rate_hz, target_srate)) {
         return std::move(wf);
     }
+    const std::size_t pre_pkt = std::min(wf.packet_samples, wf.samples.size());
+    const double pre_pkt_mean =
+        (pre_pkt > 0) ? dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples).subspan(0, pre_pkt)).mean_mw
+                      : 1.0;
     auto rs = dsp::resample_iq(wf.samples, wf.sample_rate_hz, target_srate);
     if (!rs) return std::unexpected(rs.error());
     const double ratio = target_srate / wf.sample_rate_hz;
-    wf.packet_samples = static_cast<std::size_t>(std::round(wf.packet_samples * ratio));
+    wf.packet_samples = std::min<std::size_t>(
+        rs->size(), std::max<std::size_t>(1, static_cast<std::size_t>(std::round(wf.packet_samples * ratio))));
     wf.samples = std::move(*rs);
-    wf.idle_samples = wf.samples.size() - std::min(wf.packet_samples, wf.samples.size());
+    wf.idle_samples = wf.samples.size() - wf.packet_samples;
     wf.sample_rate_hz = target_srate;
+    const auto post_st = dsp::compute_power_stats_mw(
+        std::span<const ComplexF>(wf.samples).subspan(0, wf.packet_samples));
+    if (pre_pkt_mean > 1e-20 && post_st.mean_mw > 1e-20) {
+        const auto gain = static_cast<float>(std::sqrt(pre_pkt_mean / post_st.mean_mw));
+        for (auto& s : wf.samples) s *= gain;
+        const double scaled_peak = post_st.peak_mw * (pre_pkt_mean / post_st.mean_mw);
+        wf.papr_db = 10.0 * std::log10(std::max(1.0, scaled_peak));
+    }
     return std::move(wf);
 }
 

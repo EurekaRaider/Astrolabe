@@ -362,8 +362,7 @@ Result<void> HostEngine::start_vsg_cal_cw_with_config(
     cfg.path_loss_override_db.reset();
     cfg.channel_loss_override_db.clear();
 
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    return device_->start_tx_waveform_shared(std::move(*wf_res), cfg);
+    return launch_tx_waveform_checked(std::move(*wf_res), cfg, false, false);
 }
 
 Result<void> HostEngine::start_vsg_cal_cw(double tone_offset_hz,
@@ -383,16 +382,7 @@ Result<void> HostEngine::start_vsg_cal_cw(double tone_offset_hz,
     cfg.path_loss_override_db.reset();
     cfg.channel_loss_override_db.clear();
 
-    // Hold tx_op_mu_ across hardware start AND vsg_cfg_.playing update so concurrent stop_tx()
-    // cannot be overwritten, while querying device_->is_tx_active() outside state_mu_.
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    auto r = device_->start_tx_waveform_shared(std::move(*wf_res), cfg);
-    const bool tx_now_active = r.has_value() ? true : device_->is_tx_active();
-    {
-        std::lock_guard<std::mutex> lock(state_mu_);
-        vsg_cfg_.playing = tx_now_active;
-    }
-    return r;
+    return launch_tx_waveform_checked(std::move(*wf_res), cfg, true, false);
 }
 
 Result<VsgCalMeasureReport> HostEngine::calibrate_vsg_measure_with_config(

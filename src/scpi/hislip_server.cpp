@@ -17,9 +17,12 @@ struct HislipServer::SessionState {
     std::string pending_data;
     // Monotonically incremented on AsyncDeviceClear to catch concurrent VSG:PLAY:STAT ON races.
     std::atomic<std::uint64_t> clear_epoch{0};
+    // Set when the Sync channel closes so a paired Async channel wakes and exits promptly.
+    std::atomic<bool> sync_closed{false};
     // Guarded by HislipServer::sessions_mu_.
     std::uint32_t active_refs{0};
     bool async_bound{false};
+    std::intptr_t async_fd{-1};
 };
 
 namespace {
@@ -98,14 +101,71 @@ bool send_hislip_frame(std::intptr_t fd,
 
 bool recv_hislip_header(std::intptr_t fd,
                         std::array<std::uint8_t, 16>& hdr,
-                        const std::atomic<bool>& running) {
+                        const std::atomic<bool>& running,
+                        bool initialized,
+                        int handshake_timeout_ms,
+                        const std::atomic<bool>* peer_closed) {
+    const auto hs_deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(std::max(10, handshake_timeout_ms));
     while (running.load(std::memory_order_acquire)) {
-        const long n = detail::recv_some_bytes_timeout(fd, hdr.data(), 1, 5000);
-        if (n == detail::kRecvTimeout) continue; // Idle VISA connection; keep open.
+        if (peer_closed && peer_closed->load(std::memory_order_acquire)) {
+            return false;
+        }
+        int step_ms = 500;
+        if (!initialized) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= hs_deadline) return false;
+            const auto rem =
+                std::chrono::duration_cast<std::chrono::milliseconds>(hs_deadline - now).count();
+            step_ms = static_cast<int>(std::clamp<long long>(rem, 1, 250));
+        }
+        const long n = detail::recv_some_bytes_timeout(fd, hdr.data(), 1, step_ms);
+        if (n == detail::kRecvTimeout) continue;
         if (n <= 0) return false;
         return detail::recv_exact_bytes_timeout(fd, hdr.data() + 1, hdr.size() - 1, 15000);
     }
     return false;
+}
+
+std::optional<std::string> execute_multiline_scpi(ScpiRouter& router,
+                                                  std::string_view payload,
+                                                  std::string_view target_inst) {
+    std::vector<std::string> responses;
+    std::size_t pos = 0;
+    while (pos <= payload.size()) {
+        const std::size_t nl = payload.find('\n', pos);
+        std::string_view line =
+            (nl == std::string_view::npos) ? payload.substr(pos) : payload.substr(pos, nl - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+            line.remove_suffix(1);
+        }
+        const std::string trimmed = trim(line);
+        if (!trimmed.empty()) {
+            const auto resp = router.execute_line(trimmed, target_inst);
+            if (resp) {
+                responses.push_back(*resp);
+            } else {
+                for (const auto& cmd : ScpiParser::parse_line(trimmed)) {
+                    if (cmd.is_query) {
+                        responses.emplace_back("ERROR");
+                        break;
+                    }
+                }
+            }
+        }
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    if (responses.empty()) {
+        return std::nullopt;
+    }
+    std::string joined;
+    for (std::size_t i = 0; i < responses.size(); ++i) {
+        if (i > 0) joined.push_back('\n');
+        joined.append(responses[i]);
+    }
+    return joined;
 }
 
 bool recv_hislip_payload_chunked(std::intptr_t fd, std::uint64_t plen, std::string& out) {
@@ -171,18 +231,128 @@ std::uint16_t HislipServer::bound_port() const noexcept {
     return listener_ ? listener_->bound_port() : 0;
 }
 
+void HislipServer::set_handshake_timeout_ms(int timeout_ms) noexcept {
+    handshake_timeout_ms_.store(std::max(10, timeout_ms), std::memory_order_release);
+}
+
 Result<void> HislipServer::start() {
+    stopping_.store(false, std::memory_order_release);
     return listener_->start([this](std::intptr_t client_fd, const std::atomic<bool>& running) {
         handle_client(client_fd, running);
     });
 }
 
 void HislipServer::stop() {
+    stopping_.store(true, std::memory_order_release);
+    lock_cv_.notify_all();
     if (listener_) {
         listener_->stop();
     }
     std::lock_guard<std::mutex> lock(sessions_mu_);
     sessions_.clear();
+    exclusive_lock_sid_ = 0;
+    exclusive_lock_depth_ = 0;
+    shared_lock_key_.clear();
+    shared_lock_holders_.clear();
+}
+
+void HislipServer::release_session_locks_locked(std::uint16_t sid) noexcept {
+    bool changed = false;
+    if (exclusive_lock_sid_ == sid) {
+        exclusive_lock_sid_ = 0;
+        exclusive_lock_depth_ = 0;
+        changed = true;
+    }
+    if (shared_lock_holders_.erase(sid) > 0) {
+        if (shared_lock_holders_.empty()) {
+            shared_lock_key_.clear();
+        }
+        changed = true;
+    }
+    if (changed) {
+        lock_cv_.notify_all();
+    }
+}
+
+std::uint8_t HislipServer::handle_lock_request(std::uint16_t sid,
+                                               std::uint8_t ctrl,
+                                               std::uint32_t timeout_ms,
+                                               const std::string& key,
+                                               const SessionState& sess,
+                                               const std::atomic<bool>& running) {
+    std::unique_lock<std::mutex> lock(sessions_mu_);
+    if (ctrl == 0) {
+        if (exclusive_lock_sid_ == sid && exclusive_lock_depth_ > 0) {
+            --exclusive_lock_depth_;
+            if (exclusive_lock_depth_ == 0) {
+                exclusive_lock_sid_ = 0;
+                lock_cv_.notify_all();
+            }
+            return 1;
+        }
+        if (auto it = shared_lock_holders_.find(sid);
+            it != shared_lock_holders_.end() && it->second > 0) {
+            --it->second;
+            if (it->second == 0) {
+                shared_lock_holders_.erase(it);
+                if (shared_lock_holders_.empty()) {
+                    shared_lock_key_.clear();
+                }
+                lock_cv_.notify_all();
+            }
+            return 2;
+        }
+        return 3;
+    }
+    if (ctrl != 1) {
+        return 3;
+    }
+
+    const bool want_shared = !key.empty();
+    auto can_grant = [&]() noexcept -> bool {
+        if (!want_shared) {
+            const bool excl_ok = (exclusive_lock_sid_ == 0 || exclusive_lock_sid_ == sid);
+            const bool sh_ok = shared_lock_holders_.empty() ||
+                               (shared_lock_holders_.size() == 1 &&
+                                shared_lock_holders_.contains(sid));
+            return excl_ok && sh_ok;
+        }
+        const bool excl_ok = (exclusive_lock_sid_ == 0 || exclusive_lock_sid_ == sid);
+        const bool sh_ok = shared_lock_holders_.empty() || shared_lock_key_ == key;
+        return excl_ok && sh_ok;
+    };
+
+    const bool infinite = (timeout_ms == 0xFFFFFFFFu);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!can_grant()) {
+        if (timeout_ms == 0 || !running.load(std::memory_order_acquire) ||
+            stopping_.load(std::memory_order_acquire) ||
+            sess.sync_closed.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!infinite && now >= deadline) {
+            return 0;
+        }
+        const auto wait_slice =
+            infinite ? std::chrono::milliseconds(50)
+                     : std::min<std::chrono::milliseconds>(
+                           std::chrono::milliseconds(50),
+                           std::max<std::chrono::milliseconds>(
+                               std::chrono::milliseconds(1),
+                               std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)));
+        lock_cv_.wait_for(lock, wait_slice);
+    }
+
+    if (!want_shared) {
+        exclusive_lock_sid_ = sid;
+        ++exclusive_lock_depth_;
+    } else {
+        shared_lock_key_ = key;
+        ++shared_lock_holders_[sid];
+    }
+    return 1;
 }
 
 void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool>& running) {
@@ -193,14 +363,26 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
 
     auto release_bound = [&]() {
         if (bound_sid == 0) return;
-        std::lock_guard<std::mutex> lock(sessions_mu_);
-        auto it = sessions_.find(bound_sid);
-        if (it != sessions_.end() && it->second == sess) {
-            if (role == ChannelRole::Async) {
-                it->second->async_bound = false;
+        std::intptr_t peer_async_fd = -1;
+        {
+            std::lock_guard<std::mutex> lock(sessions_mu_);
+            release_session_locks_locked(bound_sid);
+            auto it = sessions_.find(bound_sid);
+            if (it != sessions_.end() && it->second == sess) {
+                if (role == ChannelRole::Sync) {
+                    it->second->sync_closed.store(true, std::memory_order_release);
+                    peer_async_fd = it->second->async_fd;
+                } else if (role == ChannelRole::Async) {
+                    it->second->async_bound = false;
+                    it->second->async_fd = -1;
+                }
+                if (it->second->active_refs > 0) --it->second->active_refs;
+                if (it->second->active_refs == 0) sessions_.erase(it);
             }
-            if (it->second->active_refs > 0) --it->second->active_refs;
-            if (it->second->active_refs == 0) sessions_.erase(it);
+            lock_cv_.notify_all();
+        }
+        if (peer_async_fd >= 0) {
+            detail::shutdown_socket_fd(peer_async_fd);
         }
         bound_sid = 0;
         sess.reset();
@@ -213,7 +395,13 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
 
     while (running.load(std::memory_order_acquire)) {
         std::array<std::uint8_t, 16> hdr{};
-        if (!recv_hislip_header(client_fd, hdr, running)) break;
+        const std::atomic<bool>* peer_closed =
+            (role == ChannelRole::Async && sess) ? &sess->sync_closed : nullptr;
+        if (!recv_hislip_header(client_fd, hdr, running, role != ChannelRole::Uninitialized,
+                                handshake_timeout_ms_.load(std::memory_order_acquire),
+                                peer_closed)) {
+            break;
+        }
         if (hdr[0] != 'H' || hdr[1] != 'S') {
             (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
             break;
@@ -290,10 +478,12 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
                 {
                     std::lock_guard<std::mutex> lock(sessions_mu_);
                     auto it = sessions_.find(req_sid);
-                    if (it == sessions_.end() || it->second->async_bound) {
+                    if (it == sessions_.end() || it->second->async_bound ||
+                        it->second->sync_closed.load(std::memory_order_acquire)) {
                         invalid_sid = true;
                     } else {
                         it->second->async_bound = true;
+                        it->second->async_fd = client_fd;
                         ++it->second->active_refs;
                         bound_sid = req_sid;
                         sess = it->second;
@@ -321,11 +511,12 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
             break;
         }
         case kMsgAsyncLock: {
-            if (role != ChannelRole::Async) {
+            if (role != ChannelRole::Async || !sess) {
                 (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
-            const std::uint8_t resp_ctrl = (ctrl == 1) ? 1 : 3;
+            const std::uint8_t resp_ctrl =
+                handle_lock_request(bound_sid, ctrl, param, payload, *sess, running);
             if (!send_hislip_frame(client_fd, kMsgAsyncLockResponse, resp_ctrl, 0)) return;
             break;
         }
@@ -334,7 +525,14 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
                 (void)send_hislip_frame(client_fd, kMsgFatalError, 2, 0);
                 return;
             }
-            if (!send_hislip_frame(client_fd, kMsgAsyncLockInfoResponse, 0, 0)) return;
+            std::uint8_t excl = 0;
+            std::uint32_t num_shared = 0;
+            {
+                std::lock_guard<std::mutex> lock(sessions_mu_);
+                excl = (exclusive_lock_sid_ != 0) ? 1 : 0;
+                num_shared = static_cast<std::uint32_t>(shared_lock_holders_.size());
+            }
+            if (!send_hislip_frame(client_fd, kMsgAsyncLockInfoResponse, excl, num_shared)) return;
             break;
         }
         case kMsgAsyncDeviceClear: {
@@ -438,10 +636,7 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
                 (void)send_hislip_frame(client_fd, kMsgFatalError, 1, 0);
                 return;
             }
-            while (!full_line.empty() && (full_line.back() == '\n' || full_line.back() == '\r')) {
-                full_line.pop_back();
-            }
-            const auto resp = router_.execute_line(full_line, target_inst);
+            const auto resp = execute_multiline_scpi(router_, full_line, target_inst);
             if (sess->clear_epoch.load(std::memory_order_acquire) != clear_epoch_before) {
                 // AsyncDeviceClear arrived while this sync command was in flight; ensure RF TX
                 // cannot remain ON if this line just started playback.
@@ -451,20 +646,6 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
                 std::string wire = *resp + "\n";
                 if (!send_hislip_frame(client_fd, kMsgDataEnd, 0, param, wire.data(), wire.size())) {
                     return;
-                }
-            } else {
-                bool had_query = false;
-                for (const auto& cmd : ScpiParser::parse_line(full_line)) {
-                    if (cmd.is_query) {
-                        had_query = true;
-                        break;
-                    }
-                }
-                if (had_query) {
-                    const char* err_wire = "ERROR\n";
-                    if (!send_hislip_frame(client_fd, kMsgDataEnd, 0, param, err_wire, 6)) {
-                        return;
-                    }
                 }
             }
             break;

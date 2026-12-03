@@ -206,14 +206,13 @@ bool ScpiRouter::handle_route(InstContext& ctx,
     }
 
     if (cmd.header_nodes.size() >= 2 && cmd.header_nodes[1].rfind("INST", 0) == 0) {
-        const std::string& inst_tok = cmd.header_nodes[1];
-        const bool is_generic_inst = ScpiParser::match_mnemonic(inst_tok, "INSTance");
-        bool valid_numbered_inst = false;
-        if (!is_generic_inst && inst_tok.size() > 4) {
-            if (auto idx = parse_u64(inst_tok.substr(4)); idx && *idx >= 1 && *idx <= 64) {
-                valid_numbered_inst = true;
-            }
-        }
+        const std::string& raw_tok = cmd.header_nodes[1];
+        const bool is_generic_inst = ScpiParser::match_mnemonic(raw_tok, "INSTance");
+        const auto parsed_idx = ScpiParser::match_indexed_mnemonic(raw_tok, "INSTance");
+        const bool valid_numbered_inst =
+            !is_generic_inst && parsed_idx && *parsed_idx >= 1 && *parsed_idx <= 64;
+        const std::string inst_tok =
+            valid_numbered_inst ? ("INST" + std::to_string(*parsed_idx)) : raw_tok;
         if (valid_numbered_inst && match(cmd, 2, "BIND") && !cmd.is_query) {
             if (cmd.args.empty()) {
                 push_error(ctx, -109, "ROUT:INST:BIND requires <ch0>[,<ch1>,...]");

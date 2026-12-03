@@ -150,8 +150,9 @@ Result<void> parse_common_fields(const ParameterMap& pm,
     }
     if (auto pc = find_prefixed(pm, pfx, "pc")) {
         const std::string u = to_upper(trim(*pc));
-        cfg.power_class = (u == "PC2" || u == "2") ? LtePowerClass::Pc2_26dBm
-                                                   : LtePowerClass::Pc3_23dBm;
+        if (u == "PC2" || u == "2") cfg.power_class = LtePowerClass::Pc2_26dBm;
+        else if (u == "PC3" || u == "3") cfg.power_class = LtePowerClass::Pc3_23dBm;
+        else return make_error(ErrorCode::InvalidArgument, "Invalid LTE power class: " + u);
     }
     return {};
 }
@@ -246,7 +247,15 @@ Result<void> parse_lte_mcs_and_ids(const ParameterMap& pm,
 Result<void> parse_lte_subchannel_options(const ParameterMap& pm,
                                           std::string_view pfx,
                                           LteResolvedConfig& cfg) {
-    if (auto pf = find_prefixed(pm, pfx, "pucch_fmt")) cfg.pucch_format = to_upper(trim(*pf));
+    if (auto pf = find_prefixed(pm, pfx, "pucch_fmt")) {
+        const std::string u = to_upper(trim(*pf));
+        constexpr std::array<std::string_view, 9> kValidPucch{{
+            "1", "1A", "1B", "2", "2A", "2B", "3", "4", "5"}};
+        if (std::find(kValidPucch.begin(), kValidPucch.end(), u) == kValidPucch.end()) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid LTE PUCCH format: " + u);
+        }
+        cfg.pucch_format = u;
+    }
     if (auto ub = find_prefixed(pm, pfx, "uci_bits")) {
         auto v = parse_size(*ub);
         if (!v || *v < 1 || *v > 64) {
@@ -256,7 +265,9 @@ Result<void> parse_lte_subchannel_options(const ParameterMap& pm,
     }
     if (auto mux = find_prefixed(pm, pfx, "mux_uci")) {
         const std::string u = to_upper(trim(*mux));
-        cfg.pusch_mux_uci = (u == "1" || u == "ON");
+        if (u == "1" || u == "ON" || u == "TRUE") cfg.pusch_mux_uci = true;
+        else if (u == "0" || u == "OFF" || u == "FALSE") cfg.pusch_mux_uci = false;
+        else return make_error(ErrorCode::InvalidArgument, "Invalid LTE mux_uci flag: " + u);
     }
     if (auto prf = find_prefixed(pm, pfx, "prach_fmt")) {
         auto v = parse_int(*prf);
@@ -278,7 +289,9 @@ Result<void> parse_lte_timing_and_limits(const ParameterMap& pm,
                                          LteResolvedConfig& cfg) {
     if (auto idl = find_prefixed(pm, pfx, "idle_us")) {
         auto v = parse_double(*idl);
-        if (!v || *v < 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
+        if (!v || !std::isfinite(*v) || *v < 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
+        }
         cfg.idle_us = *v;
     }
     if (auto sf = find_prefixed(pm, pfx, "subframes")) {
@@ -290,17 +303,21 @@ Result<void> parse_lte_timing_and_limits(const ParameterMap& pm,
     }
     if (auto evm_l = find_prefixed(pm, pfx, "evm_limit_pct")) {
         auto v = parse_double(*evm_l);
-        if (!v || *v <= 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid evm_limit_pct");
+        if (!v || !std::isfinite(*v) || *v <= 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid evm_limit_pct");
+        }
         cfg.evm_limit_pct = *v;
     }
     if (auto aclr_l = find_prefixed(pm, pfx, "aclr_limit_dbc")) {
         auto v = parse_double(*aclr_l);
-        if (!v) return std::unexpected(v.error());
+        if (!v || !std::isfinite(*v)) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid aclr_limit_dbc");
+        }
         cfg.aclr_limit_dbc = *v;
     }
     if (auto fe_l = find_prefixed(pm, pfx, "freq_err_limit_ppm")) {
         auto v = parse_double(*fe_l);
-        if (!v || *v <= 0.0) {
+        if (!v || !std::isfinite(*v) || *v <= 0.0) {
             return make_error(ErrorCode::InvalidArgument, "Invalid freq_err_limit_ppm");
         }
         cfg.freq_err_limit_ppm = *v;

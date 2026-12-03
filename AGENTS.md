@@ -18,8 +18,9 @@ cmake --preset debug && cmake --build --preset debug && ctest --preset debug --o
 # ThreadSanitizer race check (REQUIRED for threading, socket, VSG, logger, or calibration concurrency changes)
 cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan --output-on-failure
 
-# AddressSanitizer + UndefinedBehaviorSanitizer & non-FFTW3 platform FFT fallback checks
+# AddressSanitizer + UndefinedBehaviorSanitizer, LLVM coverage & non-FFTW3 platform FFT fallback
 cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan --output-on-failure
+cmake --preset coverage && cmake --build --preset coverage && ctest --preset coverage --output-on-failure
 cmake --preset fallback-fft && cmake --build --preset fallback-fft && ctest --preset fallback-fft --output-on-failure
 
 # Standalone live E2E verification (also executed automatically inside CTest)
@@ -69,8 +70,8 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
   - Canonical `HostEngine` header is `include/astrolabe/engine/host_engine.hpp` (`include/astrolabe/core/host_engine.hpp` is a compatibility forwarding header).
 - `src/<module>/` & `web/`: Matching implementations (including embedded offline Web Console assets in `web/`), plus `src/app/astrolabe_host/` and `src/app/astrolabe_wavegen/`.
 - `plugins/sample_zigbee/`: Reference pure-C11 external plugin.
-- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 12 CTest suites — 10 C++ unit/loopback suites (`unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_concurrency_and_vsg_race`, `unit_web_server`, plus 6 loopback suites including `loopback_lte_ul_dl_ca` and `loopback_nr5g_fr1_ca`) and 2 Python live TCP/HiSLIP/Web E2E suites (`e2e_scpi_tcp`, `e2e_web_console`).
-- `cmake/`: CPack packaging definitions (`AstrolabePackaging.cmake`).
+- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 20 CTest suites — 18 GoogleTest/GMock C++ unit/loopback suites (`unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_std_{nr,lte,wifi,bt_gprf}`, `unit_engine_gmock`, `unit_scpi_hislip`, `unit_waveform_plugin_cal`, `unit_web_codecs`, `unit_concurrency_and_vsg_race`, `unit_web_server`, plus 6 loopback suites) and 2 Python live TCP/HiSLIP/Web E2E suites (`e2e_scpi_tcp`, `e2e_web_console`).
+- `cmake/`: CPack packaging (`AstrolabePackaging.cmake`) and GoogleTest v1.15.2 integration (`AstrolabeGTest.cmake`).
 
 ## Code Style, Modularity & Size Guardrails
 

@@ -69,6 +69,19 @@
       }
     },
     {
+      "name": "coverage",
+      "displayName": "Debug with LLVM Source-Based Code Coverage",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/coverage",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ASTROLABE_ENABLE_COVERAGE": "ON",
+        "ASTROLABE_ENABLE_UHD": "OFF",
+        "ASTROLABE_ENABLE_FFTW3": "ON",
+        "ASTROLABE_BUILD_TESTS": "ON"
+      }
+    },
+    {
       "name": "uhd-release",
       "displayName": "Release with Ettus UHD Backend",
       "generator": "Ninja",
@@ -115,6 +128,10 @@
       "configurePreset": "fallback-fft"
     },
     {
+      "name": "coverage",
+      "configurePreset": "coverage"
+    },
+    {
       "name": "uhd-release",
       "configurePreset": "uhd-release"
     },
@@ -155,6 +172,13 @@
     {
       "name": "fallback-fft",
       "configurePreset": "fallback-fft",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage",
       "output": {
         "outputOnFailure": true
       }

@@ -1,16 +1,17 @@
 #include "host_engine_internal.hpp"
 
-#include <astrolabe/core/spsc_queue.hpp>
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/spectrum_stitcher.hpp>
 #include <astrolabe/engine/host_engine.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <future>
-#include <thread>
+#include <semaphore>
+#include <unordered_map>
 #include <vector>
 
 namespace astrolabe {
@@ -45,6 +46,39 @@ AggKind classify_metric(const MetricEntry& me) {
     return AggKind::ArithMean;
 }
 
+double init_metric_acc(AggKind k, double v) noexcept {
+    if (k == AggKind::LinearDbm || k == AggKind::LinearRatioDb) {
+        return std::pow(10.0, v / 10.0);
+    }
+    if (k == AggKind::RmsPct) {
+        return v * v;
+    }
+    return v;
+}
+
+void accumulate_metric(AggKind k, double& acc, double v) noexcept {
+    switch (k) {
+    case AggKind::MaxPeak:
+        acc = std::max(acc, v);
+        break;
+    case AggKind::MinMargin:
+        acc = std::min(acc, v);
+        break;
+    case AggKind::Discrete:
+        break;
+    case AggKind::LinearDbm:
+    case AggKind::LinearRatioDb:
+        acc += std::pow(10.0, v / 10.0);
+        break;
+    case AggKind::RmsPct:
+        acc += v * v;
+        break;
+    case AggKind::ArithMean:
+        acc += v;
+        break;
+    }
+}
+
 Result<MeasurementResult> aggregate_burst_results(
     std::string standard_name,
     std::vector<std::future<Result<MeasurementResult>>>& futures) {
@@ -53,7 +87,9 @@ Result<MeasurementResult> aggregate_burst_results(
     agg.standard = std::move(standard_name);
     agg.pass = true;
     std::vector<double> metric_acc;
+    std::vector<std::size_t> metric_counts;
     std::vector<AggKind> metric_kinds;
+    std::unordered_map<std::string, std::size_t> name_to_idx;
     bool initialized = false;
 
     for (std::size_t i = 0; i < futures.size(); ++i) {
@@ -64,52 +100,42 @@ Result<MeasurementResult> aggregate_burst_results(
         if (!initialized) {
             agg = *res;
             metric_acc.resize(agg.metrics.size(), 0.0);
+            metric_counts.resize(agg.metrics.size(), 1);
             metric_kinds.resize(agg.metrics.size(), AggKind::ArithMean);
+            name_to_idx.reserve(agg.metrics.size() * 2);
             for (std::size_t m = 0; m < agg.metrics.size(); ++m) {
                 const AggKind k = classify_metric(agg.metrics[m]);
                 metric_kinds[m] = k;
-                const double v = res->metrics[m].value;
-                if (k == AggKind::LinearDbm || k == AggKind::LinearRatioDb) {
-                    metric_acc[m] = std::pow(10.0, v / 10.0);
-                } else if (k == AggKind::RmsPct) {
-                    metric_acc[m] = v * v;
-                } else {
-                    metric_acc[m] = v;
-                }
+                metric_acc[m] = init_metric_acc(k, res->metrics[m].value);
+                name_to_idx.emplace(to_upper(agg.metrics[m].name), m);
             }
             initialized = true;
             continue;
         }
         agg.pass = agg.pass && res->pass;
         agg.calibration_version = res->calibration_version;
-        const std::size_t mcount = std::min(metric_acc.size(), res->metrics.size());
-        for (std::size_t m = 0; m < mcount; ++m) {
-            const double v = res->metrics[m].value;
-            switch (metric_kinds[m]) {
-            case AggKind::MaxPeak:
-                metric_acc[m] = std::max(metric_acc[m], v);
-                break;
-            case AggKind::MinMargin:
-                metric_acc[m] = std::min(metric_acc[m], v);
-                break;
-            case AggKind::Discrete:
-                break;
-            case AggKind::LinearDbm:
-            case AggKind::LinearRatioDb:
-                metric_acc[m] += std::pow(10.0, v / 10.0);
-                break;
-            case AggKind::RmsPct:
-                metric_acc[m] += v * v;
-                break;
-            case AggKind::ArithMean:
-                metric_acc[m] += v;
-                break;
+        for (const auto& me : res->metrics) {
+            const std::string key = to_upper(me.name);
+            auto it = name_to_idx.find(key);
+            if (it == name_to_idx.end()) {
+                const std::size_t idx = agg.metrics.size();
+                const AggKind k = classify_metric(me);
+                agg.metrics.push_back(me);
+                metric_kinds.push_back(k);
+                metric_acc.push_back(init_metric_acc(k, me.value));
+                metric_counts.push_back(1);
+                name_to_idx.emplace(std::move(key), idx);
+            } else {
+                const std::size_t idx = it->second;
+                accumulate_metric(metric_kinds[idx], metric_acc[idx], me.value);
+                ++metric_counts[idx];
             }
         }
     }
 
-    const double inv_n = 1.0 / static_cast<double>(std::max<std::size_t>(1, futures.size()));
     for (std::size_t m = 0; m < metric_acc.size(); ++m) {
+        const double inv_n =
+            1.0 / static_cast<double>(std::max<std::size_t>(1, metric_counts[m]));
         switch (metric_kinds[m]) {
         case AggKind::MaxPeak:
         case AggKind::MinMargin:
@@ -186,122 +212,89 @@ Result<MeasurementResult> HostEngine::initiate_measurement_with_config(
         return res;
     }
 
-    struct ConsumerOutput {
-        std::vector<std::future<Result<MeasurementResult>>> demod_futs;
-        std::optional<Error> consumer_err;
+    // Bound in-flight captured bursts with an OS counting semaphore instead of a busy-spinning
+    // consumer worker: zero CPU spin, bounded RAM (<= 2 * workers bursts), and safe on ThreadPool(1).
+    struct InflightLimiter {
+        explicit InflightLimiter(std::ptrdiff_t permits) : sem(permits) {}
+        std::counting_semaphore<1024> sem;
+        std::atomic<bool> demod_failed{false};
     };
-    struct PipelineState {
-        explicit PipelineState(std::size_t cap) : rx_ring(cap) {}
-        SpscRingBuffer<CalibratedIqBurst> rx_ring;
-        std::atomic<bool> producer_aborted{false};
-        std::atomic<bool> consumer_aborted{false};
-    };
-    auto pipe = std::make_shared<PipelineState>(
-        std::min<std::size_t>(count + 2, pool_.worker_count() * 2 + 4));
-
-    // Consumer NEVER drains demod_futs on its own worker thread (avoids 1-worker pool self-deadlock);
-    // it returns partial demod_futs + consumer_err so the caller drains them cleanly.
-    auto consumer_fut = pool_.submit(
-        [this, pipe, count, mod, key, params, cfg]() -> ConsumerOutput {
-            ConsumerOutput out;
-            try {
-                out.demod_futs.reserve(count);
-                std::size_t consumed = 0;
-                while (consumed < count) {
-                    if (auto popped = pipe->rx_ring.try_pop()) {
-                        const bool want_visuals = (consumed == 0);
-                        ++consumed;
-                        out.demod_futs.push_back(pool_.submit(
-                            [mod, key, burst = std::move(*popped), params, cfg,
-                             want_visuals]() mutable -> Result<MeasurementResult> {
-                                try {
-                                    auto demod = mod->create_demodulator();
-                                    if (!demod) {
-                                        return make_error(ErrorCode::NotSupported,
-                                                          "Standard does not provide demodulator: " +
-                                                              key);
-                                    }
-                                    auto r = demod->analyze(burst, params);
-                                    if (r && want_visuals) {
-                                        engine_detail::attach_capture_visuals(*r, burst, cfg);
-                                    }
-                                    return r;
-                                } catch (const std::exception& ex) {
-                                    return make_error(ErrorCode::InternalError, ex.what());
-                                } catch (...) {
-                                    return make_error(ErrorCode::InternalError,
-                                                      "Unknown exception in VSA demodulation task");
-                                }
-                            }));
-                    } else if (pipe->producer_aborted.load(std::memory_order_acquire) &&
-                               pipe->rx_ring.size_approx() == 0) {
-                        break;
-                    } else {
-                        std::this_thread::yield();
-                    }
-                }
-            } catch (const std::exception& ex) {
-                pipe->consumer_aborted.store(true, std::memory_order_release);
-                out.consumer_err = Error{ErrorCode::InternalError, ex.what()};
-            } catch (...) {
-                pipe->consumer_aborted.store(true, std::memory_order_release);
-                out.consumer_err = Error{ErrorCode::InternalError,
-                                         "Multi-burst VSA consumer task aborted unexpectedly"};
-            }
-            return out;
-        });
-
-    struct ConsumerWaitGuard {
-        std::shared_ptr<PipelineState> state;
-        std::future<ConsumerOutput>* fut{nullptr};
-        ~ConsumerWaitGuard() {
-            if (state) state->producer_aborted.store(true, std::memory_order_release);
-            if (fut && fut->valid()) {
-                try {
-                    auto leftover = fut->get();
-                    engine_detail::drain_futures(leftover.demod_futs);
-                } catch (...) {}
-            }
-        }
-    } wait_guard{pipe, &consumer_fut};
+    const auto max_inflight = static_cast<std::ptrdiff_t>(
+        std::clamp<std::size_t>(pool_.worker_count() * 2, 2, 1024));
+    auto limiter = std::make_shared<InflightLimiter>(max_inflight);
+    std::vector<std::future<Result<MeasurementResult>>> demod_futs;
+    demod_futs.reserve(count);
+    engine_detail::FutureDrainGuard<Result<MeasurementResult>> drain_guard{demod_futs};
 
     std::optional<Error> capture_err;
     for (std::size_t i = 0; i < count; ++i) {
+        if (limiter->demod_failed.load(std::memory_order_acquire)) {
+            break;
+        }
         auto burst_res = capture_calibrated_burst_arbitrated(cfg);
         if (!burst_res) {
             capture_err = burst_res.error();
-            pipe->producer_aborted.store(true, std::memory_order_release);
             break;
         }
         if (auto dr_post =
                 engine_detail::check_post_capture_dynamic_range(caps, cfg, sig_char, *burst_res);
             !dr_post) {
             capture_err = dr_post.error();
-            pipe->producer_aborted.store(true, std::memory_order_release);
             break;
         }
-        while (!pipe->rx_ring.try_push(std::move(*burst_res))) {
-            if (pipe->consumer_aborted.load(std::memory_order_acquire)) {
-                capture_err = Error{ErrorCode::InternalError,
-                                    "Multi-burst VSA consumer task aborted unexpectedly"};
-                break;
-            }
-            std::this_thread::yield();
+
+        limiter->sem.acquire();
+        const bool want_visuals = (i == 0);
+        try {
+            demod_futs.push_back(pool_.submit(
+                [limiter, mod, key, burst = std::move(*burst_res), params, cfg,
+                 want_visuals]() mutable -> Result<MeasurementResult> {
+                    struct PermitRelease {
+                        std::counting_semaphore<1024>& s;
+                        ~PermitRelease() { s.release(); }
+                    } release_guard{limiter->sem};
+                    try {
+                        auto demod = mod->create_demodulator();
+                        if (!demod) {
+                            limiter->demod_failed.store(true, std::memory_order_release);
+                            return make_error(ErrorCode::NotSupported,
+                                              "Standard does not provide demodulator: " + key);
+                        }
+                        auto r = demod->analyze(burst, params);
+                        if (!r) {
+                            limiter->demod_failed.store(true, std::memory_order_release);
+                            return r;
+                        }
+                        if (want_visuals) {
+                            engine_detail::attach_capture_visuals(*r, burst, cfg);
+                        }
+                        return r;
+                    } catch (const std::exception& ex) {
+                        limiter->demod_failed.store(true, std::memory_order_release);
+                        return make_error(ErrorCode::InternalError, ex.what());
+                    } catch (...) {
+                        limiter->demod_failed.store(true, std::memory_order_release);
+                        return make_error(ErrorCode::InternalError,
+                                          "Unknown exception in VSA demodulation task");
+                    }
+                }));
+        } catch (const std::exception& ex) {
+            limiter->sem.release();
+            capture_err = Error{ErrorCode::InternalError, ex.what()};
+            break;
+        } catch (...) {
+            limiter->sem.release();
+            capture_err = Error{ErrorCode::InternalError,
+                                "Failed to submit VSA demodulation task"};
+            break;
         }
-        if (capture_err) break;
     }
 
-    auto out = consumer_fut.get();
-    wait_guard.fut = nullptr;
     if (capture_err) {
-        engine_detail::drain_futures(out.demod_futs);
+        engine_detail::drain_futures(demod_futs);
         return std::unexpected(*capture_err);
     }
-    if (out.consumer_err) {
-        engine_detail::drain_futures(out.demod_futs);
-        return std::unexpected(*out.consumer_err);
-    }
-    return aggregate_burst_results(mod->name(), out.demod_futs);
+    return aggregate_burst_results(mod->name(), demod_futs);
 }
 
 Result<MeasurementResult> HostEngine::initiate_measurement(const std::string& standard_prefix,

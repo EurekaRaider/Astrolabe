@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -12,6 +13,8 @@ struct ScpiCommand {
     std::vector<std::string> header_nodes; // Normalized uppercase nodes, e.g. {"VSA", "FREQ"}
     bool is_query{false};
     bool has_leading_colon{false};
+    bool syntax_error{false};
+    std::string error_detail;
     std::vector<std::string> args;
 };
 
@@ -30,6 +33,12 @@ public:
     // pattern uses UPPERCASE for required short form and lowercase for optional suffix,
     // e.g. match_mnemonic("FREQ", "FREQuency") == true, match_mnemonic("FREQUENCY", "FREQuency") == true.
     [[nodiscard]] static bool match_mnemonic(std::string_view token, std::string_view pattern);
+
+    // Match an indexed SCPI mnemonic in either short or long form (e.g. "INST1" or "INSTANCE1"
+    // against base_pattern = "INSTance"), returning the parsed numeric suffix if present.
+    [[nodiscard]] static std::optional<std::uint64_t> match_indexed_mnemonic(
+        std::string_view token,
+        std::string_view base_pattern);
 
     // Format IEEE 488.2 Definite-Length Arbitrary Block Data: #<digits><len><bytes>
     [[nodiscard]] static std::string format_binary_block(std::span<const std::byte> data);

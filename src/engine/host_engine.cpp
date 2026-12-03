@@ -118,6 +118,8 @@ HostEngine::HostEngine(std::unique_ptr<IRfDevice> device,
     : device_(std::move(device)),
       cal_store_(std::move(cal_store)),
       ddc_slab_pool_(8, 262144),
+      tx_channel_stop_epoch_(
+          std::max<std::size_t>(1, device_ ? device_->capabilities().num_tx_channels : 1), 0),
       pool_(worker_threads) {}
 
 HostEngine::~HostEngine() {
@@ -173,14 +175,22 @@ void HostEngine::patch_vsg_config(const VsgConfigPatch& patch) {
 }
 
 void HostEngine::reset() {
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
+    {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        ++tx_global_stop_epoch_;
+        for (auto& ep : tx_channel_stop_epoch_) {
+            ++ep;
+        }
+        vsa_cfg_ = VsaConfig{};
+        vsa_cfg_.fixture_id = active_fixture_id_;
+        vsg_cfg_ = VsgConfig{};
+        vsg_cfg_.fixture_id = active_fixture_id_;
+        loaded_waveform_.reset();
+        cal_vsa_loss_override_db_.reset();
+        cal_vsg_loss_override_db_.reset();
+        last_results_.clear();
+    }
     (void)device_->stop_tx();
-    std::lock_guard<std::mutex> lock(state_mu_);
-    vsa_cfg_ = VsaConfig{};
-    vsg_cfg_ = VsgConfig{};
-    cal_vsa_loss_override_db_.reset();
-    cal_vsg_loss_override_db_.reset();
-    last_results_.clear();
 }
 
 Result<CalibratedIqBurst> HostEngine::capture_burst_arbitrated(const VsaConfig& cfg,

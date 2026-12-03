@@ -240,14 +240,27 @@ bool ScpiRouter::handle_standard(InstContext& ctx,
     if (!rules.empty()) {
         const std::span<const std::string> subnodes(cmd.header_nodes.data() + 1,
                                                     cmd.header_nodes.size() - 1);
-        std::lock_guard<std::mutex> lock(ctx.state_mu);
-        auto rule_res = apply_scpi_param_rules(rules, subnodes, cmd.args, cmd.is_query,
-                                               ctx.standard_params[std_key], out);
+        ParameterMap working_params;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state_mu);
+            const auto it = ctx.standard_params.find(std_key);
+            if (it != ctx.standard_params.end()) {
+                working_params = it->second;
+            }
+        }
+        auto rule_res =
+            apply_scpi_param_rules(rules, subnodes, cmd.args, cmd.is_query, working_params, out);
         if (!rule_res) {
             push_error(ctx, -109, rule_res.error().message);
             return true;
         }
-        if (*rule_res) return true;
+        if (*rule_res) {
+            if (!cmd.is_query) {
+                std::lock_guard<std::mutex> lock(ctx.state_mu);
+                ctx.standard_params[std_key] = std::move(working_params);
+            }
+            return true;
+        }
     }
     return false;
 }
@@ -280,7 +293,11 @@ bool ScpiRouter::handle_fetch(InstContext& ctx,
         return false;
     }
 
-    const std::string std_prefix = cmd.header_nodes[1];
+    std::string std_prefix = cmd.header_nodes[1];
+    if (const auto idx = ScpiParser::match_indexed_mnemonic(std_prefix, "INSTance");
+        idx && *idx >= 1 && *idx <= 64) {
+        std_prefix = "INST" + std::to_string(*idx);
+    }
     auto last = get_last_result_ptr(ctx, std_prefix);
     if (!last) {
         push_error(ctx, -230, "No measurement data available for " + std_prefix);

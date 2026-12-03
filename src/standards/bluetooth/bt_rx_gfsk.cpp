@@ -207,11 +207,16 @@ Result<MeasurementResult> analyze_bt_gfsk(BtMode mode,
 
     const double icft_limit = (mode == BtMode::Br) ? 75e3 : 150e3;
     const double drift_limit = (mode == BtMode::Br) ? 40e3 : 50e3;
-    bool pass = (std::abs(icft_hz) <= icft_limit) && (std::abs(max_drift_hz) <= drift_limit);
+    bool pass = (f1_cnt > 0 || f2_cnt > 0) &&
+                (std::abs(icft_hz) <= icft_limit) &&
+                (std::abs(max_drift_hz) <= drift_limit);
     if (f1_cnt > 0) {
         const double f1_lo = (mode == BtMode::Br) ? 140e3 : (mode == BtMode::Ble2M ? 450e3 : 225e3);
         const double f1_hi = (mode == BtMode::Br) ? 175e3 : (mode == BtMode::Ble2M ? 550e3 : 275e3);
         pass = pass && (delta_f1_avg >= f1_lo && delta_f1_avg <= f1_hi);
+    }
+    if (f2_cnt > 0) {
+        pass = pass && (f2_pass_pct >= 99.0);
     }
     if (f2_cnt > 0 && f1_cnt > 0 &&
         mode != BtMode::BleCodedS2 && mode != BtMode::BleCodedS8) {

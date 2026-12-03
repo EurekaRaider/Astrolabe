@@ -191,8 +191,12 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
     aclr_spec.utra1_offset_hz = 0.5 * aggregated_bw_hz + 2.5e6;
     aclr_spec.utra2_offset_hz = 0.5 * aggregated_bw_hz + 7.5e6;
     const auto aclr = evaluate_3gpp_aclr(*tr_res, wide_burst.meta.center_freq_hz, aclr_spec);
-    const auto sem = evaluate_3gpp_sem(
+    auto sem = evaluate_3gpp_sem(
         *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, agg_sem_segments);
+    if (sem.evaluated_points == 0) {
+        sem.pass = false;
+        sem.worst_margin_db = -999.0;
+    }
     tr_res->mask_segments = build_3gpp_sem_mask_overlay(
         *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, sem.reference_power_dbm,
         agg_sem_segments);

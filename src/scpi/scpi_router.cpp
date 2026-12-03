@@ -290,6 +290,14 @@ std::optional<std::string> ScpiRouter::execute_line(std::string_view line,
     std::vector<std::string> responses;
     bool mutated = false;
     for (const auto& resolved : cmds) {
+        if (resolved.syntax_error) {
+            push_error(*ctx, -102,
+                       resolved.error_detail.empty() ? "SCPI syntax error" : resolved.error_detail);
+            if (resolved.is_query) {
+                responses.emplace_back("ERROR");
+            }
+            continue;
+        }
         if (!resolved.is_query) {
             mutated = true;
         }

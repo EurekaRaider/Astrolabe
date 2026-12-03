@@ -252,4 +252,26 @@ namespace detail {
     return st;
 }
 
+[[nodiscard]] inline std::string format_linear_cal_summary(std::uint64_t ver,
+                                                           std::string_view backend,
+                                                           std::string_view model,
+                                                           std::size_t vsa_pts,
+                                                           std::size_t vsg_pts,
+                                                           std::size_t rx_ceil,
+                                                           std::size_t tx_ceil,
+                                                           std::string_view fixture_id,
+                                                           std::size_t fixture_pts,
+                                                           double freq_ppm) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(4) << "ver=" << ver << ",backend=" << backend;
+    if (!model.empty()) {
+        oss << ",model=" << model;
+    }
+    oss << ",vsa_pts=" << vsa_pts << ",vsg_pts=" << vsg_pts << ",rx_ceil=" << rx_ceil
+        << ",tx_ceil=" << tx_ceil << ",fixture=" << fixture_id << ",fixture_pts=" << fixture_pts
+        << ",freq_ppm=" << freq_ppm;
+    return oss.str();
+}
+
 } // namespace astrolabe::hal

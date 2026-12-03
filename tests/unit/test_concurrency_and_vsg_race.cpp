@@ -41,16 +41,6 @@
 
 namespace {
 
-std::atomic<int> g_failures{0};
-
-void check(bool cond, const char* expr, const char* file, int line) {
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " -> " << expr << "\n";
-        g_failures.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
-#define CHECK(expr) check((expr), #expr, __FILE__, __LINE__)
 
 #ifdef _WIN32
 using TestSock = SOCKET;
@@ -186,7 +176,7 @@ bool recv_hislip(TestSock fd,
 
 // 1. Test VSG continuous loop (repeat_count=0) + rapid concurrent VSG:PLAY:STAT OFF / ON / *RST
 //    + simultaneous VSA loopback captures & Hot-Calibration RCU swaps.
-void test_vsg_loop_stop_and_engine_concurrency() {
+TEST(ConcurrencyAndVsgRaceTest, VsgLoopStopAndEngineConcurrency) {
     namespace fs = std::filesystem;
     const auto tmp_dir = astrolabe::test::unique_temp_path("astrolabe_race_test");
     std::error_code ec;
@@ -202,27 +192,27 @@ void test_vsg_loop_stop_and_engine_concurrency() {
     vdev->set_tx_loopback(true);
 
     auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
-    CHECK(cal_store->initialize().has_value());
+    EXPECT_TRUE(cal_store->initialize().has_value());
 
     astrolabe::HostEngine engine(std::move(vdev), cal_store, 4);
-    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_bluetooth_module()).has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_wifi_module()).has_value());
-    CHECK(engine.initialize().has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_bluetooth_module()).has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_wifi_module()).has_value());
+    EXPECT_TRUE(engine.initialize().has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
 
     // Pre-generate a Wi-Fi OFDM SigMF waveform and configure infinite loop (COUN 0)
-    CHECK(router.execute_line("SYST:LOG:DIR \"" + log_dir + "\"").has_value() == false);
+    EXPECT_TRUE(router.execute_line("SYST:LOG:DIR \"" + log_dir + "\"").has_value() == false);
     (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -10.0; :VSG:PLAY:COUN 0");
     auto gen_resp = router.execute_line(
         "VSG:WAVE:GEN? \"" + wf_stem + "\",WIFI,\"std=11ax;bw=20;mcs=7\"");
-    CHECK(gen_resp.has_value() && *gen_resp != "ERROR");
+    EXPECT_TRUE(gen_resp.has_value() && *gen_resp != "ERROR");
     (void)router.execute_line("VSA:FREQ 5.18e9; :VSA:SRAT 20e6; :VSA:BW 20e6; :VSA:REFL -5.0; :VSA:TIME 0.0005");
 
     // deterministic stop check: start looping VSG, then issue urgent OFF while VSA is capturing!
     (void)router.execute_line("VSG:PLAY:STAT ON");
-    CHECK(router.execute_line("VSG:PLAY:STAT?") == std::optional<std::string>("1"));
+    EXPECT_TRUE(router.execute_line("VSG:PLAY:STAT?") == std::optional<std::string>("1"));
 
     {
         // Launch a multi-burst VSA capture on one thread, and immediately send VSG:PLAY:STAT OFF
@@ -241,9 +231,9 @@ void test_vsg_loop_stop_and_engine_concurrency() {
         const auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - t0)
                                  .count();
-        CHECK(stop_ms < 250);
-        CHECK(!engine.device().is_tx_active());
-        CHECK(!engine.vsg_config().playing);
+        EXPECT_TRUE(stop_ms < 250);
+        EXPECT_FALSE(engine.device().is_tx_active());
+        EXPECT_FALSE(engine.vsg_config().playing);
         vsa_worker.join();
         (void)router.execute_line("VSA:CAPT:COUN 1");
     }
@@ -323,9 +313,9 @@ void test_vsg_loop_stop_and_engine_concurrency() {
     // Final deterministic invariant: after explicit VSG:PLAY:STAT OFF, TX MUST be strictly OFF
     // (verifies zero out-of-order zombie TX after heavy concurrent start/stop interleaving!).
     (void)router.execute_line("VSG:PLAY:STAT OFF");
-    CHECK(!engine.device().is_tx_active());
-    CHECK(!engine.vsg_config().playing);
-    CHECK(router.execute_line("VSG:PLAY:STAT?") == std::optional<std::string>("0"));
+    EXPECT_FALSE(engine.device().is_tx_active());
+    EXPECT_FALSE(engine.vsg_config().playing);
+    EXPECT_TRUE(router.execute_line("VSG:PLAY:STAT?") == std::optional<std::string>("0"));
 
     (void)astrolabe::AsyncLogger::global().set_enabled(false);
     fs::remove_all(tmp_dir, ec);
@@ -333,7 +323,7 @@ void test_vsg_loop_stop_and_engine_concurrency() {
 
 // 2. Test live TcpScpiServer + HislipServer concurrent clients, HiSLIP AsyncDeviceClear while
 //    VSG is looping, abrupt socket disconnects (SIGPIPE safety), and clean server.stop() wakeup!
-void test_live_tcp_and_hislip_concurrent_race() {
+TEST(ConcurrencyAndVsgRaceTest, LiveTcpAndHislipConcurrentRace) {
     namespace fs = std::filesystem;
     const auto db_path = astrolabe::test::unique_temp_path("astrolabe_net_race.db").string();
     std::error_code ec;
@@ -343,161 +333,161 @@ void test_live_tcp_and_hislip_concurrent_race() {
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-NET-0001");
     vdev->set_tx_loopback(true);
     auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
-    CHECK(cal_store->initialize().has_value());
+    EXPECT_TRUE(cal_store->initialize().has_value());
 
     astrolabe::HostEngine engine(std::move(vdev), cal_store, 2);
-    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
-    CHECK(engine.initialize().has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    EXPECT_TRUE(engine.initialize().has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
     astrolabe::scpi::TcpScpiServer tcp_srv(router, "127.0.0.1", 0);
     astrolabe::scpi::HislipServer hislip_srv(router, "127.0.0.1", 0);
-    CHECK(tcp_srv.start().has_value());
-    CHECK(hislip_srv.start().has_value());
+    EXPECT_TRUE(tcp_srv.start().has_value());
+    EXPECT_TRUE(hislip_srv.start().has_value());
 
     const std::uint16_t tcp_port = tcp_srv.bound_port();
     const std::uint16_t hs_port = hislip_srv.bound_port();
-    CHECK(tcp_port > 0);
-    CHECK(hs_port > 0);
+    EXPECT_TRUE(tcp_port > 0);
+    EXPECT_TRUE(hs_port > 0);
 
     // Start looping VSG over TCP client 1, first verify uninitialized / unpaired HiSLIP frames
     // are REJECTED without disrupting live RF TX, then send valid Initialize + AsyncDeviceClear!
     TestSock c1 = connect_loopback(tcp_port);
-    CHECK(c1 != kInvalidSock);
-    CHECK(tcp_query(c1, "VSG:PLAY:COUN 0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
+    EXPECT_TRUE(c1 != kInvalidSock);
+    EXPECT_TRUE(tcp_query(c1, "VSG:PLAY:COUN 0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
 
     {
         std::uint8_t bad_type = 0;
         std::string bad_payload;
         // 1) Pre-handshake kMsgAsyncDeviceClear (20) -> kMsgFatalError (2), TX stays ON!
         TestSock rogue1 = connect_loopback(hs_port);
-        CHECK(rogue1 != kInvalidSock);
-        CHECK(send_hislip(rogue1, 20, 0, 0));
-        CHECK(recv_hislip(rogue1, bad_type, bad_payload) && bad_type == 2);
+        EXPECT_TRUE(rogue1 != kInvalidSock);
+        EXPECT_TRUE(send_hislip(rogue1, 20, 0, 0));
+        EXPECT_TRUE(recv_hislip(rogue1, bad_type, bad_payload) && bad_type == 2);
         close_fd(rogue1);
-        CHECK(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
+        EXPECT_TRUE(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
 
         // 2) Pre-handshake kMsgDataEnd (7) "*RST\n" -> kMsgFatalError (2), TX stays ON!
         TestSock rogue2 = connect_loopback(hs_port);
-        CHECK(rogue2 != kInvalidSock);
-        CHECK(send_hislip(rogue2, 7, 0, 1u, "*RST\n"));
-        CHECK(recv_hislip(rogue2, bad_type, bad_payload) && bad_type == 2);
+        EXPECT_TRUE(rogue2 != kInvalidSock);
+        EXPECT_TRUE(send_hislip(rogue2, 7, 0, 1u, "*RST\n"));
+        EXPECT_TRUE(recv_hislip(rogue2, bad_type, bad_payload) && bad_type == 2);
         close_fd(rogue2);
-        CHECK(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
+        EXPECT_TRUE(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
 
         // 3) Unpaired kMsgAsyncInitialize (16) with sid=0 and sid=0xBEEF -> kMsgError (3), TX stays ON!
         for (std::uint32_t bad_sid : {0u, 0xBEEFu}) {
             TestSock rogue_async = connect_loopback(hs_port);
-            CHECK(rogue_async != kInvalidSock);
-            CHECK(send_hislip(rogue_async, 16, 0, bad_sid));
-            CHECK(recv_hislip(rogue_async, bad_type, bad_payload) && bad_type == 3);
+            EXPECT_TRUE(rogue_async != kInvalidSock);
+            EXPECT_TRUE(send_hislip(rogue_async, 16, 0, bad_sid));
+            EXPECT_TRUE(recv_hislip(rogue_async, bad_type, bad_payload) && bad_type == 3);
             close_fd(rogue_async);
-            CHECK(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
+            EXPECT_TRUE(tcp_query(c1, "VSG:PLAY:STAT?") == "1");
         }
     }
 
     TestSock hs_fd = connect_loopback(hs_port);
-    CHECK(hs_fd != kInvalidSock);
+    EXPECT_TRUE(hs_fd != kInvalidSock);
     std::uint8_t rtype = 0;
     std::string rpayload;
     std::uint32_t init_param = 0;
-    CHECK(send_hislip(hs_fd, 0, 0, 0x01000000u, "hislip0"));
-    CHECK(recv_hislip(hs_fd, rtype, rpayload, &init_param) && rtype == 1);
+    EXPECT_TRUE(send_hislip(hs_fd, 0, 0, 0x01000000u, "hislip0"));
+    EXPECT_TRUE(recv_hislip(hs_fd, rtype, rpayload, &init_param) && rtype == 1);
     const std::uint32_t global_sid = init_param & 0xFFFFu;
 
     // S6 role isolation: AsyncDeviceClear (20) on a Sync socket is rejected with FatalError (2)
     {
         TestSock sync_misuse = connect_loopback(hs_port);
-        CHECK(sync_misuse != kInvalidSock);
-        CHECK(send_hislip(sync_misuse, 0, 0, 0x01000000u, "hislip0"));
-        CHECK(recv_hislip(sync_misuse, rtype, rpayload) && rtype == 1);
-        CHECK(send_hislip(sync_misuse, 20, 0, 0));
-        CHECK(recv_hislip(sync_misuse, rtype, rpayload) && rtype == 2);
+        EXPECT_TRUE(sync_misuse != kInvalidSock);
+        EXPECT_TRUE(send_hislip(sync_misuse, 0, 0, 0x01000000u, "hislip0"));
+        EXPECT_TRUE(recv_hislip(sync_misuse, rtype, rpayload) && rtype == 1);
+        EXPECT_TRUE(send_hislip(sync_misuse, 20, 0, 0));
+        EXPECT_TRUE(recv_hislip(sync_misuse, rtype, rpayload) && rtype == 2);
         close_fd(sync_misuse);
     }
 
     TestSock hs_async = connect_loopback(hs_port);
-    CHECK(hs_async != kInvalidSock);
-    CHECK(send_hislip(hs_async, 16, 0, global_sid));
-    CHECK(recv_hislip(hs_async, rtype, rpayload) && rtype == 17);
+    EXPECT_TRUE(hs_async != kInvalidSock);
+    EXPECT_TRUE(send_hislip(hs_async, 16, 0, global_sid));
+    EXPECT_TRUE(recv_hislip(hs_async, rtype, rpayload) && rtype == 17);
 
     // S6 single-bind guard: duplicate AsyncInitialize (16) on already-bound SessionID -> Error (3)
     {
         TestSock dup_async = connect_loopback(hs_port);
-        CHECK(dup_async != kInvalidSock);
-        CHECK(send_hislip(dup_async, 16, 0, global_sid));
-        CHECK(recv_hislip(dup_async, rtype, rpayload) && rtype == 3);
+        EXPECT_TRUE(dup_async != kInvalidSock);
+        EXPECT_TRUE(send_hislip(dup_async, 16, 0, global_sid));
+        EXPECT_TRUE(recv_hislip(dup_async, rtype, rpayload) && rtype == 3);
         close_fd(dup_async);
     }
 
     // Send kMsgAsyncDeviceClear (20) on paired Async channel -> stops looping VSG immediately!
-    CHECK(send_hislip(hs_async, 20, 0, 0));
-    CHECK(recv_hislip(hs_async, rtype, rpayload) && rtype == 21);
-    CHECK(tcp_query(c1, "VSG:PLAY:STAT?") == "0");
-    CHECK(!engine.device().is_tx_active());
+    EXPECT_TRUE(send_hislip(hs_async, 20, 0, 0));
+    EXPECT_TRUE(recv_hislip(hs_async, rtype, rpayload) && rtype == 21);
+    EXPECT_TRUE(tcp_query(c1, "VSG:PLAY:STAT?") == "0");
+    EXPECT_FALSE(engine.device().is_tx_active());
 
     // S6 role isolation: DataEnd (7) on an Async channel is rejected with FatalError (2)
-    CHECK(send_hislip(hs_async, 7, 0, 1u, "*IDN?\n"));
-    CHECK(recv_hislip(hs_async, rtype, rpayload) && rtype == 2);
+    EXPECT_TRUE(send_hislip(hs_async, 7, 0, 1u, "*IDN?\n"));
+    EXPECT_TRUE(recv_hislip(hs_async, rtype, rpayload) && rtype == 2);
     close_fd(hs_async);
 
     // Verify *CLS error queue clear, SCPI-1999 compound relative header, write-? rejection, & *OPC?
-    CHECK(tcp_query(c1, "GPRF:INIT; :FETC:GPRF:NONEXISTENT?") == "NAN");
-    CHECK(tcp_query(c1, "*CLS; :SYST:ERR?").rfind("0,", 0) == 0);
-    CHECK(tcp_query(c1, "VSA:FREQ 5.22e9; SRAT 40e6; :VSA:SRAT?") == "40000000.00");
+    EXPECT_TRUE(tcp_query(c1, "GPRF:INIT; :FETC:GPRF:NONEXISTENT?") == "NAN");
+    EXPECT_TRUE(tcp_query(c1, "*CLS; :SYST:ERR?").rfind("0,", 0) == 0);
+    EXPECT_TRUE(tcp_query(c1, "VSA:FREQ 5.22e9; SRAT 40e6; :VSA:SRAT?") == "40000000.00");
     // Write-only *RST? must fail with -113 and MUST NOT reset VSA:FREQ 5.22e9!
-    CHECK(tcp_query(c1, "*RST?; :SYST:ERR?; :VSA:FREQ?").find("-113") != std::string::npos);
-    CHECK(tcp_query(c1, "VSA:FREQ?") == "5220000000.00");
-    CHECK(tcp_query(c1, "*OPC?") == "1");
+    EXPECT_TRUE(tcp_query(c1, "*RST?; :SYST:ERR?; :VSA:FREQ?").find("-113") != std::string::npos);
+    EXPECT_TRUE(tcp_query(c1, "VSA:FREQ?") == "5220000000.00");
+    EXPECT_TRUE(tcp_query(c1, "*OPC?") == "1");
 
     // Verify dual-socket HiSLIP Sync + Async SessionID pairing & per-INST AsyncDeviceClear isolation!
     {
-        CHECK(router.register_inst({"INST1", {0}, 0}).has_value());
-        CHECK(router.register_inst({"INST2", {1}, 0}).has_value());
+        EXPECT_TRUE(router.register_inst({"INST1", {0}, 0}).has_value());
+        EXPECT_TRUE(router.register_inst({"INST2", {1}, 0}).has_value());
 
         TestSock s1_sync = connect_loopback(hs_port);
         TestSock s1_async = connect_loopback(hs_port);
         TestSock s2_sync = connect_loopback(hs_port);
-        CHECK(s1_sync != kInvalidSock && s1_async != kInvalidSock && s2_sync != kInvalidSock);
+        EXPECT_TRUE(s1_sync != kInvalidSock && s1_async != kInvalidSock && s2_sync != kInvalidSock);
 
         std::uint32_t p1 = 0, p2 = 0;
-        CHECK(send_hislip(s1_sync, 0, 0, 0x01010000u, "hislip0/inst1"));
-        CHECK(recv_hislip(s1_sync, rtype, rpayload, &p1) && rtype == 1);
+        EXPECT_TRUE(send_hislip(s1_sync, 0, 0, 0x01010000u, "hislip0/inst1"));
+        EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload, &p1) && rtype == 1);
         const std::uint32_t sid1 = p1 & 0xFFFFu;
 
         // Pair async channel via kMsgAsyncInitialize (16) -> kMsgAsyncInitializeResponse (17)
-        CHECK(send_hislip(s1_async, 16, 0, sid1));
-        CHECK(recv_hislip(s1_async, rtype, rpayload) && rtype == 17);
+        EXPECT_TRUE(send_hislip(s1_async, 16, 0, sid1));
+        EXPECT_TRUE(recv_hislip(s1_async, rtype, rpayload) && rtype == 17);
 
-        CHECK(send_hislip(s2_sync, 0, 0, 0x01010000u, "hislip0/inst2"));
-        CHECK(recv_hislip(s2_sync, rtype, rpayload, &p2) && rtype == 1);
+        EXPECT_TRUE(send_hislip(s2_sync, 0, 0, 0x01010000u, "hislip0/inst2"));
+        EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload, &p2) && rtype == 1);
 
         // Start continuous TX on BOTH INST1 (ch 0) and INST2 (ch 1)
-        CHECK(send_hislip(s1_sync, 7, 0, 1u, "VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?\n"));
-        CHECK(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "1\n");
-        CHECK(send_hislip(s2_sync, 7, 0, 1u, "VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?\n"));
-        CHECK(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "1\n");
+        EXPECT_TRUE(send_hislip(s1_sync, 7, 0, 1u, "VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?\n"));
+        EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "1\n");
+        EXPECT_TRUE(send_hislip(s2_sync, 7, 0, 1u, "VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?\n"));
+        EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "1\n");
 
         // Send AsyncDeviceClear (20) on INST1's async channel + DeviceClearComplete (4) on sync channel:
         // INST1 TX MUST stop immediately, while INST2 TX MUST remain running!
-        CHECK(send_hislip(s1_async, 20, 0, 0));
-        CHECK(recv_hislip(s1_async, rtype, rpayload) && rtype == 21);
-        CHECK(send_hislip(s1_sync, 4, 0, 0));
-        CHECK(recv_hislip(s1_sync, rtype, rpayload) && rtype == 5);
-        CHECK(send_hislip(s1_async, 24, 0, 0));
-        CHECK(recv_hislip(s1_async, rtype, rpayload) && rtype == 25);
+        EXPECT_TRUE(send_hislip(s1_async, 20, 0, 0));
+        EXPECT_TRUE(recv_hislip(s1_async, rtype, rpayload) && rtype == 21);
+        EXPECT_TRUE(send_hislip(s1_sync, 4, 0, 0));
+        EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload) && rtype == 5);
+        EXPECT_TRUE(send_hislip(s1_async, 24, 0, 0));
+        EXPECT_TRUE(recv_hislip(s1_async, rtype, rpayload) && rtype == 25);
 
-        CHECK(send_hislip(s1_sync, 7, 0, 2u, "VSG:PLAY:STAT?\n"));
-        CHECK(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "0\n");
-        CHECK(send_hislip(s2_sync, 7, 0, 2u, "VSG:PLAY:STAT?\n"));
-        CHECK(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "1\n");
+        EXPECT_TRUE(send_hislip(s1_sync, 7, 0, 2u, "VSG:PLAY:STAT?\n"));
+        EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "0\n");
+        EXPECT_TRUE(send_hislip(s2_sync, 7, 0, 2u, "VSG:PLAY:STAT?\n"));
+        EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "1\n");
 
         // Malformed query with '?' must return "ERROR\n" instead of hanging viRead!
-        CHECK(send_hislip(s1_sync, 7, 0, 3u, "BOGUS:UNKNOWN?\n"));
-        CHECK(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "ERROR\n");
+        EXPECT_TRUE(send_hislip(s1_sync, 7, 0, 3u, "BOGUS:UNKNOWN?\n"));
+        EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "ERROR\n");
 
-        CHECK(send_hislip(s2_sync, 7, 0, 3u, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?\n"));
-        CHECK(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "0\n");
+        EXPECT_TRUE(send_hislip(s2_sync, 7, 0, 3u, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?\n"));
+        EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "0\n");
 
         close_fd(s1_async);
         close_fd(s1_sync);
@@ -518,7 +508,7 @@ void test_live_tcp_and_hislip_concurrent_race() {
                     close_fd(fd);
                 } else {
                     const auto idn = tcp_query(fd, "*IDN?");
-                    CHECK(idn.find("Astrolabe") != std::string::npos);
+                    EXPECT_TRUE(idn.find("Astrolabe") != std::string::npos);
                     close_fd(fd);
                 }
             }
@@ -534,7 +524,7 @@ void test_live_tcp_and_hislip_concurrent_race() {
     const auto shutdown_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - stop_t0)
                                  .count();
-    CHECK(shutdown_ms < 500);
+    EXPECT_TRUE(shutdown_ms < 500);
 
     close_fd(hs_fd);
     close_fd(c1);
@@ -543,7 +533,7 @@ void test_live_tcp_and_hislip_concurrent_race() {
 
 // 3. Test 4 independent INST1..INST4 TCP ports running simultaneously on a single X410 Host:
 //    verifies zero config/fixture/TX/result/error overwrite across ports + RX LO arbiter + TSan!
-void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
+TEST(ConcurrencyAndVsgRaceTest, PerInstTcpPortsIsolationAndConcurrency) {
     namespace fs = std::filesystem;
     const auto db_path = astrolabe::test::unique_temp_path("astrolabe_inst_ports.db").string();
     std::error_code ec;
@@ -558,12 +548,12 @@ void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-INST", clean_imp);
     vdev->set_tx_loopback(true);
     auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
-    CHECK(cal_store->initialize().has_value());
+    EXPECT_TRUE(cal_store->initialize().has_value());
 
     astrolabe::HostEngine engine(std::move(vdev), cal_store, 4);
-    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_bluetooth_module()).has_value());
-    CHECK(engine.initialize().has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_bluetooth_module()).has_value());
+    EXPECT_TRUE(engine.initialize().has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
     std::vector<std::unique_ptr<astrolabe::scpi::TcpScpiServer>> servers;
@@ -571,10 +561,10 @@ void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
     for (std::size_t i = 0; i < 4; ++i) {
         const std::string id = "INST" + std::to_string(i + 1);
         auto srv = std::make_unique<astrolabe::scpi::TcpScpiServer>(router, "127.0.0.1", 0, id);
-        CHECK(srv->start().has_value());
+        EXPECT_TRUE(srv->start().has_value());
         ports[i] = srv->bound_port();
-        CHECK(ports[i] > 0);
-        CHECK(router.register_inst(astrolabe::scpi::InstEndpointConfig{id, {i}, ports[i]}).has_value());
+        EXPECT_TRUE(ports[i] > 0);
+        EXPECT_TRUE(router.register_inst(astrolabe::scpi::InstEndpointConfig{id, {i}, ports[i]}).has_value());
         servers.push_back(std::move(srv));
     }
 
@@ -582,30 +572,30 @@ void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
     {
         TestSock s1 = connect_loopback(ports[0]);
         TestSock s2 = connect_loopback(ports[1]);
-        CHECK(s1 != kInvalidSock && s2 != kInvalidSock);
+        EXPECT_TRUE(s1 != kInvalidSock && s2 != kInvalidSock);
 
-        CHECK(tcp_query(s1, "SYST:INST?").find("INST1,ch=0") != std::string::npos);
-        CHECK(tcp_query(s2, "SYST:INST?").find("INST2,ch=1") != std::string::npos);
+        EXPECT_TRUE(tcp_query(s1, "SYST:INST?").find("INST1,ch=0") != std::string::npos);
+        EXPECT_TRUE(tcp_query(s2, "SYST:INST?").find("INST2,ch=1") != std::string::npos);
 
         // Unmodified script sending VSA:CHAN 0 on INST2 maps to physical ch 1!
-        CHECK(tcp_query(s2, "VSA:CHAN 0; :VSA:CHAN?") == "1");
+        EXPECT_TRUE(tcp_query(s2, "VSA:CHAN 0; :VSA:CHAN?") == "1");
         // Trying to steal channel 3 on INST2 fails with -222 ONLY in INST2's error queue!
-        CHECK(tcp_query(s2, "VSA:CHAN 3; :SYST:ERR?").rfind("-222,", 0) == 0);
-        CHECK(tcp_query(s1, "SYST:ERR?").rfind("0,", 0) == 0);
+        EXPECT_TRUE(tcp_query(s2, "VSA:CHAN 3; :SYST:ERR?").rfind("-222,", 0) == 0);
+        EXPECT_TRUE(tcp_query(s1, "SYST:ERR?").rfind("0,", 0) == 0);
 
         // Configure independent fixtures & shorthand PORT loss tables on each INST
-        CHECK(tcp_query(s1, "ROUT:FIXT FIX1; :ROUT:PORT:LOSS:TABL 5.18e9,1.0; :ROUT:FIXT?") == "FIX1");
-        CHECK(tcp_query(s2, "ROUT:FIXT FIX2; :ROUT:PORT:LOSS:TABL 2.412e9,2.5; :ROUT:FIXT?") == "FIX2");
+        EXPECT_TRUE(tcp_query(s1, "ROUT:FIXT FIX1; :ROUT:PORT:LOSS:TABL 5.18e9,1.0; :ROUT:FIXT?") == "FIX1");
+        EXPECT_TRUE(tcp_query(s2, "ROUT:FIXT FIX2; :ROUT:PORT:LOSS:TABL 2.412e9,2.5; :ROUT:FIXT?") == "FIX2");
         // Verify INST1's fixture wasn't overwritten by INST2!
-        CHECK(tcp_query(s1, "ROUT:FIXT?") == "FIX1");
-        CHECK(tcp_query(s2, "ROUT:FIXT?") == "FIX2");
+        EXPECT_TRUE(tcp_query(s1, "ROUT:FIXT?") == "FIX1");
+        EXPECT_TRUE(tcp_query(s2, "ROUT:FIXT?") == "FIX2");
 
         // Verify *RST on INST1 does NOT stop INST2's active TX!
-        CHECK(tcp_query(s2, "VSG:FREQ 2.412e9; :VSG:POW -15.0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
-        CHECK(tcp_query(s1, "VSG:FREQ 5.18e9; :VSG:POW -20.0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
-        CHECK(tcp_query(s1, "*RST; :VSG:PLAY:STAT?") == "0");
-        CHECK(tcp_query(s2, "VSG:PLAY:STAT?") == "1");
-        CHECK(tcp_query(s2, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
+        EXPECT_TRUE(tcp_query(s2, "VSG:FREQ 2.412e9; :VSG:POW -15.0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
+        EXPECT_TRUE(tcp_query(s1, "VSG:FREQ 5.18e9; :VSG:POW -20.0; :VSG:PLAY:STAT ON,GPRF; :VSG:PLAY:STAT?") == "1");
+        EXPECT_TRUE(tcp_query(s1, "*RST; :VSG:PLAY:STAT?") == "0");
+        EXPECT_TRUE(tcp_query(s2, "VSG:PLAY:STAT?") == "1");
+        EXPECT_TRUE(tcp_query(s2, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
 
         close_fd(s1);
         close_fd(s2);
@@ -634,17 +624,17 @@ void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
     for (const auto& job : jobs) {
         workers.emplace_back([job]() {
             TestSock fd = connect_loopback(job.port);
-            CHECK(fd != kInvalidSock);
+            EXPECT_TRUE(fd != kInvalidSock);
             if (fd == kInvalidSock) return;
 
             const std::string f_str = std::to_string(job.freq_hz);
-            CHECK(tcp_query(fd, "ROUT:FIXT " + job.fixture +
+            EXPECT_TRUE(tcp_query(fd, "ROUT:FIXT " + job.fixture +
                                     "; :ROUT:VSG:LOSS:TABL " + f_str + "," +
                                     std::to_string(job.tx_loss_db) +
                                     "; :ROUT:VSA:LOSS:TABL " + f_str + "," +
                                     std::to_string(job.rx_loss_db) +
                                     "; :ROUT:FIXT?") == job.fixture);
-            CHECK(tcp_query(fd, "VSA:FREQ " + f_str +
+            EXPECT_TRUE(tcp_query(fd, "VSA:FREQ " + f_str +
                                     "; :VSA:SRAT 10e6; :VSA:BW 10e6; :VSA:REFL 0; :VSA:TIME 0.0005"
                                     "; :VSG:FREQ " + f_str +
                                     "; :VSG:POW " + std::to_string(job.tx_power_dbm) +
@@ -664,29 +654,29 @@ void test_per_inst_tcp_ports_complete_isolation_and_concurrency() {
                     if (semi == std::string::npos) break;
                     pos = semi + 1;
                 }
-                CHECK(parts.size() == 4);
+                EXPECT_TRUE(parts.size() == 4);
                 if (parts.size() == 4) {
                     const auto meas_pow =
                         astrolabe::parse_double(parts[0].substr(0, parts[0].find(',')));
                     const auto meas_freq = astrolabe::parse_double(parts[1]);
-                    CHECK(meas_pow.has_value() && std::abs(*meas_pow - expected_pow) < 0.15);
-                    CHECK(meas_freq.has_value() && std::abs(*meas_freq - job.freq_hz) < 1.0);
-                    CHECK(parts[2] == job.fixture);
-                    CHECK(parts[3].rfind("0,", 0) == 0);
+                    EXPECT_TRUE(meas_pow.has_value() && std::abs(*meas_pow - expected_pow) < 0.15);
+                    EXPECT_TRUE(meas_freq.has_value() && std::abs(*meas_freq - job.freq_hz) < 1.0);
+                    EXPECT_TRUE(parts[2] == job.fixture);
+                    EXPECT_TRUE(parts[3].rfind("0,", 0) == 0);
                 }
             }
-            CHECK(tcp_query(fd, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
+            EXPECT_TRUE(tcp_query(fd, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
             close_fd(fd);
         });
     }
     for (auto& w : workers) w.join();
 
     for (auto& srv : servers) srv->stop();
-    CHECK(!engine.device().is_tx_active());
+    EXPECT_FALSE(engine.device().is_tx_active());
     fs::remove(db_path, ec);
 }
 
-void test_phase1_scpi_safety_and_atomic_patch() {
+TEST(ConcurrencyAndVsgRaceTest, ScpiSafetyAndAtomicPatch) {
     namespace fs = std::filesystem;
     const auto db_path = astrolabe::test::unique_temp_path("astrolabe_phase1_scpi_safety.db");
     std::error_code ec;
@@ -695,59 +685,59 @@ void test_phase1_scpi_safety_and_atomic_patch() {
     auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-P1");
     auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path.string());
-    CHECK(store->initialize().has_value());
+    EXPECT_TRUE(store->initialize().has_value());
 
     astrolabe::HostEngine engine(std::move(dev), store, 2);
-    CHECK(engine.initialize().has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_lte_module()).has_value());
-    CHECK(engine.standards().register_module(astrolabe::standards::create_nr_module()).has_value());
+    EXPECT_TRUE(engine.initialize().has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_lte_module()).has_value());
+    EXPECT_TRUE(engine.standards().register_module(astrolabe::standards::create_nr_module()).has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
-    CHECK(router.register_inst({"INST2", {1}, 0}).has_value());
+    EXPECT_TRUE(router.register_inst({"INST2", {1}, 0}).has_value());
 
     // Hierarchical 3GPP SCPI rules: read-only queries allowed, mutating commands & MASK:STIT? blocked!
     (void)router.execute_line("NR5G:CC0:PUSCh:RB 0,106; :LTE:CC0:PUSCh:MCS 16");
-    CHECK(router.execute_read_only_line("NR5G:CC0:PUSCh:RB?", "GLOBAL") ==
+    EXPECT_TRUE(router.execute_read_only_line("NR5G:CC0:PUSCh:RB?", "GLOBAL") ==
           std::optional<std::string>("0,106"));
-    CHECK(router.execute_read_only_line("LTE:CC0:PUSCh:MCS?", "GLOBAL") ==
+    EXPECT_TRUE(router.execute_read_only_line("LTE:CC0:PUSCh:MCS?", "GLOBAL") ==
           std::optional<std::string>("16"));
-    CHECK(!router.execute_read_only_line("NR5G:CC0:PUSCh:RB 0,273", "GLOBAL").has_value());
-    CHECK(!router.execute_read_only_line("LTE:MASK:STIT? 40,20", "GLOBAL").has_value());
-    CHECK(!router.execute_read_only_line("NR5G:MASK:STIT? 100,100", "GLOBAL").has_value());
+    EXPECT_FALSE(router.execute_read_only_line("NR5G:CC0:PUSCh:RB 0,273", "GLOBAL").has_value());
+    EXPECT_FALSE(router.execute_read_only_line("LTE:MASK:STIT? 40,20", "GLOBAL").has_value());
+    EXPECT_FALSE(router.execute_read_only_line("NR5G:MASK:STIT? 100,100", "GLOBAL").has_value());
 
     // 1. Strict boolean parsing: typos must NEVER silently turn ON RF TX or logger!
     (void)router.execute_line("VSG:PLAY:STAT MAYBE");
-    CHECK(!engine.device().is_tx_active());
+    EXPECT_FALSE(engine.device().is_tx_active());
     auto err1 = router.execute_line("SYST:ERR?");
-    CHECK(err1.has_value() && err1->find("-108") != std::string::npos);
+    EXPECT_TRUE(err1.has_value() && err1->find("-108") != std::string::npos);
 
     (void)router.execute_line("CAL:VSG:CW BOGUS");
-    CHECK(!engine.device().is_tx_active());
+    EXPECT_FALSE(engine.device().is_tx_active());
     auto err2 = router.execute_line("SYST:ERR?");
-    CHECK(err2.has_value() && err2->find("-108") != std::string::npos);
+    EXPECT_TRUE(err2.has_value() && err2->find("-108") != std::string::npos);
 
     const bool log_before = astrolabe::AsyncLogger::global().is_enabled();
     (void)router.execute_line("SYST:LOG:STAT GARBAGE");
-    CHECK(astrolabe::AsyncLogger::global().is_enabled() == log_before);
+    EXPECT_TRUE(astrolabe::AsyncLogger::global().is_enabled() == log_before);
     auto err3 = router.execute_line("SYST:ERR?");
-    CHECK(err3.has_value() && err3->find("-108") != std::string::npos);
+    EXPECT_TRUE(err3.has_value() && err3->find("-108") != std::string::npos);
 
     // 2. execute_read_only_line MUST reject mutating SCPI commands even if called directly!
-    CHECK(!router.execute_read_only_line("VSG:PLAY:STAT ON,GPRF", "GLOBAL").has_value());
-    CHECK(!engine.device().is_tx_active());
-    CHECK(!router.execute_read_only_line("SYST:ERR?", "GLOBAL").has_value());
-    CHECK(router.execute_read_only_line("*IDN?", "GLOBAL").has_value());
+    EXPECT_FALSE(router.execute_read_only_line("VSG:PLAY:STAT ON,GPRF", "GLOBAL").has_value());
+    EXPECT_FALSE(engine.device().is_tx_active());
+    EXPECT_FALSE(router.execute_read_only_line("SYST:ERR?", "GLOBAL").has_value());
+    EXPECT_TRUE(router.execute_read_only_line("*IDN?", "GLOBAL").has_value());
 
     // 3. VSG:GAIN:EFF? on INST2 (physical channel 1) must apply VSG2 loss, not 0 dB!
     (void)router.execute_line("ROUT:VSG2:LOSS:TABL 2.412e9,6.0", "INST2");
     (void)router.execute_line("VSG:FREQ 2.412e9; :VSG:POW -20.0", "INST2");
     auto g_eff = router.execute_line("VSG:GAIN:EFF?", "INST2");
-    CHECK(g_eff.has_value());
+    EXPECT_TRUE(g_eff.has_value());
     if (g_eff) {
         const double expected = engine.device().nominal_tx_gain_db(-20.0 + 6.0);
         const auto parsed = astrolabe::parse_double(*g_eff);
-        CHECK(parsed.has_value() && std::abs(*parsed - expected) < 0.05);
+        EXPECT_TRUE(parsed.has_value() && std::abs(*parsed - expected) < 0.05);
     }
 
     // 4. Disjoint concurrent patch_inst_vsa calls never clobber each other!
@@ -755,33 +745,33 @@ void test_phase1_scpi_safety_and_atomic_patch() {
         for (int i = 0; i < 200; ++i) {
             astrolabe::VsaConfigPatch p;
             p.center_freq_hz = 5.18e9;
-            CHECK(router.patch_inst_vsa("GLOBAL", p).has_value());
+            EXPECT_TRUE(router.patch_inst_vsa("GLOBAL", p).has_value());
         }
     });
     std::thread t2([&]() {
         for (int i = 0; i < 200; ++i) {
             astrolabe::VsaConfigPatch p;
             p.ref_level_dbm = -12.5;
-            CHECK(router.patch_inst_vsa("GLOBAL", p).has_value());
+            EXPECT_TRUE(router.patch_inst_vsa("GLOBAL", p).has_value());
         }
     });
     t1.join();
     t2.join();
     const auto final_cfg = engine.vsa_config();
-    CHECK(std::abs(final_cfg.center_freq_hz - 5.18e9) < 1.0);
-    CHECK(std::abs(final_cfg.ref_level_dbm - (-12.5)) < 1e-6);
+    EXPECT_TRUE(std::abs(final_cfg.center_freq_hz - 5.18e9) < 1.0);
+    EXPECT_TRUE(std::abs(final_cfg.ref_level_dbm - (-12.5)) < 1e-6);
 
     fs::remove(db_path, ec);
 }
 
-void test_multithreaded_fft_backend_stress() {
+TEST(ConcurrencyAndVsgRaceTest, MultithreadedFftBackendStress) {
     constexpr std::array<std::size_t, 6> kSizes = {64, 128, 256, 1024, 2048, 4096};
     std::vector<std::thread> threads;
     threads.reserve(8);
     for (int t = 0; t < 8; ++t) {
         threads.emplace_back([t, &kSizes]() {
             auto fft = astrolabe::dsp::create_default_fft_backend();
-            CHECK(fft != nullptr);
+            EXPECT_TRUE(fft != nullptr);
             if (!fft) return;
             for (int iter = 0; iter < 40; ++iter) {
                 const std::size_t n = kSizes[static_cast<std::size_t>(t + iter) % kSizes.size()];
@@ -795,18 +785,18 @@ void test_multithreaded_fft_backend_stress() {
                 }
                 std::vector<astrolabe::ComplexF> freq(n);
                 std::vector<astrolabe::ComplexF> back(n);
-                CHECK(fft->forward(x, freq).has_value());
-                CHECK(std::abs(freq[bin]) > 0.9f * static_cast<float>(n));
-                CHECK(fft->inverse(freq, back).has_value());
-                CHECK(std::abs(back[0] - x[0]) < 1e-3f);
-                CHECK(std::abs(back[n / 2] - x[n / 2]) < 1e-3f);
+                EXPECT_TRUE(fft->forward(x, freq).has_value());
+                EXPECT_TRUE(std::abs(freq[bin]) > 0.9f * static_cast<float>(n));
+                EXPECT_TRUE(fft->inverse(freq, back).has_value());
+                EXPECT_TRUE(std::abs(back[0] - x[0]) < 1e-3f);
+                EXPECT_TRUE(std::abs(back[n / 2] - x[n / 2]) < 1e-3f);
             }
         });
     }
     for (auto& th : threads) th.join();
 }
 
-void test_async_logger_clock_callback_no_deadlock() {
+TEST(ConcurrencyAndVsgRaceTest, AsyncLoggerClockCallbackNoDeadlock) {
     namespace fs = std::filesystem;
     const auto log_dir = astrolabe::test::unique_temp_path("astrolabe_clock_reentry");
     std::error_code ec;
@@ -825,19 +815,19 @@ void test_async_logger_clock_callback_no_deadlock() {
             return std::chrono::system_clock::now();
         });
     logger_ptr = &logger;
-    CHECK(logger.set_enabled(true).has_value());
+    EXPECT_TRUE(logger.set_enabled(true).has_value());
     logger.log(astrolabe::LogLevel::Info, "TEST", "before forced rotation");
     logger.flush();
     logger.force_rotate();
     logger.log(astrolabe::LogLevel::Info, "TEST", "after forced rotation");
     logger.flush();
-    CHECK(clock_calls.load() >= 2);
-    CHECK(logger.stats().written_count == 2);
-    CHECK(logger.set_enabled(false).has_value());
+    EXPECT_TRUE(clock_calls.load() >= 2);
+    EXPECT_TRUE(logger.stats().written_count == 2);
+    EXPECT_TRUE(logger.set_enabled(false).has_value());
     fs::remove_all(log_dir, ec);
 }
 
-void test_cellular_multidut_and_hotcal_race() {
+TEST(ConcurrencyAndVsgRaceTest, CellularMultiDutAndHotCalRace) {
     namespace fs = std::filesystem;
     const auto db_path = astrolabe::test::unique_temp_path("astrolabe_cell_race.db").string();
     std::error_code ec;
@@ -852,16 +842,16 @@ void test_cellular_multidut_and_hotcal_race() {
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-CELL", clean_imp);
     vdev->set_tx_loopback(true);
     auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
-    CHECK(cal_store->initialize().has_value());
+    EXPECT_TRUE(cal_store->initialize().has_value());
 
     astrolabe::HostEngine engine(std::move(vdev), cal_store, 4);
     for (auto mod : {astrolabe::standards::create_gprf_module(),
                      astrolabe::standards::create_wifi_module(),
                      astrolabe::standards::create_lte_module(),
                      astrolabe::standards::create_nr_module()}) {
-        CHECK(engine.standards().register_module(std::move(mod)).has_value());
+        EXPECT_TRUE(engine.standards().register_module(std::move(mod)).has_value());
     }
-    CHECK(engine.initialize().has_value());
+    EXPECT_TRUE(engine.initialize().has_value());
 
     astrolabe::scpi::ScpiRouter router(engine);
     std::vector<std::unique_ptr<astrolabe::scpi::TcpScpiServer>> servers;
@@ -869,9 +859,9 @@ void test_cellular_multidut_and_hotcal_race() {
     for (std::size_t i = 0; i < 4; ++i) {
         const std::string id = "INST" + std::to_string(i + 1);
         auto srv = std::make_unique<astrolabe::scpi::TcpScpiServer>(router, "127.0.0.1", 0, id);
-        CHECK(srv->start().has_value());
+        EXPECT_TRUE(srv->start().has_value());
         ports[i] = srv->bound_port();
-        CHECK(router.register_inst({id, {i}, ports[i]}).has_value());
+        EXPECT_TRUE(router.register_inst({id, {i}, ports[i]}).has_value());
         servers.push_back(std::move(srv));
     }
 
@@ -888,19 +878,19 @@ void test_cellular_multidut_and_hotcal_race() {
                                      const std::string& freq_str, const std::string& srat_str,
                                      const std::string& wf_params, const std::string& rx_conf) {
         TestSock fd = connect_loopback(port);
-        CHECK(fd != kInvalidSock);
+        EXPECT_TRUE(fd != kInvalidSock);
         if (fd == kInvalidSock) return;
-        CHECK(tcp_query(fd, "VSA:FREQ " + freq_str + "; :VSA:SRAT " + srat_str + "; :VSA:BW " +
+        EXPECT_TRUE(tcp_query(fd, "VSA:FREQ " + freq_str + "; :VSA:SRAT " + srat_str + "; :VSA:BW " +
                                 srat_str + "; :VSA:REFL 0; :VSA:TIME 0.0022; :VSG:FREQ " +
                                 freq_str + "; :VSG:POW -12.0; :VSG:PLAY:STAT ON," + std_pfx +
                                 ",\"" + wf_params + "\"; :VSG:PLAY:STAT?") == "1");
-        CHECK(tcp_query(fd, std_pfx + ":CONF \"" + rx_conf + "\"; :" + std_pfx + ":CONF?").size() > 2);
+        EXPECT_TRUE(tcp_query(fd, std_pfx + ":CONF \"" + rx_conf + "\"; :" + std_pfx + ":CONF?").size() > 2);
         for (int it = 0; it < 4; ++it) {
             const std::string p =
                 tcp_query(fd, std_pfx + ":INIT; :FETC:" + std_pfx + ":PASS?; :SYST:ERR?");
-            CHECK(p.rfind("1;0,", 0) == 0);
+            EXPECT_TRUE(p.rfind("1;0,", 0) == 0);
         }
-        CHECK(tcp_query(fd, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
+        EXPECT_TRUE(tcp_query(fd, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?") == "0");
         close_fd(fd);
     };
 
@@ -933,29 +923,9 @@ void test_cellular_multidut_and_hotcal_race() {
     cal_thread.join();
 
     for (auto& srv : servers) srv->stop();
-    CHECK(!engine.device().is_tx_active());
+    EXPECT_FALSE(engine.device().is_tx_active());
     fs::remove(db_path, ec);
 }
 
 } // namespace
 
-int main() {
-#ifdef SIGPIPE
-    // Note: ManagedTcpListener handles SO_NOSIGPIPE / MSG_NOSIGNAL internally even without SIG_IGN!
-#endif
-    test_vsg_loop_stop_and_engine_concurrency();
-    test_live_tcp_and_hislip_concurrent_race();
-    test_per_inst_tcp_ports_complete_isolation_and_concurrency();
-    test_phase1_scpi_safety_and_atomic_patch();
-    test_multithreaded_fft_backend_stress();
-    test_async_logger_clock_callback_no_deadlock();
-    test_cellular_multidut_and_hotcal_race();
-
-    if (g_failures.load() == 0) {
-        std::cout << "[PASS] All concurrency, VSG loop-stop, and socket race stress tests passed! (FFT="
-                  << astrolabe::dsp::default_fft_backend_name() << ")\n";
-        return 0;
-    }
-    std::cerr << "[FAIL] " << g_failures.load() << " concurrency check(s) failed.\n";
-    return 1;
-}

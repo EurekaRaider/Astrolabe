@@ -83,7 +83,69 @@ std::pair<std::size_t, std::size_t> detect_11b_burst(std::span<const ComplexF> i
             break;
         }
     }
-    return (e > s + 32) ? std::make_pair(s, e) : std::make_pair(std::size_t{0}, n);
+    return (e > s + 32) ? std::make_pair(s, e) : std::make_pair(std::size_t{0}, std::size_t{0});
+}
+
+double estimate_4th_power_slope_cfo_hz(std::span<const ComplexF> chips,
+                                       std::size_t max_blk_chips) {
+    if (chips.size() < 32) return 0.0;
+    const std::size_t min_blocks = (chips.size() + max_blk_chips - 1) / max_blk_chips;
+    const std::size_t n_blocks =
+        std::clamp<std::size_t>(std::max<std::size_t>(chips.size() / 64, min_blocks), 8, 256);
+    const std::size_t blk_len = std::max<std::size_t>(1, std::min(chips.size() / n_blocks, max_blk_chips));
+    const std::size_t eff_blocks = std::min(n_blocks, chips.size() / blk_len);
+    if (eff_blocks < 2) return 0.0;
+
+    std::vector<double> blk_ang;
+    blk_ang.reserve(eff_blocks);
+    for (std::size_t b = 0; b < eff_blocks; ++b) {
+        double sr = 0.0, si = 0.0;
+        for (std::size_t j = 0; j < blk_len; ++j) {
+            const ComplexF c = chips[b * blk_len + j];
+            const ComplexF c2 = c * c;
+            const ComplexF c4 = c2 * c2;
+            sr += c4.real();
+            si += c4.imag();
+        }
+        double ang = std::atan2(si, sr);
+        if (!blk_ang.empty()) {
+            ang = blk_ang.back() + wrap_pi(ang - blk_ang.back());
+        }
+        blk_ang.push_back(ang);
+    }
+    const double m_bar = 0.5 * static_cast<double>(eff_blocks - 1);
+    double num = 0.0, den = 0.0;
+    for (std::size_t m = 0; m < eff_blocks; ++m) {
+        const double dm = static_cast<double>(m) - m_bar;
+        num += dm * blk_ang[m];
+        den += dm * dm;
+    }
+    const double slope_4x = (den > 1e-12) ? (num / den) : 0.0;
+    return (slope_4x / 4.0) / (2.0 * std::numbers::pi * (static_cast<double>(blk_len) / kChipRateHz));
+}
+
+double compute_barker11_preamble_coherence(std::span<const ComplexF> chips) noexcept {
+    const std::size_t win_chips = std::min<std::size_t>(chips.size(), 264);
+    if (win_chips < 33) return 0.0;
+    double best_coh = 0.0;
+    for (std::size_t off = 0; off < 11; ++off) {
+        const std::size_t n_sym = std::min<std::size_t>(12, (win_chips - off) / 11);
+        if (n_sym < 2) continue;
+        double coh_sum = 0.0;
+        for (std::size_t s = 0; s < n_sym; ++s) {
+            std::complex<double> acc{0.0, 0.0};
+            double pwr = 0.0;
+            for (std::size_t j = 0; j < 11; ++j) {
+                const ComplexF c = chips[off + s * 11 + j];
+                acc += std::complex<double>(c.real(), c.imag()) *
+                       static_cast<double>(kBarker11[j]);
+                pwr += static_cast<double>(std::norm(c));
+            }
+            if (pwr > 1e-20) coh_sum += std::abs(acc) / std::sqrt(11.0 * pwr);
+        }
+        best_coh = std::max(best_coh, coh_sum / static_cast<double>(n_sym));
+    }
+    return best_coh;
 }
 
 } // namespace
@@ -113,8 +175,8 @@ Result<IdealBasebandWaveform> generate_11b_waveform(const ParameterMap& params) 
         if (!r) return std::unexpected(r.error());
         psdu_bytes = *r;
     }
-    if (psdu_bytes == 0 || psdu_bytes > 8192) {
-        return make_error(ErrorCode::InvalidArgument, "802.11b PSDU length must be 1..8192 bytes");
+    if (psdu_bytes == 0 || psdu_bytes > 4095) {
+        return make_error(ErrorCode::InvalidArgument, "802.11b PSDU length must be 1..4095 bytes");
     }
 
     double idle_us = 50.0;
@@ -320,6 +382,7 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
     double best_cfo_hz = 0.0;
     double best_phase_rms_deg = 0.0;
     double best_phase_peak_deg = 0.0;
+    double best_barker_coh = 0.0;
     std::vector<ComplexF> best_const;
     std::vector<ComplexF> chips(usable_chips);
 
@@ -335,43 +398,14 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
             static_cast<float>(1.0 / std::sqrt(std::max(1e-20, sum_p / usable_chips)));
         for (auto& c : chips) c *= inv_rms;
 
-        // Cap block length at 256 chips so 4th-power phase advance stays < pi under realistic CFO.
-        constexpr std::size_t kMaxBlkChips = 256;
-        const std::size_t min_blocks = (usable_chips + kMaxBlkChips - 1) / kMaxBlkChips;
-        const std::size_t n_blocks =
-            std::clamp<std::size_t>(std::max<std::size_t>(usable_chips / 64, min_blocks), 8, 256);
-        const std::size_t blk_len = std::min(usable_chips / n_blocks, kMaxBlkChips);
-        std::vector<double> blk_ang;
-        blk_ang.reserve(n_blocks);
-        for (std::size_t b = 0; b < n_blocks; ++b) {
-            double sr = 0.0, si = 0.0;
-            for (std::size_t j = 0; j < blk_len; ++j) {
-                const ComplexF c = chips[b * blk_len + j];
-                const ComplexF c2 = c * c;
-                const ComplexF c4 = c2 * c2;
-                sr += c4.real();
-                si += c4.imag();
-            }
-            double ang = std::atan2(si, sr);
-            if (!blk_ang.empty()) {
-                ang = blk_ang.back() + wrap_pi(ang - blk_ang.back());
-            }
-            blk_ang.push_back(ang);
-        }
-        const double m_bar = 0.5 * static_cast<double>(n_blocks - 1);
-        double num = 0.0, den = 0.0;
-        for (std::size_t m = 0; m < n_blocks; ++m) {
-            const double dm = static_cast<double>(m) - m_bar;
-            num += dm * blk_ang[m];
-            den += dm * dm;
-        }
-        const double slope_4x = (den > 1e-12) ? (num / den) : 0.0;
-        const double cfo_hz =
-            (slope_4x / 4.0) /
-            (2.0 * std::numbers::pi * (static_cast<double>(blk_len) / kChipRateHz));
-
-        const double dphi = -2.0 * std::numbers::pi * cfo_hz / kChipRateHz;
-        dsp::frequency_shift_inplace(chips, dphi);
+        // Two-pass 4th-power CFO estimation: coarse (16-chip blocks => +/-85.9 kHz unambiguous,
+        // covering +/-25 ppm @ 2.484 GHz = +/-62.1 kHz) followed by fine (128-chip blocks).
+        const double cfo_coarse_hz = estimate_4th_power_slope_cfo_hz(chips, 16);
+        dsp::frequency_shift_inplace(chips, -2.0 * std::numbers::pi * cfo_coarse_hz / kChipRateHz);
+        const double cfo_fine_hz = estimate_4th_power_slope_cfo_hz(chips, 128);
+        dsp::frequency_shift_inplace(chips, -2.0 * std::numbers::pi * cfo_fine_hz / kChipRateHz);
+        const double cfo_hz = cfo_coarse_hz + cfo_fine_hz;
+        const double barker_coh = compute_barker11_preamble_coherence(chips);
 
         double s4r = 0.0, s4i = 0.0;
         for (std::size_t k = 0; k < usable_chips; ++k) {
@@ -415,14 +449,20 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
         }
 
         const double evm_rms = std::sqrt(evm_sq_sum / static_cast<double>(usable_chips));
-        if (evm_rms < best_evm_rms) {
+        if (barker_coh >= 0.65 && evm_rms < best_evm_rms) {
             best_evm_rms = evm_rms;
             best_evm_peak = evm_pk;
             best_cfo_hz = cfo_hz;
             best_phase_rms_deg = std::sqrt(ph_sq_sum / static_cast<double>(usable_chips));
             best_phase_peak_deg = ph_pk;
+            best_barker_coh = barker_coh;
             best_const = std::move(const_pts);
         }
+    }
+
+    if (best_barker_coh < 0.65) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "No valid IEEE 802.11b Barker-11 PLCP preamble detected");
     }
 
     const bool finite_ok = std::isfinite(best_evm_rms) && std::isfinite(best_evm_peak) &&

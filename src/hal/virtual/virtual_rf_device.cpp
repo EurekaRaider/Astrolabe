@@ -226,15 +226,6 @@ Result<CalibratedIqBurst> VirtualRfDevice::capture_raw_uncalibrated_burst(const 
     return synthesize_raw_burst(cfg, rx_gain_db);
 }
 
-Result<double> VirtualRfDevice::measure_raw_uncalibrated_power_dbm(const VsaConfig& cfg) {
-    auto raw = capture_raw_uncalibrated_burst(cfg);
-    if (!raw) {
-        return std::unexpected(raw.error());
-    }
-    const auto stats = dsp::compute_power_stats_mw(raw->channel_view(0));
-    return 10.0 * std::log10(std::max(1e-20, stats.mean_mw));
-}
-
 Result<CalibratedIqBurst> VirtualRfDevice::capture_calibrated_burst(const VsaConfig& cfg) {
     auto burst_res = capture_raw_uncalibrated_burst(cfg);
     if (!burst_res) {

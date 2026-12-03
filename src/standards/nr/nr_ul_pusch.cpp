@@ -5,6 +5,7 @@
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 
@@ -177,17 +178,16 @@ void decode_nr_pusch_bits(const threegpp::AnnexFEvmResult& evm,
     crc_ok = ldec.has_value() && ldec->crc_pass;
 }
 
-MeasurementResult build_nr_pusch_result(std::span<const ComplexF> iq,
+MeasurementResult build_nr_pusch_result(std::span<const ComplexF> spec_iq,
+                                        double spec_fs_hz,
+                                        std::span<const ComplexF> active_iq,
                                         const CalibratedBurstMeta& meta,
                                         const NrResolvedConfig& cfg,
-                                        const threegpp::SlotGridSpec& grid_spec,
                                         const threegpp::SlotSyncResult& sync,
                                         threegpp::AnnexFEvmResult& evm,
                                         SpectrumTrace&& spec_tr,
                                         bool crc_ok,
                                         bool uci_ok) {
-    const auto active_iq =
-        iq.subspan(sync.active_burst_start, std::max<std::size_t>(1, sync.active_burst_len));
     const auto pwr = dsp::compute_power_stats_mw(active_iq);
     const double p_rms_dbm = 10.0 * std::log10(std::max(1e-20, pwr.mean_mw));
     const double p_peak_dbm = 10.0 * std::log10(std::max(1e-20, pwr.peak_mw));
@@ -196,12 +196,16 @@ MeasurementResult build_nr_pusch_result(std::span<const ComplexF> iq,
     const auto aclr =
         threegpp::evaluate_3gpp_aclr(spec_tr, meta.center_freq_hz, build_nr_aclr_spec(cfg.grid));
     const auto sem_segs = build_nr_fr1_sem_segments(static_cast<double>(cfg.grid.bw_mhz));
-    const auto sem =
+    auto sem =
         threegpp::evaluate_3gpp_sem(spec_tr, meta.center_freq_hz, cfg.grid.bw_hz(), sem_segs);
+    if (sem.evaluated_points == 0) {
+        sem.pass = false;
+        sem.worst_margin_db = -999.0;
+    }
     const auto inband =
         threegpp::evaluate_inband_emissions(evm.center_raw_grid, cfg.rb_start, cfg.rb_num);
     const auto tdd_mask =
-        threegpp::evaluate_tdd_on_off_mask(iq, grid_spec.sample_rate_hz(), -50.0);
+        threegpp::evaluate_tdd_on_off_mask(spec_iq, spec_fs_hz, -50.0);
 
     const double evm_lim = cfg.evm_limit_pct.value_or(nr_normative_evm_limit_pct(cfg.mod));
     const double aclr_lim = cfg.aclr_limit_dbc.value_or(
@@ -292,10 +296,12 @@ Result<IdealBasebandWaveform> generate_nr_pusch(const NrResolvedConfig& cfg,
     return wf;
 }
 
-Result<MeasurementResult> analyze_nr_pusch(std::span<const ComplexF> iq,
-                                           const CalibratedBurstMeta& meta,
-                                           const NrResolvedConfig& cfg,
-                                           dsp::IFftBackend& fft) {
+Result<MeasurementResult> analyze_nr_pusch_native(std::span<const ComplexF> iq,
+                                                  const CalibratedBurstMeta& meta,
+                                                  const NrResolvedConfig& cfg,
+                                                  dsp::IFftBackend& fft,
+                                                  std::span<const ComplexF> native_iq,
+                                                  double native_fs_hz) {
     const auto grid_spec = make_nr_slot_grid(cfg.grid, meta.sample_rate_hz);
     auto dmrs = build_nr_pusch_dmrs(cfg, cfg.slot_idx);
     if (!dmrs) return std::unexpected(dmrs.error());
@@ -330,14 +336,32 @@ Result<MeasurementResult> analyze_nr_pusch(std::span<const ComplexF> iq,
     bool crc_ok = false, uci_ok = true;
     decode_nr_pusch_bits(*evm, cfg, cfg.slot_idx, crc_ok, uci_ok);
 
-    const auto active_iq =
-        iq.subspan(sync->active_burst_start, std::max<std::size_t>(1, sync->active_burst_len));
+    const bool has_native = !native_iq.empty() && std::isfinite(native_fs_hz) && native_fs_hz > 0.0;
+    const auto spec_full = has_native ? native_iq : iq;
+    const double spec_fs = has_native ? native_fs_hz : grid_spec.sample_rate_hz();
+    const double fs_ratio = spec_fs / grid_spec.sample_rate_hz();
+    const std::size_t act_s = std::min(
+        spec_full.size() - 1,
+        static_cast<std::size_t>(std::round(static_cast<double>(sync->active_burst_start) * fs_ratio)));
+    const std::size_t act_l = std::clamp<std::size_t>(
+        static_cast<std::size_t>(std::round(static_cast<double>(sync->active_burst_len) * fs_ratio)),
+        1, spec_full.size() - act_s);
+    const auto active_iq = spec_full.subspan(act_s, act_l);
+    const std::size_t psd_fft = std::clamp<std::size_t>(
+        std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, spec_fs / 7500.0))), 4096, 16384);
     auto spec_tr = threegpp::build_burst_spectrum_trace(
-        active_iq, meta.center_freq_hz, grid_spec.sample_rate_hz(), fft, 4096);
+        active_iq, meta.center_freq_hz, spec_fs, fft, psd_fft);
     if (!spec_tr) return std::unexpected(spec_tr.error());
 
-    return build_nr_pusch_result(iq, meta, cfg, grid_spec, *sync, *evm, std::move(*spec_tr),
-                                 crc_ok, uci_ok);
+    return build_nr_pusch_result(spec_full, spec_fs, active_iq, meta, cfg, *sync, *evm,
+                                 std::move(*spec_tr), crc_ok, uci_ok);
+}
+
+Result<MeasurementResult> analyze_nr_pusch(std::span<const ComplexF> iq,
+                                           const CalibratedBurstMeta& meta,
+                                           const NrResolvedConfig& cfg,
+                                           dsp::IFftBackend& fft) {
+    return analyze_nr_pusch_native(iq, meta, cfg, fft, {}, 0.0);
 }
 
 } // namespace astrolabe::standards::nr

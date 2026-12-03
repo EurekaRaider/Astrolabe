@@ -41,8 +41,8 @@ HttpResponse handle_inst_vsa_patch(scpi::ScpiRouter& router,
         patch.capture_time_s = *v;
     }
     if (const auto* cc = body.find("capture_count")) {
-        const auto v = parse_json_u64_bounded(cc, 1, 100000);
-        if (!v) return bad_arg("capture_count must be an integer in [1, 100000]");
+        const auto v = parse_json_u64_bounded(cc, 1, 1024);
+        if (!v) return bad_arg("capture_count must be an integer in [1, 1024]");
         patch.capture_count = static_cast<std::size_t>(*v);
     }
     if (const auto* ts = body.find("trigger_source")) {

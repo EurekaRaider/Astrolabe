@@ -133,7 +133,8 @@ double estimate_cp_cfo_and_peaks(std::span<const ComplexF> iq,
     double best_score = -1.0;
     for (std::size_t base = 0; base <= max_off; base += step) {
         std::complex<double> sum{};
-        const double sc = tbl.eval_slot(base, spec, offs, cps, sum);
+        const double raw_sc = tbl.eval_slot(base, spec, offs, cps, sum);
+        const double sc = std::isfinite(raw_sc) ? raw_sc : -1.0;
         scored.push_back({sc, base});
         if (sc > best_score) {
             best_score = sc;
@@ -375,6 +376,12 @@ Result<SlotSyncResult> acquire_slot_sync(std::span<const ComplexF> iq,
         return make_error(ErrorCode::InvalidArgument,
                           "Capture buffer shorter than one 3GPP slot (" +
                               std::to_string(slot_len) + " samples required)");
+    }
+    for (const auto& s : iq) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Non-finite IQ samples in 3GPP slot capture");
+        }
     }
 
     SlotSyncResult sync;

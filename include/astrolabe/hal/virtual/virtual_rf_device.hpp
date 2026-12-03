@@ -198,7 +198,6 @@ public:
                                  std::size_t n_tx,
                                  std::vector<ComplexF> matrix_row_major);
     [[nodiscard]] VirtualHwImpairments impairments() const;
-    [[nodiscard]] Result<double> measure_raw_uncalibrated_power_dbm(const VsaConfig& cfg);
     // Compute the effective SDR connector TX power (dBm) including TX cal + TX fixture loss/override.
     [[nodiscard]] double effective_tx_power_dbm(std::size_t phys_ch = 0) const;
 

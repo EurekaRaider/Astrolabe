@@ -257,24 +257,25 @@ DecodedHeSigB decode_hesigb_coded_bits(WifiBandwidth bw, std::span<const std::ui
         off += clen;
     }
 
-    int active_sb = -1;
-    SubblockUsersDesc desc{};
-    std::size_t total_users = 0;
-    int center_seg = -1;
+    struct UserSlotRef {
+        int sb{-1};
+        int center_seg{-1};
+        int sub_ru_tones{0};
+        std::size_t slot{0};
+    };
+    std::vector<UserSlotRef> user_slots;
     for (std::size_t s = 0; s < n_sub20; ++s) {
         const auto d = describe_subblock_code(sb_codes[s], false);
-        if (d.n_users > 0) {
-            active_sb = static_cast<int>(s);
-            desc = d;
-            total_users += d.n_users;
+        for (std::size_t slot = 0; slot < d.n_users; ++slot) {
+            user_slots.push_back(UserSlotRef{static_cast<int>(s), -1, d.ru_tones, slot});
         }
     }
     for (std::size_t seg = 0; seg < n_sub20 / 4; ++seg) {
         if (c26[seg] != 0) {
-            center_seg = static_cast<int>(seg);
-            ++total_users;
+            user_slots.push_back(UserSlotRef{-1, static_cast<int>(seg), 26, 0});
         }
     }
+    const std::size_t total_users = user_slots.size();
     if (total_users == 0) return out;
 
     std::vector<std::vector<std::uint8_t>> users;
@@ -287,11 +288,12 @@ DecodedHeSigB decode_hesigb_coded_bits(WifiBandwidth bw, std::span<const std::ui
         }
         if (sta_id == kUnoccupiedStaId) continue;
 
-        if (center_seg >= 0 && active_sb < 0) {
+        const auto& uref = user_slots[u];
+        if (uref.center_seg >= 0) {
             out.ru_tones = 26;
-            out.ru_index = center_seg * 37 + 18;
-        } else if (active_sb >= 0) {
-            if (!map_subblock_slot_to_ru(bw, active_sb, desc.ru_tones, u, out.ru_tones,
+            out.ru_index = uref.center_seg * 37 + 18;
+        } else {
+            if (!map_subblock_slot_to_ru(bw, uref.sb, uref.sub_ru_tones, uref.slot, out.ru_tones,
                                          out.ru_index)) {
                 return out;
             }

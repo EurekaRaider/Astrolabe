@@ -7,7 +7,9 @@ namespace astrolabe::scpi {
 
 namespace {
 
-std::vector<std::string> split_preserving_quotes(std::string_view s, char delim) {
+std::vector<std::string> split_preserving_quotes(std::string_view s,
+                                                 char delim,
+                                                 bool* unterminated_quote_out = nullptr) {
     std::vector<std::string> out;
     std::string cur;
     char quote_char = '\0';
@@ -31,6 +33,9 @@ std::vector<std::string> split_preserving_quotes(std::string_view s, char delim)
         } else {
             cur.push_back(c);
         }
+    }
+    if (unterminated_quote_out) {
+        *unterminated_quote_out = (quote_char != '\0');
     }
     const std::string last = trim(cur);
     if (!last.empty()) {
@@ -62,9 +67,11 @@ std::string strip_quotes(std::string s) {
 
 std::vector<ScpiCommand> ScpiParser::parse_line(std::string_view line) {
     std::vector<ScpiCommand> commands;
-    const auto parts = split_preserving_quotes(line, ';');
+    bool line_unterminated = false;
+    const auto parts = split_preserving_quotes(line, ';', &line_unterminated);
 
-    for (const auto& part : parts) {
+    for (std::size_t p_idx = 0; p_idx < parts.size(); ++p_idx) {
+        const auto& part = parts[p_idx];
         if (part.empty()) continue;
 
         ScpiCommand cmd;
@@ -88,6 +95,12 @@ std::vector<ScpiCommand> ScpiParser::parse_line(std::string_view line) {
             header.erase(header.begin());
         }
 
+        if (header.empty() || header.front() == ':' || header.back() == ':' ||
+            header.find("::") != std::string::npos) {
+            cmd.syntax_error = true;
+            cmd.error_detail = "Invalid SCPI header syntax";
+        }
+
         std::size_t pos = 0;
         while (pos < header.size()) {
             const std::size_t colon = header.find(':', pos);
@@ -102,11 +115,22 @@ std::vector<ScpiCommand> ScpiParser::parse_line(std::string_view line) {
         }
 
         if (!arg_str.empty()) {
-            for (auto& a : split_preserving_quotes(arg_str, ',')) {
+            bool arg_unterminated = false;
+            for (auto& a : split_preserving_quotes(arg_str, ',', &arg_unterminated)) {
                 cmd.args.push_back(strip_quotes(std::move(a)));
             }
+            if (arg_unterminated) {
+                cmd.syntax_error = true;
+                cmd.error_detail = "Unterminated quoted string in SCPI parameter";
+            }
+        } else if (line_unterminated && p_idx + 1 == parts.size()) {
+            cmd.syntax_error = true;
+            cmd.error_detail = "Unterminated quoted string in SCPI header";
         }
 
+        if (cmd.syntax_error && cmd.header_nodes.empty()) {
+            cmd.header_nodes.emplace_back("<INVALID>");
+        }
         if (!cmd.header_nodes.empty()) {
             commands.push_back(std::move(cmd));
         }
@@ -123,6 +147,10 @@ std::vector<ScpiCommand> ScpiParser::resolve_compound_commands(
 
     for (const auto& cmd : raw_cmds) {
         if (cmd.header_nodes.empty()) {
+            continue;
+        }
+        if (cmd.syntax_error) {
+            out.push_back(cmd);
             continue;
         }
         ScpiCommand resolved = cmd;
@@ -161,6 +189,22 @@ bool ScpiParser::match_mnemonic(std::string_view token, std::string_view pattern
 
     const std::string upper_tok = to_upper(token);
     return upper_tok == short_form || upper_tok == long_form;
+}
+
+std::optional<std::uint64_t> ScpiParser::match_indexed_mnemonic(std::string_view token,
+                                                                std::string_view base_pattern) {
+    std::size_t digit_pos = token.size();
+    while (digit_pos > 0 && std::isdigit(static_cast<unsigned char>(token[digit_pos - 1]))) {
+        --digit_pos;
+    }
+    if (digit_pos == 0 || digit_pos == token.size()) {
+        return std::nullopt;
+    }
+    if (!match_mnemonic(token.substr(0, digit_pos), base_pattern)) {
+        return std::nullopt;
+    }
+    const auto idx = parse_u64(token.substr(digit_pos));
+    return idx ? std::optional<std::uint64_t>(*idx) : std::nullopt;
 }
 
 std::string ScpiParser::format_binary_block(std::span<const std::byte> data) {

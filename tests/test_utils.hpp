@@ -2,12 +2,14 @@
 
 #include <astrolabe/core/types.hpp>
 
+#include <gtest/gtest.h>
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,56 +52,54 @@ template <typename Pred>
     return true;
 }
 
-template <typename FailureCounter>
-[[nodiscard]] inline double require_metric(const MeasurementResult& res, std::string_view name,
-                                           FailureCounter& failures, const char* file, int line) {
+[[nodiscard]] inline double expect_metric(const MeasurementResult& res,
+                                          std::string_view name,
+                                          const char* file,
+                                          int line) {
     if (const auto* m = res.find_metric(name)) {
         return m->value;
     }
-    std::cerr << "[FAIL] " << file << ":" << line << " missing metric '" << name << "'\n";
-    ++failures;
+    ADD_FAILURE_AT(file, line) << "Missing metric '" << name << "' in standard '" << res.standard
+                               << "'";
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-template <typename FailureCounter>
-[[nodiscard]] inline double require_metric(const std::optional<MeasurementResult>& res,
-                                           std::string_view name, FailureCounter& failures,
-                                           const char* file, int line) {
+[[nodiscard]] inline double expect_metric(const std::optional<MeasurementResult>& res,
+                                          std::string_view name,
+                                          const char* file,
+                                          int line) {
     if (!res.has_value()) {
-        std::cerr << "[FAIL] " << file << ":" << line << " empty MeasurementResult for '" << name
-                  << "'\n";
-        ++failures;
+        ADD_FAILURE_AT(file, line) << "Empty std::optional<MeasurementResult> when reading '"
+                                   << name << "'";
         return std::numeric_limits<double>::quiet_NaN();
     }
-    return require_metric(*res, name, failures, file, line);
+    return expect_metric(*res, name, file, line);
 }
 
-template <typename FailureCounter>
-[[nodiscard]] inline double require_metric(const Result<MeasurementResult>& res,
-                                           std::string_view name, FailureCounter& failures,
-                                           const char* file, int line) {
+[[nodiscard]] inline double expect_metric(const Result<MeasurementResult>& res,
+                                          std::string_view name,
+                                          const char* file,
+                                          int line) {
     if (!res.has_value()) {
-        std::cerr << "[FAIL] " << file << ":" << line << " failed Result<MeasurementResult> for '"
-                  << name << "': " << res.error().message << "\n";
-        ++failures;
+        ADD_FAILURE_AT(file, line) << "Failed Result<MeasurementResult> when reading '" << name
+                                   << "': " << res.error().message;
         return std::numeric_limits<double>::quiet_NaN();
     }
-    return require_metric(*res, name, failures, file, line);
+    return expect_metric(*res, name, file, line);
 }
 
-template <typename FailureCounter>
-[[nodiscard]] inline double require_metric(const MeasurementResult* res, std::string_view name,
-                                           FailureCounter& failures, const char* file, int line) {
+[[nodiscard]] inline double expect_metric(const MeasurementResult* res,
+                                          std::string_view name,
+                                          const char* file,
+                                          int line) {
     if (!res) {
-        std::cerr << "[FAIL] " << file << ":" << line << " null MeasurementResult* for '" << name
-                  << "'\n";
-        ++failures;
+        ADD_FAILURE_AT(file, line) << "Null MeasurementResult* when reading '" << name << "'";
         return std::numeric_limits<double>::quiet_NaN();
     }
-    return require_metric(*res, name, failures, file, line);
+    return expect_metric(*res, name, file, line);
 }
 
 } // namespace astrolabe::test
 
-#define ASTROLABE_METRIC(res, name, failures) \
-    ::astrolabe::test::require_metric((res), (name), (failures), __FILE__, __LINE__)
+#define ASTROLABE_EXPECT_METRIC(res, name) \
+    ::astrolabe::test::expect_metric((res), (name), __FILE__, __LINE__)

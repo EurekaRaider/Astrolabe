@@ -67,6 +67,70 @@ Result<void> HostEngine::load_waveform_file(const std::string& path_or_stem) {
     return {};
 }
 
+Result<void> HostEngine::launch_tx_waveform_checked(
+    std::shared_ptr<const IdealBasebandWaveform> wf,
+    const VsgConfig& cfg,
+    bool update_global_playing,
+    bool store_loaded_wf) {
+    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
+    const std::vector<std::size_t> target_chs =
+        cfg.channels.empty() ? std::vector<std::size_t>{0} : cfg.channels;
+    std::uint64_t start_global_ep = 0;
+    std::vector<std::uint64_t> start_ch_eps(target_chs.size(), 0);
+    {
+        std::lock_guard<std::mutex> st_lock(state_mu_);
+        start_global_ep = tx_global_stop_epoch_;
+        for (std::size_t i = 0; i < target_chs.size(); ++i) {
+            if (target_chs[i] < tx_channel_stop_epoch_.size()) {
+                start_ch_eps[i] = tx_channel_stop_epoch_[target_chs[i]];
+            }
+        }
+    }
+
+    auto res = device_->start_tx_waveform_shared(wf, cfg);
+    const bool fallback_active = res.has_value() ? true : device_->is_tx_active();
+
+    bool global_stopped = false;
+    bool ch_stopped = false;
+    {
+        std::lock_guard<std::mutex> st_lock(state_mu_);
+        global_stopped = (tx_global_stop_epoch_ != start_global_ep);
+        ch_stopped = global_stopped;
+        for (std::size_t i = 0; !ch_stopped && i < target_chs.size(); ++i) {
+            if (target_chs[i] < tx_channel_stop_epoch_.size() &&
+                tx_channel_stop_epoch_[target_chs[i]] != start_ch_eps[i]) {
+                ch_stopped = true;
+            }
+        }
+        if (!ch_stopped) {
+            if (res && store_loaded_wf) {
+                loaded_waveform_ = std::move(wf);
+            }
+            if (update_global_playing) {
+                vsg_cfg_.playing = fallback_active;
+            }
+        } else if (update_global_playing && global_stopped) {
+            vsg_cfg_.playing = false;
+        }
+    }
+
+    if (res && ch_stopped) {
+        if (global_stopped) {
+            (void)device_->stop_tx();
+        } else {
+            (void)device_->stop_tx_channels(target_chs);
+            if (update_global_playing) {
+                const bool now_active = device_->is_tx_active();
+                std::lock_guard<std::mutex> st_lock(state_mu_);
+                if (tx_global_stop_epoch_ == start_global_ep) {
+                    vsg_cfg_.playing = now_active;
+                }
+            }
+        }
+    }
+    return res;
+}
+
 Result<void> HostEngine::start_tx_with_config(
     std::shared_ptr<const IdealBasebandWaveform> waveform,
     VsgConfig cfg,
@@ -81,12 +145,10 @@ Result<void> HostEngine::start_tx_with_config(
         return ov;
     }
     cfg.playing = true;
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    return device_->start_tx_waveform_shared(std::move(waveform), cfg);
+    return launch_tx_waveform_checked(std::move(waveform), cfg, false, false);
 }
 
 Result<void> HostEngine::play_loaded_waveform(const ParameterMap& play_params) {
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
     std::shared_ptr<const IdealBasebandWaveform> wf;
     VsgConfig cfg;
     {
@@ -104,13 +166,7 @@ Result<void> HostEngine::play_loaded_waveform(const ParameterMap& play_params) {
         !ov) {
         return ov;
     }
-    auto res = device_->start_tx_waveform_shared(std::move(wf), cfg);
-    const bool tx_now_active = res.has_value() ? true : device_->is_tx_active();
-    {
-        std::lock_guard<std::mutex> lock(state_mu_);
-        vsg_cfg_.playing = tx_now_active;
-    }
-    return res;
+    return launch_tx_waveform_checked(std::move(wf), cfg, true, false);
 }
 
 bool HostEngine::has_loaded_waveform() const {
@@ -150,20 +206,14 @@ Result<std::shared_ptr<const IdealBasebandWaveform>> HostEngine::generate_and_pl
         !ov) {
         return std::unexpected(ov.error());
     }
-    // Synthesize pure baseband samples outside tx_op_mu_ so an urgent stop_tx()
-    // never waits on waveform math; then serialize the TX hardware transition.
     auto wf_res = gen->generate(gen_params);
     if (!wf_res) {
         return std::unexpected(wf_res.error());
     }
     auto shared_wf = std::make_shared<const IdealBasebandWaveform>(std::move(*wf_res));
     cfg.playing = true;
-    {
-        std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-        auto res = device_->start_tx_waveform_shared(shared_wf, cfg);
-        if (!res) {
-            return std::unexpected(res.error());
-        }
+    if (auto res = launch_tx_waveform_checked(shared_wf, cfg, false, false); !res) {
+        return std::unexpected(res.error());
     }
     return shared_wf;
 }
@@ -186,45 +236,45 @@ Result<void> HostEngine::generate_and_play(const std::string& standard_prefix,
         !ov) {
         return ov;
     }
-    // Synthesize outside tx_op_mu_ so stop_tx() stays instant; then hold tx_op_mu_ across
-    // hardware start + state_mu_ update so stop_tx() cannot be clobbered by a stale flag.
     auto wf_res = gen->generate(gen_params);
     if (!wf_res) {
         return std::unexpected(wf_res.error());
     }
     auto shared_wf = std::make_shared<const IdealBasebandWaveform>(std::move(*wf_res));
     cfg.playing = true;
-
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    auto start_res = device_->start_tx_waveform_shared(shared_wf, cfg);
-    const bool tx_now_active = start_res.has_value() ? true : device_->is_tx_active();
-    {
-        std::lock_guard<std::mutex> lock(state_mu_);
-        if (start_res) {
-            loaded_waveform_ = std::move(shared_wf);
-        }
-        vsg_cfg_.playing = tx_now_active;
-    }
-    return start_res;
+    return launch_tx_waveform_checked(std::move(shared_wf), cfg, true, true);
 }
 
 Result<void> HostEngine::stop_tx() {
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    auto res = device_->stop_tx();
     {
         std::lock_guard<std::mutex> lock(state_mu_);
+        ++tx_global_stop_epoch_;
+        for (auto& ep : tx_channel_stop_epoch_) {
+            ++ep;
+        }
         vsg_cfg_.playing = false;
     }
-    return res;
+    return device_->stop_tx();
 }
 
 Result<void> HostEngine::stop_tx_channels(std::span<const std::size_t> channels) {
-    std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
+    std::uint64_t global_ep = 0;
+    {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        global_ep = tx_global_stop_epoch_;
+        for (std::size_t ch : channels) {
+            if (ch < tx_channel_stop_epoch_.size()) {
+                ++tx_channel_stop_epoch_[ch];
+            }
+        }
+    }
     auto res = device_->stop_tx_channels(channels);
     const bool tx_now_active = device_->is_tx_active();
     {
         std::lock_guard<std::mutex> lock(state_mu_);
-        vsg_cfg_.playing = tx_now_active;
+        if (tx_global_stop_epoch_ == global_ep) {
+            vsg_cfg_.playing = tx_now_active;
+        }
     }
     return res;
 }

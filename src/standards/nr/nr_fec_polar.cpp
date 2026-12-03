@@ -172,11 +172,23 @@ Result<std::vector<std::uint8_t>> nr_polar_encode_with_crc(
     }
     const auto info_crc = threegpp::append_crc_bits(payload_bits, crc_type, rnti_mask);
     const std::size_t k_tot = info_crc.size();
+    if (k_tot > out_coded_bits || k_tot > 512) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "NR Polar code rate exceeds 1.0 or max Polar info block size");
+    }
     const std::size_t n_mother = select_polar_mother_n(k_tot, out_coded_bits);
     const auto rel = build_polar_reliability_order(n_mother);
 
-    std::vector<std::size_t> info_positions(rel.end() - static_cast<std::ptrdiff_t>(k_tot),
-                                            rel.end());
+    // When shortening (out_coded_bits < n_mother), freeze all u[pos] with pos >= out_coded_bits to 0.
+    // Because polar_butterfly_inplace is upper-triangular (x[i] depends only on u[m] with m >= i),
+    // freezing u[out_coded_bits..n_mother-1] = 0 guarantees coded x[out_coded_bits..n_mother-1] == 0.
+    std::vector<std::size_t> info_positions;
+    info_positions.reserve(k_tot);
+    for (auto it = rel.rbegin(); it != rel.rend() && info_positions.size() < k_tot; ++it) {
+        if (*it < out_coded_bits) {
+            info_positions.push_back(*it);
+        }
+    }
     std::sort(info_positions.begin(), info_positions.end());
 
     std::vector<std::uint8_t> u(n_mother, 0u);
@@ -201,17 +213,43 @@ Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
         return make_error(ErrorCode::InvalidArgument, "Invalid input for NR Polar CA-SCL decoder");
     }
     const std::size_t k_tot = payload_bits_len + threegpp::crc_bit_width(crc_type);
-    const std::size_t n_mother = select_polar_mother_n(k_tot, coded_llrs.size());
+    const std::size_t e_len = coded_llrs.size();
+    if (k_tot > e_len || k_tot > 512) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "NR Polar CA-SCL code rate exceeds 1.0 or max Polar info block size");
+    }
+    float max_abs_llr = 1.0f;
+    for (float v : coded_llrs) {
+        if (!std::isfinite(v)) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite LLR in NR Polar decoder");
+        }
+        max_abs_llr = std::max(max_abs_llr, std::abs(v));
+    }
+
+    const std::size_t n_mother = select_polar_mother_n(k_tot, e_len);
     const auto rel = build_polar_reliability_order(n_mother);
 
     std::vector<bool> is_info(n_mother, false);
-    std::vector<std::size_t> info_positions(rel.end() - static_cast<std::ptrdiff_t>(k_tot),
-                                            rel.end());
+    std::vector<std::size_t> info_positions;
+    info_positions.reserve(k_tot);
+    for (auto it = rel.rbegin(); it != rel.rend() && info_positions.size() < k_tot; ++it) {
+        if (*it < e_len) {
+            info_positions.push_back(*it);
+        }
+    }
     std::sort(info_positions.begin(), info_positions.end());
     for (std::size_t pos : info_positions) is_info[pos] = true;
 
     std::vector<float> ch_llrs(n_mother, 0.0f);
-    for (std::size_t i = 0; i < coded_llrs.size(); ++i) ch_llrs[i % n_mother] += coded_llrs[i];
+    for (std::size_t i = 0; i < e_len; ++i) ch_llrs[i % n_mother] += coded_llrs[i];
+    if (e_len < n_mother) {
+        // Shortened positions [e_len, n_mother) carry deterministic zero coded bits (+infinity LLR),
+        // so f_min_sum(L_j, +known_zero) == L_j preserves full sub-channel polarization.
+        const float known_zero_llr = std::min(1e20f, std::max(1e4f, 8.0f * max_abs_llr));
+        for (std::size_t i = e_len; i < n_mother; ++i) {
+            ch_llrs[i] = known_zero_llr;
+        }
+    }
 
     constexpr std::size_t kListSize = 8;
     std::vector<SclPath> paths{make_initial_scl_path(ch_llrs)};

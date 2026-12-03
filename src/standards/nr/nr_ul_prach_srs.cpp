@@ -60,14 +60,24 @@ double nr_prach_center_hz(const NrResolvedConfig& cfg, const NrPrachFormatRow& p
            0.5 * static_cast<double>(pf.l_ra) * pf.scs_ra_hz;
 }
 
-void normalize_nr_unit_rms(IdealBasebandWaveform& wf) noexcept {
+void finalize_nr_active_unit_rms(IdealBasebandWaveform& wf,
+                                 std::size_t active_off,
+                                 double idle_us) {
     wf.packet_samples = wf.samples.size();
-    const auto st = dsp::compute_power_stats_mw(wf.samples);
+    const auto active_span = std::span<const ComplexF>(wf.samples).subspan(
+        std::min(active_off, wf.samples.size()));
+    const auto st = dsp::compute_power_stats_mw(active_span);
     const float inv_rms =
         (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
     for (auto& s : wf.samples) s *= inv_rms;
-    const auto nst = dsp::compute_power_stats_mw(wf.samples);
+    const auto nst = dsp::compute_power_stats_mw(
+        std::span<const ComplexF>(wf.samples).subspan(std::min(active_off, wf.samples.size())));
     wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
+    wf.idle_samples =
+        static_cast<std::size_t>(std::round(std::max(0.0, idle_us) * 1e-6 * wf.sample_rate_hz));
+    if (wf.idle_samples > 0) {
+        wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
+    }
 }
 
 Result<std::vector<ComplexF>> extract_nr_prach_subband(std::span<const ComplexF> iq,
@@ -192,7 +202,7 @@ Result<IdealBasebandWaveform> generate_nr_prach(const NrResolvedConfig& cfg,
     for (std::size_t rep = 0; rep < pf->repeats; ++rep) {
         wf.samples.insert(wf.samples.end(), seq_td.begin(), seq_td.end());
     }
-    normalize_nr_unit_rms(wf);
+    finalize_nr_active_unit_rms(wf, 0, cfg.idle_us);
     return wf;
 }
 
@@ -200,6 +210,11 @@ Result<MeasurementResult> analyze_nr_prach(std::span<const ComplexF> iq,
                                            const CalibratedBurstMeta& meta,
                                            const NrResolvedConfig& cfg,
                                            dsp::IFftBackend& fft) {
+    for (const auto& s : iq) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples in NR PRACH burst");
+        }
+    }
     const auto grid_spec = make_nr_slot_grid(cfg.grid, meta.sample_rate_hz);
     const double fs = grid_spec.sample_rate_hz();
     auto pf = lookup_nr_prach_format(cfg.prach_format, cfg.grid.scs_hz());
@@ -275,6 +290,10 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg,
     auto slot_iq = threegpp::modulate_slot_grid(grid_spec, grid, cfg.slot_idx, fft);
     if (!slot_iq) return std::unexpected(slot_iq.error());
 
+    const auto cps = threegpp::compute_normal_cp_lengths(grid_spec, cfg.slot_idx);
+    std::size_t srs_off = 0;
+    for (std::size_t l = 0; l < 14 - n_sym; ++l) srs_off += cps[l] + grid_spec.n_fft;
+
     IdealBasebandWaveform wf;
     wf.standard_name = "NR5G";
     wf.description = "NR5G FR1 UL SRS Comb-" + std::to_string(ktc);
@@ -282,7 +301,7 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg,
     wf.occupied_bw_hz = static_cast<double>(cfg.rb_num * 12) * cfg.grid.scs_hz();
     wf.num_channels = 1;
     wf.samples = std::move(*slot_iq);
-    normalize_nr_unit_rms(wf);
+    finalize_nr_active_unit_rms(wf, srs_off, cfg.idle_us);
     return wf;
 }
 

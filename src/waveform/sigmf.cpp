@@ -369,13 +369,15 @@ Result<IdealBasebandWaveform> SigMfCodec::import_raw(const std::string& raw_path
         peak_p = std::max(peak_p, p);
     }
     const double mean_p = sum_p / static_cast<double>(wf.samples.size());
-    if (mean_p > 1e-20) {
-        const auto inv_rms = static_cast<float>(1.0 / std::sqrt(mean_p));
-        for (auto& s : wf.samples) {
-            s *= inv_rms;
-        }
-        wf.papr_db = 10.0 * std::log10(std::max(1.0, peak_p / mean_p));
+    if (!(mean_p > 1e-20)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Cannot import all-zero raw IQ file as unit-RMS waveform");
     }
+    const auto inv_rms = static_cast<float>(1.0 / std::sqrt(mean_p));
+    for (auto& s : wf.samples) {
+        s *= inv_rms;
+    }
+    wf.papr_db = 10.0 * std::log10(std::max(1.0, peak_p / mean_p));
     return wf;
 }
 

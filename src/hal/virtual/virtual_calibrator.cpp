@@ -10,20 +10,10 @@
 namespace astrolabe::hal {
 
 std::string VirtualCalibrationSnapshot::summary() const {
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << std::fixed << std::setprecision(4)
-        << "ver=" << ver
-        << ",backend=" << backend
-        << ",model=" << model
-        << ",vsa_pts=" << rx_power_table.size()
-        << ",vsg_pts=" << tx_power_table.size()
-        << ",rx_ceil=" << rx_gain_ceilings.size()
-        << ",tx_ceil=" << tx_gain_ceilings.size()
-        << ",fixture=" << fixture_id
-        << ",fixture_pts=" << fixture_losses.size()
-        << ",freq_ppm=" << freq_ppm;
-    return oss.str();
+    return format_linear_cal_summary(ver, backend, model, rx_power_table.size(),
+                                     tx_power_table.size(), rx_gain_ceilings.size(),
+                                     tx_gain_ceilings.size(), fixture_id, fixture_losses.size(),
+                                     freq_ppm);
 }
 
 double VirtualCalibrationSnapshot::lookup_rx_offset_db(double freq_hz,

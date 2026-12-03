@@ -193,13 +193,14 @@ Result<PucchRxEval> rx_pucch_despread_12(const LteResolvedConfig& cfg,
         ref2 += static_cast<double>(std::norm(sl.ideal));
         ev.const_pts.push_back(acc);
     }
-    ev.evm_pct = (ref2 > 0.0) ? (100.0 * std::sqrt(err2 / ref2)) : 0.0;
+    ev.evm_pct = (ref2 > 0.0) ? (100.0 * std::sqrt(err2 / ref2)) : 100.0;
     if (classify_pucch_format(cfg.pucch_format) == PucchFam::Fmt1) {
         ComplexF sum_sym{0.0f, 0.0f};
         for (const auto& c : ev.const_pts) sum_sym += c;
         sum_sym /= static_cast<float>(std::max<std::size_t>(1, ev.const_pts.size()));
         const auto sl = threegpp::slice_3gpp_symbol(sum_sym, lay.mod, 0);
-        ev.uci_pass = std::equal(expected_uci.begin(), expected_uci.end(), std::begin(sl.hard_bits));
+        ev.uci_pass = (ev.evm_pct < 60.0) &&
+                      std::equal(expected_uci.begin(), expected_uci.end(), std::begin(sl.hard_bits));
     } else {
         const auto llrs = threegpp::demodulate_3gpp_llrs(ev.const_pts, lay.mod, 0.02f);
         auto dec = threegpp::decode_small_uci_llrs(llrs, expected_uci.size());
@@ -306,6 +307,11 @@ Result<IdealBasebandWaveform> generate_lte_pucch(const LteResolvedConfig& cfg,
     for (auto& s : wf.samples) s *= inv_rms;
     const auto nst = dsp::compute_power_stats_mw(wf.samples);
     wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
+    wf.idle_samples =
+        static_cast<std::size_t>(std::round(std::max(0.0, cfg.idle_us) * 1e-6 * wf.sample_rate_hz));
+    if (wf.idle_samples > 0) {
+        wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
+    }
     return wf;
 }
 

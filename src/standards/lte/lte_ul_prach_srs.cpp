@@ -45,14 +45,24 @@ double prach_subband_center_hz(const LteResolvedConfig& cfg, const LtePrachSpec&
            0.5 * static_cast<double>(ps.l_ra) * ps.scs_ra_hz;
 }
 
-void normalize_unit_rms_samples(IdealBasebandWaveform& wf) noexcept {
+void finalize_active_unit_rms_samples(IdealBasebandWaveform& wf,
+                                      std::size_t active_off,
+                                      double idle_us) {
     wf.packet_samples = wf.samples.size();
-    const auto st = dsp::compute_power_stats_mw(wf.samples);
+    const auto active_span = std::span<const ComplexF>(wf.samples).subspan(
+        std::min(active_off, wf.samples.size()));
+    const auto st = dsp::compute_power_stats_mw(active_span);
     const float inv_rms =
         (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
     for (auto& s : wf.samples) s *= inv_rms;
-    const auto nst = dsp::compute_power_stats_mw(wf.samples);
+    const auto nst = dsp::compute_power_stats_mw(
+        std::span<const ComplexF>(wf.samples).subspan(std::min(active_off, wf.samples.size())));
     wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
+    wf.idle_samples =
+        static_cast<std::size_t>(std::round(std::max(0.0, idle_us) * 1e-6 * wf.sample_rate_hz));
+    if (wf.idle_samples > 0) {
+        wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
+    }
 }
 
 Result<std::vector<ComplexF>> extract_lte_prach_subband(std::span<const ComplexF> iq,
@@ -171,7 +181,7 @@ Result<IdealBasebandWaveform> generate_lte_prach(const LteResolvedConfig& cfg,
     for (std::size_t rep = 0; rep < ps.seq_repeats; ++rep) {
         wf.samples.insert(wf.samples.end(), seq_td.begin(), seq_td.end());
     }
-    normalize_unit_rms_samples(wf);
+    finalize_active_unit_rms_samples(wf, 0, cfg.idle_us);
     return wf;
 }
 
@@ -179,6 +189,11 @@ Result<MeasurementResult> analyze_lte_prach(std::span<const ComplexF> iq,
                                             const CalibratedBurstMeta& meta,
                                             const LteResolvedConfig& cfg,
                                             dsp::IFftBackend& fft) {
+    for (const auto& s : iq) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples in LTE PRACH burst");
+        }
+    }
     const auto grid_spec = make_lte_slot_grid(cfg.bw, false, false, meta.sample_rate_hz);
     const double fs = grid_spec.sample_rate_hz();
     const auto ps = lookup_lte_prach_spec(cfg.prach_format);
@@ -248,6 +263,10 @@ Result<IdealBasebandWaveform> generate_lte_srs(const LteResolvedConfig& cfg,
     auto slot_iq = threegpp::modulate_slot_grid(grid_spec, grid, 0, fft);
     if (!slot_iq) return std::unexpected(slot_iq.error());
 
+    const auto cps = threegpp::compute_normal_cp_lengths(grid_spec, 0);
+    std::size_t sym13_off = 0;
+    for (std::size_t l = 0; l < 13; ++l) sym13_off += cps[l] + grid_spec.n_fft;
+
     IdealBasebandWaveform wf;
     wf.standard_name = "LTE";
     wf.description = "LTE UL SRS Comb-2";
@@ -255,7 +274,7 @@ Result<IdealBasebandWaveform> generate_lte_srs(const LteResolvedConfig& cfg,
     wf.occupied_bw_hz = static_cast<double>(cfg.rb_num) * 180e3;
     wf.num_channels = 1;
     wf.samples = std::move(*slot_iq);
-    normalize_unit_rms_samples(wf);
+    finalize_active_unit_rms_samples(wf, sym13_off, cfg.idle_us);
     return wf;
 }
 

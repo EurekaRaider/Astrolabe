@@ -88,7 +88,7 @@ BurstBounds detect_active_burst(std::span<const ComplexF> iq, double sample_rate
     const float thresh = max_env * 0.03162f;
     std::size_t start = 0;
     while (start < n && env[start] < thresh) ++start;
-    if (start >= n) return {0, n};
+    if (start >= n) return {0, 0};
 
     const auto max_internal_gap =
         static_cast<std::size_t>(std::max(16.0, std::round(12e-6 * sample_rate_hz)));
@@ -102,7 +102,7 @@ BurstBounds detect_active_burst(std::span<const ComplexF> iq, double sample_rate
             break;
         }
     }
-    if (last_active <= start + 16) return {0, n};
+    if (last_active <= start + 16) return {0, 0};
     return {start, last_active};
 }
 

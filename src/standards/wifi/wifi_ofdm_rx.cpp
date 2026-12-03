@@ -116,7 +116,7 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
     if (fmt.expected_data_syms > 0 && fmt.expected_data_syms < num_data_syms) {
         num_data_syms = fmt.expected_data_syms;
     }
-    num_data_syms = std::min<std::size_t>(num_data_syms, 256);
+    num_data_syms = std::min<std::size_t>(num_data_syms, 2048);
 
     const std::size_t pilot_sym_offset =
         (fmt.std == WifiStandard::Dot11ag) ? 1
@@ -334,7 +334,8 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
 
     MeasurementResult res;
     res.standard = "WIFI_" + wifi_standard_to_string(fmt.std);
-    res.pass = metrics_finite && fmt.sig_crc_ok && (evm_rms_db <= evm_limit_db) && mask_eval.pass;
+    res.pass = metrics_finite && fmt.sig_crc_ok && (!can_check_payload || payload_crc_ok) &&
+               (evm_rms_db <= evm_limit_db) && mask_eval.pass;
     res.calibration_version = burst.meta.calibration_version;
     res.spectrum = std::move(trace);
     res.constellation = std::move(constellation_trace);

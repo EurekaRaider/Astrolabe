@@ -388,6 +388,11 @@ Result<DetectedPpduFormat> detect_and_decode_sig_headers(
             }
         }
     }
+    if (fmt.std == WifiStandard::Dot11ag && fmt.sig_crc_ok && fmt.psdu_bytes > 0) {
+        static constexpr std::array<std::size_t, 8> kLegacyNdbps{{24, 36, 48, 72, 96, 144, 192, 216}};
+        const std::size_t n_dbps = kLegacyNdbps[static_cast<std::size_t>(std::clamp(fmt.mcs, 0, 7))];
+        fmt.expected_data_syms = std::max<std::size_t>(1, (16 + 8 * fmt.psdu_bytes + 6 + n_dbps - 1) / n_dbps);
+    }
     return fmt;
 }
 

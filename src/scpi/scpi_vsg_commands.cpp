@@ -285,37 +285,11 @@ bool ScpiRouter::handle_vsg(InstContext& ctx,
                 push_error(ctx, -108, "VSG:PLAY:STAT requires ON|OFF|1|0, got: " + cmd.args[0]);
                 return true;
             }
-            auto map_vsg_err = [](ErrorCode c) noexcept {
-                return (c == ErrorCode::DynamicRangeOverload ||
-                        c == ErrorCode::DynamicRangeUnderload ||
-                        c == ErrorCode::HardwareCapabilityExceeded)
-                           ? -222
-                           : -200;
-            };
             if (!*enable) {
-                if (ctx.is_global) {
-                    if (auto r = engine_.stop_tx(); !r) {
-                        push_error(ctx, -200, r.error().message);
-                    }
-                    std::lock_guard<std::mutex> lock(ctx.state_mu);
-                    ctx.cal_vsg_cw_active = false;
-                    ctx.cal_vsg_cw_gain_override_db.reset();
-                } else {
-                    const auto cfg = get_vsg_config(ctx);
-                    if (auto r = engine_.stop_tx_channels(cfg.channels); !r) {
-                        push_error(ctx, -200, r.error().message);
-                    }
-                    std::lock_guard<std::mutex> lock(ctx.state_mu);
-                    ctx.vsg_cfg.playing = false;
-                    ctx.cal_vsg_cw_active = false;
-                    ctx.cal_vsg_cw_gain_override_db.reset();
+                if (auto r = stop_inst_vsg(ctx.inst_id); !r) {
+                    push_error(ctx, -200, r.error().message);
                 }
             } else {
-                {
-                    std::lock_guard<std::mutex> lock(ctx.state_mu);
-                    ctx.cal_vsg_cw_active = false;
-                    ctx.cal_vsg_cw_gain_override_db.reset();
-                }
                 std::string std_arg;
                 ParameterMap play_params;
                 for (std::size_t i = 1; i < cmd.args.size(); ++i) {
@@ -332,56 +306,7 @@ bool ScpiRouter::handle_vsg(InstContext& ctx,
                         std_arg = cmd.args[i];
                     }
                 }
-                if (ctx.is_global) {
-                    if (!std_arg.empty()) {
-                        if (auto r = engine_.generate_and_play(std_arg, play_params); !r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        }
-                    } else if (engine_.has_loaded_waveform()) {
-                        if (auto r = engine_.play_loaded_waveform(play_params); !r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        }
-                    } else {
-                        if (auto r = engine_.generate_and_play("GPRF", play_params); !r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        }
-                    }
-                } else {
-                    VsgConfig cfg;
-                    std::shared_ptr<const IdealBasebandWaveform> wf;
-                    {
-                        std::lock_guard<std::mutex> lock(ctx.state_mu);
-                        cfg = ctx.vsg_cfg;
-                        wf = ctx.loaded_waveform;
-                    }
-                    if (!std_arg.empty()) {
-                        auto r = engine_.generate_and_play_with_config(cfg, std_arg, play_params);
-                        if (!r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        } else {
-                            std::lock_guard<std::mutex> lock(ctx.state_mu);
-                            ctx.loaded_waveform = std::move(*r);
-                            ctx.vsg_cfg.playing = true;
-                        }
-                    } else if (wf) {
-                        if (auto r = engine_.start_tx_with_config(std::move(wf), cfg, play_params);
-                            !r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        } else {
-                            std::lock_guard<std::mutex> lock(ctx.state_mu);
-                            ctx.vsg_cfg.playing = true;
-                        }
-                    } else {
-                        auto r = engine_.generate_and_play_with_config(cfg, "GPRF", play_params);
-                        if (!r) {
-                            push_error(ctx, map_vsg_err(r.error().code), r.error().message);
-                        } else {
-                            std::lock_guard<std::mutex> lock(ctx.state_mu);
-                            ctx.loaded_waveform = std::move(*r);
-                            ctx.vsg_cfg.playing = true;
-                        }
-                    }
-                }
+                (void)start_inst_vsg(ctx.inst_id, std_arg, play_params);
             }
             return true;
         }

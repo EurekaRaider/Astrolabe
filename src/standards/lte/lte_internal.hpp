@@ -120,6 +120,12 @@ struct LteTurboDecodeOutput {
                                                           const CalibratedBurstMeta& meta,
                                                           const LteResolvedConfig& cfg,
                                                           dsp::IFftBackend& fft);
+[[nodiscard]] Result<MeasurementResult> analyze_lte_pusch_native(std::span<const ComplexF> iq,
+                                                                 const CalibratedBurstMeta& meta,
+                                                                 const LteResolvedConfig& cfg,
+                                                                 dsp::IFftBackend& fft,
+                                                                 std::span<const ComplexF> native_iq,
+                                                                 double native_fs_hz);
 
 [[nodiscard]] Result<IdealBasebandWaveform> generate_lte_pucch(const LteResolvedConfig& cfg,
                                                                dsp::IFftBackend& fft);

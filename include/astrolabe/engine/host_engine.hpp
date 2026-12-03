@@ -291,6 +291,11 @@ private:
                                                                      bool raw_uncalibrated);
     [[nodiscard]] Result<CalibratedIqBurst> capture_calibrated_burst_arbitrated(
         const VsaConfig& cfg);
+    [[nodiscard]] Result<void> launch_tx_waveform_checked(
+        std::shared_ptr<const IdealBasebandWaveform> wf,
+        const VsgConfig& cfg,
+        bool update_global_playing,
+        bool store_loaded_wf);
 
     // Owned/shared runtime subsystems (thread-safe internally; lifetime outlives pool_).
     std::unique_ptr<IRfDevice> device_;
@@ -305,12 +310,16 @@ private:
     std::vector<ActiveRxLease> active_rx_leases_; // Guarded by rx_arb_mu_.
     std::uint64_t next_rx_lease_id_{1};           // Guarded by rx_arb_mu_.
 
-    // Outer operation mutexes (strict lock hierarchy: {tx_op_mu_, cal_op_mu_} -> state_mu_)
+    // Outer operation mutexes (strict lock hierarchy: {tx_op_mu_, cal_op_mu_} -> state_mu_).
+    // tx_op_mu_ serializes concurrent TX start calls; stop_tx / stop_tx_channels / reset bypass
+    // tx_op_mu_ via tx_global_stop_epoch_ & tx_channel_stop_epoch_ so emergency RF halts never block!
     mutable std::mutex tx_op_mu_;
     mutable std::mutex cal_op_mu_;
     mutable std::mutex state_mu_;
     VsaConfig vsa_cfg_;                                              // Guarded by state_mu_.
     VsgConfig vsg_cfg_;                                              // Guarded by state_mu_.
+    std::uint64_t tx_global_stop_epoch_{0};                          // Guarded by state_mu_.
+    std::vector<std::uint64_t> tx_channel_stop_epoch_;               // Guarded by state_mu_.
     std::optional<double> cal_vsa_loss_override_db_;                 // Guarded by state_mu_.
     std::optional<double> cal_vsg_loss_override_db_;                 // Guarded by state_mu_.
     std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_;   // Guarded by state_mu_.

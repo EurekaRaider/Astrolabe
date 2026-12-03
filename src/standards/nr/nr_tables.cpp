@@ -214,11 +214,23 @@ Result<void> parse_nr_mcs_and_waveform(const ParameterMap& pm,
                                        NrResolvedConfig& cfg) {
     if (auto tp = find_nr_key(pm, pfx, "tp")) {
         const std::string u = to_upper(trim(*tp));
-        cfg.transform_precoding = (u == "1" || u == "ON" || u == "TRUE" || u == "DFTSOFDM");
+        if (u == "1" || u == "ON" || u == "TRUE" || u == "DFTSOFDM") {
+            cfg.transform_precoding = true;
+        } else if (u == "0" || u == "OFF" || u == "FALSE" || u == "CPOFDM") {
+            cfg.transform_precoding = false;
+        } else {
+            return make_error(ErrorCode::InvalidArgument, "Invalid NR transform precoding flag: " + u);
+        }
     }
     if (auto wf = find_nr_key(pm, pfx, "waveform")) {
         const std::string u = to_upper(trim(*wf));
-        cfg.transform_precoding = (u == "DFTS" || u == "DFT-S-OFDM" || u == "DFTSOFDM");
+        if (u == "DFTS" || u == "DFT-S-OFDM" || u == "DFTSOFDM") {
+            cfg.transform_precoding = true;
+        } else if (u == "CP" || u == "CPOFDM" || u == "CP-OFDM") {
+            cfg.transform_precoding = false;
+        } else {
+            return make_error(ErrorCode::InvalidArgument, "Invalid NR waveform type: " + u);
+        }
     }
     if (auto ms = find_nr_key(pm, pfx, "mcs")) {
         auto v = parse_int(*ms);
@@ -243,7 +255,10 @@ Result<void> parse_nr_mcs_and_waveform(const ParameterMap& pm,
     }
     if (auto mt = find_nr_key(pm, pfx, "dmrs_type_map")) {
         const std::string u = to_upper(trim(*mt));
-        cfg.dmrs_mapping_type = (!u.empty() && u[0] == 'B') ? 'B' : 'A';
+        if (u != "A" && u != "B") {
+            return make_error(ErrorCode::InvalidArgument, "NR dmrs_type_map must be A or B");
+        }
+        cfg.dmrs_mapping_type = u[0];
     }
     return {};
 }
@@ -299,7 +314,9 @@ Result<void> parse_nr_subchannels_and_timing(const ParameterMap& pm,
     }
     if (auto idl = find_nr_key(pm, pfx, "idle_us")) {
         auto v = parse_double(*idl);
-        if (!v || *v < 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
+        if (!v || !std::isfinite(*v) || *v < 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
+        }
         cfg.idle_us = *v;
     }
     if (auto sl = find_nr_key(pm, pfx, "slots")) {
@@ -309,17 +326,21 @@ Result<void> parse_nr_subchannels_and_timing(const ParameterMap& pm,
     }
     if (auto evm_l = find_nr_key(pm, pfx, "evm_limit_pct")) {
         auto v = parse_double(*evm_l);
-        if (!v || *v <= 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid evm_limit_pct");
+        if (!v || !std::isfinite(*v) || *v <= 0.0) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid evm_limit_pct");
+        }
         cfg.evm_limit_pct = *v;
     }
     if (auto aclr_l = find_nr_key(pm, pfx, "aclr_limit_dbc")) {
         auto v = parse_double(*aclr_l);
-        if (!v) return std::unexpected(v.error());
+        if (!v || !std::isfinite(*v)) {
+            return make_error(ErrorCode::InvalidArgument, "Invalid aclr_limit_dbc");
+        }
         cfg.aclr_limit_dbc = *v;
     }
     if (auto fe_l = find_nr_key(pm, pfx, "freq_err_limit_ppm")) {
         auto v = parse_double(*fe_l);
-        if (!v || *v <= 0.0) {
+        if (!v || !std::isfinite(*v) || *v <= 0.0) {
             return make_error(ErrorCode::InvalidArgument, "Invalid freq_err_limit_ppm");
         }
         cfg.freq_err_limit_ppm = *v;

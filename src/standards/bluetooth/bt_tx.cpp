@@ -149,11 +149,12 @@ Result<IdealBasebandWaveform> generate_bt_waveform(const ParameterMap& params) {
                                    static_cast<float>(std::sin(phase)));
         }
 
-        for (std::size_t i = 0; i + bits_per_sym <= pay_bits.size(); i += bits_per_sym) {
-            const double dphi =
-                (mode == BtMode::Edr2)
-                    ? map_edr2_dphase(pay_bits[i], pay_bits[i + 1])
-                    : map_edr3_dphase(pay_bits[i], pay_bits[i + 1], pay_bits[i + 2]);
+        for (std::size_t i = 0; i < pay_bits.size(); i += bits_per_sym) {
+            const std::uint8_t b0 = pay_bits[i];
+            const std::uint8_t b1 = (i + 1 < pay_bits.size()) ? pay_bits[i + 1] : 0u;
+            const std::uint8_t b2 = (i + 2 < pay_bits.size()) ? pay_bits[i + 2] : 0u;
+            const double dphi = (mode == BtMode::Edr2) ? map_edr2_dphase(b0, b1)
+                                                       : map_edr3_dphase(b0, b1, b2);
             phase = wrap_pi(phase + dphi);
             dpsk_syms.emplace_back(static_cast<float>(std::cos(phase)),
                                    static_cast<float>(std::sin(phase)));

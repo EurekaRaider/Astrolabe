@@ -42,6 +42,11 @@ SpectralMaskEval evaluate_wifi_spectral_mask(const SpectrumTrace& trace,
         }
     }
     eval.reference_peak_dbm = ref_peak;
+    if (!(ref_peak > -190.0)) {
+        eval.pass = false;
+        eval.worst_margin_db = -999.0;
+        return eval;
+    }
 
     auto mask_limit_dbr = [&](double abs_df_hz) -> double {
         const double f_mhz = abs_df_hz * 1e-6;

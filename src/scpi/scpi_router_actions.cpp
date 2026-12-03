@@ -138,10 +138,18 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
                    ? -222
                    : -200;
     };
+    std::uint64_t seq_before = 0;
+    VsgConfig cfg;
+    std::shared_ptr<const IdealBasebandWaveform> wf;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
+        seq_before = ctx->tx_stop_seq;
         ctx->cal_vsg_cw_active = false;
         ctx->cal_vsg_cw_gain_override_db.reset();
+        if (!ctx->is_global) {
+            cfg = ctx->vsg_cfg;
+            wf = ctx->loaded_waveform;
+        }
     }
     const std::string std_arg = to_upper(trim(std_prefix));
     if (ctx->is_global) {
@@ -157,17 +165,19 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
             push_error(*ctx, map_tx_err(r.error().code), r.error().message);
             return r;
         }
+        bool stopped_during_start = false;
+        {
+            std::lock_guard<std::mutex> lock(ctx->state_mu);
+            stopped_during_start = (ctx->tx_stop_seq != seq_before);
+        }
+        if (stopped_during_start) {
+            (void)engine_.stop_tx();
+        }
         notify_change("vsg", ctx->inst_id, std_arg);
         return {};
     }
 
-    VsgConfig cfg;
-    std::shared_ptr<const IdealBasebandWaveform> wf;
-    {
-        std::lock_guard<std::mutex> lock(ctx->state_mu);
-        cfg = ctx->vsg_cfg;
-        wf = ctx->loaded_waveform;
-    }
+    std::shared_ptr<const IdealBasebandWaveform> generated_wf;
     if (!std_arg.empty() || !wf) {
         const std::string target_std = std_arg.empty() ? "GPRF" : std_arg;
         auto r = engine_.generate_and_play_with_config(cfg, target_std, params);
@@ -175,17 +185,29 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
             push_error(*ctx, map_tx_err(r.error().code), r.error().message);
             return std::unexpected(r.error());
         }
-        std::lock_guard<std::mutex> lock(ctx->state_mu);
-        ctx->loaded_waveform = std::move(*r);
-        ctx->vsg_cfg.playing = true;
+        generated_wf = std::move(*r);
     } else {
         auto r = engine_.start_tx_with_config(std::move(wf), cfg, params);
         if (!r) {
             push_error(*ctx, map_tx_err(r.error().code), r.error().message);
             return r;
         }
+    }
+    bool stopped_during_start = false;
+    {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        ctx->vsg_cfg.playing = true;
+        if (ctx->tx_stop_seq == seq_before) {
+            if (generated_wf) {
+                ctx->loaded_waveform = std::move(generated_wf);
+            }
+            ctx->vsg_cfg.playing = true;
+        } else {
+            ctx->vsg_cfg.playing = false;
+            stopped_during_start = true;
+        }
+    }
+    if (stopped_during_start) {
+        (void)engine_.stop_tx_channels(cfg.channels);
     }
     notify_change("vsg", ctx->inst_id, std_arg);
     return {};
@@ -196,24 +218,16 @@ Result<void> ScpiRouter::stop_inst_vsg(std::string_view inst_id) {
         return make_error(ErrorCode::InvalidArgument, "Unknown INST context: " + std::string(inst_id));
     }
     auto ctx = resolve_context(inst_id);
-    if (ctx->is_global) {
-        auto r = engine_.stop_tx();
-        {
-            std::lock_guard<std::mutex> lock(ctx->state_mu);
-            ctx->cal_vsg_cw_active = false;
-            ctx->cal_vsg_cw_gain_override_db.reset();
-        }
-        notify_change("vsg", ctx->inst_id);
-        return r;
-    }
-    const auto cfg = get_vsg_config(*ctx);
-    auto r = engine_.stop_tx_channels(cfg.channels);
+    std::vector<std::size_t> chs;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
+        ++ctx->tx_stop_seq;
         ctx->vsg_cfg.playing = false;
         ctx->cal_vsg_cw_active = false;
         ctx->cal_vsg_cw_gain_override_db.reset();
+        chs = ctx->vsg_cfg.channels;
     }
+    auto r = ctx->is_global ? engine_.stop_tx() : engine_.stop_tx_channels(chs);
     notify_change("vsg", ctx->inst_id);
     return r;
 }
@@ -228,37 +242,55 @@ Result<void> ScpiRouter::set_inst_cal_cw(std::string_view inst_id,
     }
     auto ctx = resolve_context(inst_id);
     if (!enable) {
-        Result<void> r{};
-        if (ctx->is_global) {
-            r = engine_.stop_tx();
+        std::vector<std::size_t> chs;
+        {
             std::lock_guard<std::mutex> lock(ctx->state_mu);
-            ctx->cal_vsg_cw_active = false;
-            ctx->cal_vsg_cw_gain_override_db.reset();
-        } else {
-            const auto cfg = get_vsg_config(*ctx);
-            r = engine_.stop_tx_channels(cfg.channels);
-            std::lock_guard<std::mutex> lock(ctx->state_mu);
+            ++ctx->tx_stop_seq;
             ctx->vsg_cfg.playing = false;
             ctx->cal_vsg_cw_active = false;
             ctx->cal_vsg_cw_gain_override_db.reset();
+            chs = ctx->vsg_cfg.channels;
         }
+        auto r = ctx->is_global ? engine_.stop_tx() : engine_.stop_tx_channels(chs);
         notify_change("calibration", ctx->inst_id);
         return r;
     }
 
+    std::uint64_t seq_before = 0;
+    {
+        std::lock_guard<std::mutex> lock(ctx->state_mu);
+        seq_before = ctx->tx_stop_seq;
+    }
+    const auto cfg = get_vsg_config(*ctx);
     auto r = ctx->is_global
                  ? engine_.start_vsg_cal_cw(tone_offset_hz, hw_gain_override_db)
-                 : engine_.start_vsg_cal_cw_with_config(get_vsg_config(*ctx), tone_offset_hz,
-                                                        hw_gain_override_db);
+                 : engine_.start_vsg_cal_cw_with_config(cfg, tone_offset_hz, hw_gain_override_db);
     if (!r) {
         return r;
     }
+    bool stopped_during_start = false;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        ctx->cal_vsg_cw_active = true;
-        ctx->cal_vsg_cw_gain_override_db = hw_gain_override_db;
-        if (!ctx->is_global) {
-            ctx->vsg_cfg.playing = true;
+        if (ctx->tx_stop_seq == seq_before) {
+            ctx->cal_vsg_cw_active = true;
+            ctx->cal_vsg_cw_gain_override_db = hw_gain_override_db;
+            if (!ctx->is_global) {
+                ctx->vsg_cfg.playing = true;
+            }
+        } else {
+            ctx->cal_vsg_cw_active = false;
+            ctx->cal_vsg_cw_gain_override_db.reset();
+            if (!ctx->is_global) {
+                ctx->vsg_cfg.playing = false;
+            }
+            stopped_during_start = true;
+        }
+    }
+    if (stopped_during_start) {
+        if (ctx->is_global) {
+            (void)engine_.stop_tx();
+        } else {
+            (void)engine_.stop_tx_channels(cfg.channels);
         }
     }
     notify_change("calibration", ctx->inst_id);
@@ -377,7 +409,6 @@ Result<void> ScpiRouter::reset_inst(std::string_view inst_id) {
 }
 
 Result<void> ScpiRouter::emergency_stop_all_rf() {
-    auto r = engine_.stop_tx();
     std::vector<std::shared_ptr<InstContext>> all_ctxs;
     {
         std::lock_guard<std::mutex> lock(contexts_mu_);
@@ -388,10 +419,12 @@ Result<void> ScpiRouter::emergency_stop_all_rf() {
     }
     for (auto& c : all_ctxs) {
         std::lock_guard<std::mutex> st(c->state_mu);
+        ++c->tx_stop_seq;
         c->vsg_cfg.playing = false;
         c->cal_vsg_cw_active = false;
         c->cal_vsg_cw_gain_override_db.reset();
     }
+    auto r = engine_.stop_tx();
     notify_change("rf_emergency_stop", "GLOBAL");
     return r;
 }
