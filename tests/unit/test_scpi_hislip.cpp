@@ -438,6 +438,16 @@ TEST(ScpiSubsystemsAndTcpServerTest, CoversCalVsaVsgRouteFetchAndRawTcpTransport
     (void)tcp_exec("ROUT:VSG1:LOSS:CLE; :ROUT:FIXT:CLE JIG_CAL; *RST; *CLS", false);
     EXPECT_TRUE(tcp_exec("SYST:ERR?", true).rfind("0,", 0) == 0);
 
+    // Deep-audit regressions: exact leaf matching rejects unknown sub-nodes without mutating parent,
+    // and IEEE 488.2 status registers (*STB?, *ESR?, *ESE, *SRE, *TST?, *OPC) work cleanly.
+    (void)tcp_exec("VSG:POW -12.0; :VSG:POW:STAT 0", false);
+    EXPECT_EQ(tcp_exec("VSG:POW?", true), "-12.000");
+    EXPECT_TRUE(tcp_exec("SYST:ERR?", true).rfind("-113,", 0) == 0);
+    EXPECT_EQ(tcp_exec("*TST?", true), "0");
+    (void)tcp_exec("*CLS; *ESE 255; *OPC", false);
+    EXPECT_EQ(tcp_exec("*ESR?", true), "1");
+    EXPECT_EQ(tcp_exec("*STB?", true), "0");
+
     cli.close();
     tcp.stop();
     std::filesystem::remove_all(tmp_dir);

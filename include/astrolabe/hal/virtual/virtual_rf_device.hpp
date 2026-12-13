@@ -1,6 +1,7 @@
 #pragma once
 
 #include <astrolabe/core/atomic_snapshot.hpp>
+#include <astrolabe/core/fixture_loss.hpp>
 #include <astrolabe/hal/linear_cal_table.hpp>
 #include <astrolabe/hal/rf_device.hpp>
 
@@ -74,6 +75,7 @@ public:
     IndexedGainCeilingTable rx_ceiling_index;
     IndexedGainCeilingTable tx_ceiling_index;
     std::vector<FixturePathLossPoint> fixture_losses;
+    IndexedFixtureLossTable fixture_loss_index;
 
     [[nodiscard]] std::uint64_t version() const noexcept override { return ver; }
     [[nodiscard]] std::string backend_type() const override { return backend; }
@@ -90,14 +92,15 @@ public:
                                               double min_gain_db,
                                               double max_gain_db,
                                               std::size_t channel = 0) const noexcept;
-    [[nodiscard]] double lookup_fixture_loss_db(double freq_hz,
-                                                std::size_t channel,
-                                                RfDirection dir,
-                                                std::string_view fixture_id = "") const override;
+    [[nodiscard]] double lookup_fixture_loss_db(
+        double freq_hz,
+        std::size_t channel,
+        RfDirection dir,
+        std::string_view fixture_id = "") const noexcept override;
     [[nodiscard]] double lookup_port_fixture_loss_db(
         double freq_hz,
         std::string_view port_id,
-        std::string_view fixture_id = "") const override;
+        std::string_view fixture_id = "") const noexcept override;
 };
 
 class VirtualHardwareCalibrator final : public IHardwareCalibrator {

@@ -61,16 +61,17 @@ public:
     [[nodiscard]] virtual std::string summary() const = 0;
     [[nodiscard]] virtual double freq_offset_ppm() const noexcept = 0;
     [[nodiscard]] virtual std::string active_fixture_id() const { return "DEFAULT"; }
-    [[nodiscard]] virtual double lookup_fixture_loss_db(double /*freq_hz*/,
-                                                        std::size_t /*channel*/,
-                                                        RfDirection /*dir*/,
-                                                        std::string_view /*fixture_id*/ = "") const {
+    [[nodiscard]] virtual double lookup_fixture_loss_db(
+        double /*freq_hz*/,
+        std::size_t /*channel*/,
+        RfDirection /*dir*/,
+        std::string_view /*fixture_id*/ = "") const noexcept {
         return 0.0;
     }
     [[nodiscard]] virtual double lookup_port_fixture_loss_db(
         double /*freq_hz*/,
         std::string_view /*port_id*/,
-        std::string_view /*fixture_id*/ = "") const {
+        std::string_view /*fixture_id*/ = "") const noexcept {
         return 0.0;
     }
 };

@@ -3,6 +3,7 @@
 #include <astrolabe/plugin/standard_module.hpp>
 
 #include <memory>
+#include <string_view>
 
 namespace astrolabe::standards {
 
@@ -27,6 +28,10 @@ public:
         const ParameterMap& params) const override;
 
     [[nodiscard]] std::span<const ScpiParamRule> scpi_param_rules() const noexcept override;
+
+    void merge_param_entry(ParameterMap& params,
+                           std::string_view key,
+                           std::string_view value) const override;
 };
 
 [[nodiscard]] std::shared_ptr<IStandardModule> create_nr_module();

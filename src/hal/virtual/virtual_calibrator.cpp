@@ -2,10 +2,13 @@
 #include <astrolabe/hal/virtual/virtual_rf_device.hpp>
 
 #include <algorithm>
-#include <iomanip>
-#include <locale>
-#include <sstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace astrolabe::hal {
 
@@ -34,19 +37,19 @@ double VirtualCalibrationSnapshot::lookup_fixture_loss_db(
     double freq_hz,
     std::size_t channel,
     RfDirection dir,
-    std::string_view req_fixture_id) const {
+    std::string_view req_fixture_id) const noexcept {
     const std::string_view eff_fix =
         req_fixture_id.empty() ? std::string_view(fixture_id) : req_fixture_id;
-    return interpolate_channel_fixture_loss_db(fixture_losses, freq_hz, channel, dir, eff_fix);
+    return fixture_loss_index.lookup_channel_db(freq_hz, channel, dir, eff_fix);
 }
 
 double VirtualCalibrationSnapshot::lookup_port_fixture_loss_db(
     double freq_hz,
     std::string_view port_id,
-    std::string_view req_fixture_id) const {
+    std::string_view req_fixture_id) const noexcept {
     const std::string_view eff_fix =
         req_fixture_id.empty() ? std::string_view(fixture_id) : req_fixture_id;
-    return interpolate_port_fixture_loss_db(fixture_losses, freq_hz, port_id, eff_fix);
+    return fixture_loss_index.lookup_port_db(freq_hz, port_id, eff_fix);
 }
 
 VirtualHardwareCalibrator::VirtualHardwareCalibrator(std::string backend_type)
@@ -114,6 +117,7 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> VirtualHardwareCalibrator::c
     snap->fixture_losses = fixture_losses;
     std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
               [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    snap->fixture_loss_index.build(snap->fixture_losses);
 
     snap->freq_ppm = parsed->freq_ppm;
     snap->rx_dc_offset = parsed->rx_dc_offset;
@@ -134,8 +138,7 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> VirtualHardwareCalibrator::c
     snap->tx_ceiling_index = IndexedGainCeilingTable::build(snap->tx_gain_ceilings);
     snap->iq_m00 = 1.0f;
     snap->iq_m01 = 0.0f;
-    compute_iq_compensation_matrix(parsed->rx_iq_phase, parsed->rx_iq_gain, snap->iq_m10,
-                                   snap->iq_m11);
+    compute_iq_compensation_matrix(snap->rx_iq_phase, snap->rx_iq_gain, snap->iq_m10, snap->iq_m11);
 
     return std::unique_ptr<const ICalibrationSnapshot>(std::move(snap));
 }
@@ -150,6 +153,7 @@ std::unique_ptr<const ICalibrationSnapshot> VirtualHardwareCalibrator::make_defa
     snap->fixture_losses = fixture_losses;
     std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
               [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    snap->fixture_loss_index.build(snap->fixture_losses);
     return snap;
 }
 

@@ -1,10 +1,11 @@
-#include "wifi_coding.hpp"
+#include "wifi_phy_tables.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace astrolabe::standards::wifi {
 
@@ -28,10 +29,175 @@ const std::array<float, 127>& pilot_polarity_table() {
     return kTbl;
 }
 
+constexpr std::array<int, 16> kHeBase80Pilots = {
+    -468, -400, -334, -266, -226, -158, -92, -24,
+      24,   92,  158,  226,  266,  334, 400, 468
+};
+
+bool is_he_eht_guard_tone(WifiBandwidth bw, int k, int dc_guard) noexcept {
+    const int ak = std::abs(k);
+    if (ak <= dc_guard) return true;
+    if (bw == WifiBandwidth::Bw160) {
+        return ak <= 11 || std::abs(ak - 512) <= 2;
+    }
+    if (bw == WifiBandwidth::Bw320) {
+        return ak <= 11 || std::abs(ak - 1024) <= 11 ||
+               std::abs(ak - 512) <= 2 || std::abs(ak - 1536) <= 2;
+    }
+    return false;
+}
+
+void populate_he_eht_full_ru(OfdmLayout& l,
+                             WifiBandwidth bw,
+                             int max_k,
+                             int dc_guard,
+                             const std::vector<int>& pilots) {
+    l.pilot_indices = pilots;
+    for (int k = -max_k; k <= max_k; ++k) {
+        if (is_he_eht_guard_tone(bw, k, dc_guard)) continue;
+        l.active_indices.push_back(k);
+        if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
+    }
+}
+
+void populate_he_eht_full_bw_layout(OfdmLayout& l, WifiBandwidth bw) {
+    if (bw == WifiBandwidth::Bw20) {
+        populate_he_eht_full_ru(l, bw, 122, 1, {-116, -90, -48, -22, 22, 48, 90, 116});
+        return;
+    }
+    if (bw == WifiBandwidth::Bw40) {
+        populate_he_eht_full_ru(l, bw, 244, 2,
+                                {-238, -212, -170, -144, -104, -78, -36, -10,
+                                  10,   36,   78,   104,  144,  170, 212, 238});
+        return;
+    }
+    if (bw == WifiBandwidth::Bw80) {
+        populate_he_eht_full_ru(l, bw, 500, 2,
+                                std::vector<int>(kHeBase80Pilots.begin(), kHeBase80Pilots.end()));
+        return;
+    }
+    if (bw == WifiBandwidth::Bw160) {
+        std::vector<int> p;
+        p.reserve(32);
+        for (int off : {-512, +512}) {
+            for (int kp : kHeBase80Pilots) p.push_back(off + kp);
+        }
+        populate_he_eht_full_ru(l, bw, 1012, 2, p);
+        return;
+    }
+    std::vector<int> p;
+    p.reserve(64);
+    for (int off : {-1536, -512, +512, +1536}) {
+        for (int kp : kHeBase80Pilots) p.push_back(off + kp);
+    }
+    populate_he_eht_full_ru(l, bw, 2036, 2, p);
+}
+
+Result<OfdmLayout> build_he_eht_ofdm_layout(WifiStandard std,
+                                            WifiBandwidth bw,
+                                            int ru_tones,
+                                            int ru_index) {
+    if (std == WifiStandard::Dot11ax && bw == WifiBandwidth::Bw320) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "11ax HE max bandwidth is 160 MHz (use 11be for 320 MHz)");
+    }
+    if (ru_tones < 0 || (ru_tones == 0 && ru_index != 0)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid RU tone count or non-zero ru_index with full-bandwidth RU");
+    }
+
+    OfdmLayout l;
+    const int bw_mhz = static_cast<int>(bw);
+    l.subcarrier_spacing_hz = 78.125e3;
+    l.nominal_fs_hz = static_cast<double>(bw_mhz) * 1.0e6;
+    l.n_fft = static_cast<std::size_t>(bw_mhz / 20) * 256;
+    l.n_cp_short = l.n_fft / 16;
+    l.n_cp_medium = l.n_fft / 8;
+    l.n_cp_long = l.n_fft / 4;
+
+    const bool is_full_bw_ru_alias =
+        (bw == WifiBandwidth::Bw20 && ru_tones == 242) ||
+        (bw == WifiBandwidth::Bw40 && ru_tones == 484) ||
+        (bw == WifiBandwidth::Bw80 && ru_tones == 996) ||
+        (bw == WifiBandwidth::Bw160 && ru_tones == 1992) ||
+        (bw == WifiBandwidth::Bw320 && ru_tones == 3984);
+    if (is_full_bw_ru_alias && ru_index != 0) {
+        return make_error(ErrorCode::InvalidArgument, "Full-bandwidth RU alias requires ru_index == 0");
+    }
+    if (ru_tones > 0 && !is_full_bw_ru_alias) {
+        if (!populate_ieee_partial_ru_layout(l, bw, ru_tones, ru_index)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Invalid partial RU tone count or index for selected Wi-Fi bandwidth");
+        }
+        return l;
+    }
+    populate_he_eht_full_bw_layout(l, bw);
+    return l;
+}
+
+Result<OfdmLayout> build_legacy_11ag_layout(WifiBandwidth bw) {
+    if (bw != WifiBandwidth::Bw20) {
+        return make_error(ErrorCode::InvalidArgument, "11a/g only supports 20 MHz bandwidth");
+    }
+    OfdmLayout l;
+    l.n_fft = 64;
+    l.n_cp_long = 16;
+    l.n_cp_short = 16;
+    l.nominal_fs_hz = 20.0e6;
+    l.pilot_indices = {-21, -7, 7, 21};
+    for (int k = -26; k <= 26; ++k) {
+        if (k == 0) continue;
+        l.active_indices.push_back(k);
+        if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
+    }
+    return l;
+}
+
+void populate_ht_vht_tones(OfdmLayout& l, int max_k, int dc_guard, bool split_160_gaps) {
+    for (int k = -max_k; k <= max_k; ++k) {
+        if (std::abs(k) <= dc_guard) continue;
+        if (split_160_gaps && ((k >= -129 && k <= -127) || (k >= 127 && k <= 129))) continue;
+        l.active_indices.push_back(k);
+        if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
+    }
+}
+
+Result<OfdmLayout> build_ht_vht_layout(WifiStandard std, WifiBandwidth bw) {
+    if (std == WifiStandard::Dot11n && bw > WifiBandwidth::Bw40) {
+        return make_error(ErrorCode::InvalidArgument, "11n only supports 20/40 MHz");
+    }
+    if (bw == WifiBandwidth::Bw320) {
+        return make_error(ErrorCode::InvalidArgument, "320 MHz is only supported in 11be EHT");
+    }
+
+    OfdmLayout l;
+    const int bw_mhz = static_cast<int>(bw);
+    l.n_fft = static_cast<std::size_t>(bw_mhz / 20) * 64;
+    l.n_cp_long = l.n_fft / 4;
+    l.n_cp_short = l.n_fft / 8;
+    l.nominal_fs_hz = static_cast<double>(bw_mhz) * 1.0e6;
+
+    if (bw == WifiBandwidth::Bw20) {
+        l.pilot_indices = {-21, -7, 7, 21};
+        populate_ht_vht_tones(l, 28, 0, false);
+    } else if (bw == WifiBandwidth::Bw40) {
+        l.pilot_indices = {-53, -25, -11, 11, 25, 53};
+        populate_ht_vht_tones(l, 58, 1, false);
+    } else if (bw == WifiBandwidth::Bw80) {
+        l.pilot_indices = {-103, -75, -39, -11, 11, 39, 75, 103};
+        populate_ht_vht_tones(l, 122, 1, false);
+    } else {
+        l.pilot_indices = {-231, -203, -167, -139, -117, -89, -53, -25,
+                            25,   53,   89,   117,  139,  167, 203, 231};
+        populate_ht_vht_tones(l, 250, 5, true);
+    }
+    return l;
+}
+
 } // namespace
 
 Result<WifiStandard> parse_wifi_standard(std::string_view text) {
-    const std::string up = to_upper(text);
+    const std::string up = to_upper(trim(text));
     if (up == "AUTO") return WifiStandard::Auto;
     if (up == "11B" || up == "802.11B" || up == "B" || up == "DSSS" || up == "CCK") {
         return WifiStandard::Dot11b;
@@ -92,38 +258,35 @@ Result<McsSpec> lookup_ofdm_mcs(WifiStandard std, int mcs) {
     }};
 
     if (std == WifiStandard::Dot11ag) {
-        if (mcs == 0) return McsSpec{WifiModulation::Bpsk, WifiCodeRate::R1_2, 1};
-        if (mcs == 1) return McsSpec{WifiModulation::Bpsk, WifiCodeRate::R3_4, 1};
-        if (mcs == 2) return McsSpec{WifiModulation::Qpsk, WifiCodeRate::R1_2, 2};
-        if (mcs == 3) return McsSpec{WifiModulation::Qpsk, WifiCodeRate::R3_4, 2};
-        if (mcs == 4) return McsSpec{WifiModulation::Qam16, WifiCodeRate::R1_2, 4};
-        if (mcs == 5) return McsSpec{WifiModulation::Qam16, WifiCodeRate::R3_4, 4};
-        if (mcs == 6) return McsSpec{WifiModulation::Qam64, WifiCodeRate::R2_3, 6};
-        if (mcs == 7) return McsSpec{WifiModulation::Qam64, WifiCodeRate::R3_4, 6};
-        return make_error(ErrorCode::InvalidArgument, "11a/g MCS index must be 0..7");
+        static constexpr std::array<McsSpec, 8> kLegacyTable = {{
+            {WifiModulation::Bpsk, WifiCodeRate::R1_2, 1},
+            {WifiModulation::Bpsk, WifiCodeRate::R3_4, 1},
+            {WifiModulation::Qpsk, WifiCodeRate::R1_2, 2},
+            {WifiModulation::Qpsk, WifiCodeRate::R3_4, 2},
+            {WifiModulation::Qam16, WifiCodeRate::R1_2, 4},
+            {WifiModulation::Qam16, WifiCodeRate::R3_4, 4},
+            {WifiModulation::Qam64, WifiCodeRate::R2_3, 6},
+            {WifiModulation::Qam64, WifiCodeRate::R3_4, 6},
+        }};
+        if (mcs < 0 || mcs > 7) {
+            return make_error(ErrorCode::InvalidArgument, "11a/g MCS index must be 0..7");
+        }
+        return kLegacyTable[static_cast<std::size_t>(mcs)];
     }
     if (std == WifiStandard::Dot11n) {
-        if (mcs < 0 || mcs > 31) {
-            return make_error(ErrorCode::InvalidArgument, "11n MCS must be 0..31");
-        }
+        if (mcs < 0 || mcs > 31) return make_error(ErrorCode::InvalidArgument, "11n MCS must be 0..31");
         return kTable[static_cast<std::size_t>(mcs % 8)];
     }
     if (std == WifiStandard::Dot11ac) {
-        if (mcs < 0 || mcs > 9) {
-            return make_error(ErrorCode::InvalidArgument, "11ac MCS must be 0..9");
-        }
+        if (mcs < 0 || mcs > 9) return make_error(ErrorCode::InvalidArgument, "11ac MCS must be 0..9");
         return kTable[static_cast<std::size_t>(mcs)];
     }
     if (std == WifiStandard::Dot11ax) {
-        if (mcs < 0 || mcs > 11) {
-            return make_error(ErrorCode::InvalidArgument, "11ax HE MCS must be 0..11");
-        }
+        if (mcs < 0 || mcs > 11) return make_error(ErrorCode::InvalidArgument, "11ax HE MCS must be 0..11");
         return kTable[static_cast<std::size_t>(mcs)];
     }
     if (std == WifiStandard::Dot11be) {
-        if (mcs < 0 || mcs > 13) {
-            return make_error(ErrorCode::InvalidArgument, "11be EHT MCS must be 0..13");
-        }
+        if (mcs < 0 || mcs > 13) return make_error(ErrorCode::InvalidArgument, "11be EHT MCS must be 0..13");
         return kTable[static_cast<std::size_t>(mcs)];
     }
     return make_error(ErrorCode::NotSupported, "Unsupported OFDM standard for MCS lookup");
@@ -133,163 +296,20 @@ Result<OfdmLayout> get_ofdm_layout(WifiStandard std,
                                    WifiBandwidth bw,
                                    int ru_tones,
                                    int ru_index) {
-    OfdmLayout l;
     if (std == WifiStandard::Dot11ax || std == WifiStandard::Dot11be) {
-        if (std == WifiStandard::Dot11ax && bw == WifiBandwidth::Bw320) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "11ax HE max bandwidth is 160 MHz (use 11be for 320 MHz)");
-        }
-        const int bw_mhz = static_cast<int>(bw);
-        l.subcarrier_spacing_hz = 78.125e3;
-        l.nominal_fs_hz = static_cast<double>(bw_mhz) * 1e6;
-        l.n_fft = static_cast<std::size_t>(bw_mhz / 20) * 256;
-        l.n_cp_short = l.n_fft / 16;
-        l.n_cp_medium = l.n_fft / 8;
-        l.n_cp_long = l.n_fft / 4;
-
-        auto build_full_ru = [&](int max_k, int dc_guard, const std::vector<int>& pilots) {
-            l.pilot_indices = pilots;
-            for (int k = -max_k; k <= max_k; ++k) {
-                if (std::abs(k) <= dc_guard) continue;
-                if (bw == WifiBandwidth::Bw160 &&
-                    (std::abs(k) <= 11 || std::abs(std::abs(k) - 512) <= 2)) {
-                    continue;
-                }
-                if (bw == WifiBandwidth::Bw320 &&
-                    (std::abs(k) <= 11 || std::abs(std::abs(k) - 1024) <= 11 ||
-                     std::abs(std::abs(k) - 512) <= 2 || std::abs(std::abs(k) - 1536) <= 2)) {
-                    continue;
-                }
-                l.active_indices.push_back(k);
-                if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-            }
-        };
-
-        if (ru_tones < 0) {
-            return make_error(ErrorCode::InvalidArgument, "RU tone count must be >= 0");
-        }
-        const bool is_full_bw_ru_alias =
-            (bw == WifiBandwidth::Bw20 && ru_tones == 242) ||
-            (bw == WifiBandwidth::Bw40 && ru_tones == 484) ||
-            (bw == WifiBandwidth::Bw80 && ru_tones == 996);
-        if (ru_tones > 0 && !is_full_bw_ru_alias) {
-            if (!populate_ieee_partial_ru_layout(l, bw, ru_tones, ru_index)) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "Invalid partial RU tone count for selected Wi-Fi bandwidth");
-            }
-            return l;
-        }
-
-        if (bw == WifiBandwidth::Bw20) {
-            build_full_ru(122, 1, {-116, -90, -48, -22, 22, 48, 90, 116});
-        } else if (bw == WifiBandwidth::Bw40) {
-            build_full_ru(244, 2,
-                          {-238, -212, -170, -144, -104, -78, -36, -10,
-                           10,   36,   78,   104,  144,  170, 212, 238});
-        } else if (bw == WifiBandwidth::Bw80) {
-            build_full_ru(500, 2,
-                          {-468, -400, -334, -266, -226, -158, -92, -24,
-                           24,   92,   158,  226,  266,  334,  400, 468});
-        } else if (bw == WifiBandwidth::Bw160) {
-            std::vector<int> p;
-            static constexpr std::array<int, 16> kBase80 = {
-                -468, -400, -334, -266, -226, -158, -92, -24,
-                24,   92,   158,  226,  266,  334,  400, 468};
-            for (int off : {-512, +512}) {
-                for (int kp : kBase80) p.push_back(off + kp);
-            }
-            build_full_ru(1012, 2, p);
-        } else {
-            std::vector<int> p;
-            static constexpr std::array<int, 16> kBase80 = {
-                -468, -400, -334, -266, -226, -158, -92, -24,
-                24,   92,   158,  226,  266,  334,  400, 468};
-            for (int off : {-1536, -512, +512, +1536}) {
-                for (int kp : kBase80) p.push_back(off + kp);
-            }
-            build_full_ru(2036, 2, p);
-        }
-        return l;
+        return build_he_eht_ofdm_layout(std, bw, ru_tones, ru_index);
     }
-
+    if (ru_tones != 0 || ru_index != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "OFDMA partial RU allocation is only supported for 802.11ax/be");
+    }
     if (std == WifiStandard::Dot11ag) {
-        if (bw != WifiBandwidth::Bw20) {
-            return make_error(ErrorCode::InvalidArgument, "11a/g only supports 20 MHz bandwidth");
-        }
-        l.n_fft = 64;
-        l.n_cp_long = 16;
-        l.n_cp_short = 16;
-        l.nominal_fs_hz = 20e6;
-        l.pilot_indices = {-21, -7, 7, 21};
-        for (int k = -26; k <= 26; ++k) {
-            if (k == 0) continue;
-            l.active_indices.push_back(k);
-            if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-        }
-        return l;
+        return build_legacy_11ag_layout(bw);
     }
-
-    switch (bw) {
-    case WifiBandwidth::Bw20:
-        l.n_fft = 64;
-        l.n_cp_long = 16;
-        l.n_cp_short = 8;
-        l.nominal_fs_hz = 20e6;
-        l.pilot_indices = {-21, -7, 7, 21};
-        for (int k = -28; k <= 28; ++k) {
-            if (k == 0) continue;
-            l.active_indices.push_back(k);
-            if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-        }
-        return l;
-    case WifiBandwidth::Bw40:
-        l.n_fft = 128;
-        l.n_cp_long = 32;
-        l.n_cp_short = 16;
-        l.nominal_fs_hz = 40e6;
-        l.pilot_indices = {-53, -25, -11, 11, 25, 53};
-        for (int k = -58; k <= 58; ++k) {
-            if (k >= -1 && k <= 1) continue;
-            l.active_indices.push_back(k);
-            if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-        }
-        return l;
-    case WifiBandwidth::Bw80:
-        if (std == WifiStandard::Dot11n) {
-            return make_error(ErrorCode::InvalidArgument, "11n only supports 20/40 MHz");
-        }
-        l.n_fft = 256;
-        l.n_cp_long = 64;
-        l.n_cp_short = 32;
-        l.nominal_fs_hz = 80e6;
-        l.pilot_indices = {-103, -75, -39, -11, 11, 39, 75, 103};
-        for (int k = -122; k <= 122; ++k) {
-            if (k >= -1 && k <= 1) continue;
-            l.active_indices.push_back(k);
-            if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-        }
-        return l;
-    case WifiBandwidth::Bw160:
-        if (std == WifiStandard::Dot11n) {
-            return make_error(ErrorCode::InvalidArgument, "11n only supports 20/40 MHz");
-        }
-        l.n_fft = 512;
-        l.n_cp_long = 128;
-        l.n_cp_short = 64;
-        l.nominal_fs_hz = 160e6;
-        l.pilot_indices = {-231, -203, -167, -139, -117, -89, -53, -25,
-                           25,   53,   89,   117,  139,  167, 203, 231};
-        for (int k = -250; k <= 250; ++k) {
-            if ((k >= -5 && k <= 5) || (k >= -129 && k <= -127) || (k >= 127 && k <= 129)) {
-                continue;
-            }
-            l.active_indices.push_back(k);
-            if (!contains_int(l.pilot_indices, k)) l.data_indices.push_back(k);
-        }
-        return l;
-    default:
-        return make_error(ErrorCode::InvalidArgument, "320 MHz is only supported in 11be EHT");
+    if (std == WifiStandard::Dot11n || std == WifiStandard::Dot11ac) {
+        return build_ht_vht_layout(std, bw);
     }
+    return make_error(ErrorCode::InvalidArgument, "Unsupported Wi-Fi OFDM standard");
 }
 
 float ieee_p_matrix(std::size_t stream_idx, std::size_t ltf_idx) noexcept {
@@ -303,14 +323,14 @@ float ieee_p_matrix(std::size_t stream_idx, std::size_t ltf_idx) noexcept {
 }
 
 double ieee_csd_ns(std::size_t n_sts, std::size_t stream_idx) noexcept {
-    static constexpr double kCsd[4][4] = {
+    static constexpr double kCsdNs[4][4] = {
         {0.0,    0.0,    0.0,    0.0},
         {0.0, -400.0,    0.0,    0.0},
         {0.0, -400.0, -200.0,    0.0},
         {0.0, -400.0, -200.0, -600.0},
     };
     const std::size_t r = std::clamp<std::size_t>(n_sts, 1, 4) - 1;
-    return kCsd[r][stream_idx % 4];
+    return kCsdNs[r][stream_idx % 4];
 }
 
 float ieee_pilot_polarity(std::size_t sym_idx) noexcept {

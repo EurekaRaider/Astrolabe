@@ -4,6 +4,7 @@
 #include <astrolabe/standards/wifi/wifi_types.hpp>
 
 #include <memory>
+#include <span>
 
 namespace astrolabe::standards {
 
@@ -31,6 +32,7 @@ public:
         const SpectrumTrace& trace,
         double center_freq_hz,
         const ParameterMap& params) const override;
+    [[nodiscard]] std::span<const ScpiParamRule> scpi_param_rules() const noexcept override;
 };
 
 [[nodiscard]] std::shared_ptr<IStandardModule> create_wifi_module();

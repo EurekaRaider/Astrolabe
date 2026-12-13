@@ -18,6 +18,8 @@ void append_crc4_and_tail(std::vector<std::uint8_t>& block, std::size_t info_len
 [[nodiscard]] int encode_pre_fec_code(int pre_fec_factor) noexcept;
 [[nodiscard]] int decode_pre_fec_code(int code) noexcept;
 [[nodiscard]] int encode_he_bw(WifiBandwidth bw) noexcept;
+[[nodiscard]] int encode_he_eht_n_ltf_code(std::size_t n_ltf) noexcept;
+[[nodiscard]] std::size_t decode_he_eht_n_ltf_code(int ltf_code) noexcept;
 
 struct OfdmaRuPlan {
     std::vector<std::uint16_t> subblock_codes; // length = n_sub20

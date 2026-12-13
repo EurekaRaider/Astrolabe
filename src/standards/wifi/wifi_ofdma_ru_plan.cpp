@@ -4,6 +4,94 @@
 
 namespace astrolabe::standards::wifi::detail::sig_util {
 
+namespace {
+
+OfdmaRuPlan build_wide_ofdma_ru_plan(int n_sub20,
+                                     int ru_tones,
+                                     int ru_index,
+                                     bool is_eht) {
+    const std::uint16_t c_empty242 = is_eht ? 28u : 113u;
+    const std::uint16_t c_empty_wide = is_eht ? 29u : 114u;
+    const std::uint16_t c_242 = is_eht ? 36u : 192u;
+    const std::uint16_t c_484 = is_eht ? 44u : 200u;
+    const std::uint16_t c_996 = is_eht ? 52u : 208u;
+
+    OfdmaRuPlan plan;
+    plan.subblock_codes.assign(static_cast<std::size_t>(n_sub20), c_empty242);
+    plan.total_users = 1;
+    plan.active_user_pos = 0;
+
+    if (ru_tones == 996) {
+        const int seg80 = std::clamp(ru_index, 0, std::max(0, n_sub20 / 4 - 1));
+        const int sb0 = seg80 * 4;
+        plan.subblock_codes[static_cast<std::size_t>(sb0)] = c_996;
+        for (int k = 1; k < 4 && sb0 + k < n_sub20; ++k) {
+            plan.subblock_codes[static_cast<std::size_t>(sb0 + k)] = c_empty_wide;
+        }
+        return plan;
+    }
+    if (ru_tones == 484) {
+        const int h40 = std::clamp(ru_index, 0, std::max(0, n_sub20 / 2 - 1));
+        const int sb0 = h40 * 2;
+        plan.subblock_codes[static_cast<std::size_t>(sb0)] = c_484;
+        if (sb0 + 1 < n_sub20) {
+            plan.subblock_codes[static_cast<std::size_t>(sb0 + 1)] = c_empty_wide;
+        }
+        return plan;
+    }
+    const int sb = std::clamp(ru_index, 0, n_sub20 - 1);
+    plan.subblock_codes[static_cast<std::size_t>(sb)] = c_242;
+    return plan;
+}
+
+OfdmaRuPlan build_narrow_ofdma_ru_plan(WifiBandwidth bw,
+                                       int n_sub20,
+                                       int ru_tones,
+                                       int ru_index,
+                                       bool is_eht) {
+    const std::uint16_t c_empty242 = is_eht ? 28u : 113u;
+    const std::uint16_t c_26 = 0u;
+    const std::uint16_t c_52 = 16u;
+    const std::uint16_t c_106 = is_eht ? 24u : 96u;
+
+    OfdmaRuPlan plan;
+    plan.subblock_codes.assign(static_cast<std::size_t>(n_sub20), c_empty242);
+    if (ru_tones == 106) {
+        const int clamped = std::clamp(ru_index, 0, 2 * n_sub20 - 1);
+        plan.subblock_codes[static_cast<std::size_t>(clamped / 2)] = c_106;
+        plan.total_users = 3;
+        plan.active_user_pos = ((clamped % 2) == 0) ? 0 : 2;
+        return plan;
+    }
+    if (ru_tones == 52) {
+        const int clamped = std::clamp(ru_index, 0, 4 * n_sub20 - 1);
+        const int local = clamped % 4;
+        plan.subblock_codes[static_cast<std::size_t>(clamped / 4)] = c_52;
+        plan.total_users = 5;
+        plan.active_user_pos = static_cast<std::size_t>((local < 2) ? local : (local + 1));
+        return plan;
+    }
+    int sb = 0;
+    int local = 0;
+    if (bw < WifiBandwidth::Bw80) {
+        const int clamped = std::clamp(ru_index, 0, 9 * n_sub20 - 1);
+        sb = clamped / 9;
+        local = clamped % 9;
+    } else {
+        const int clamped = std::clamp(ru_index, 0, 37 * (n_sub20 / 4) - 1);
+        const int seg_local = clamped % 37;
+        const int adj = (seg_local < 18) ? seg_local : (seg_local - 1);
+        sb = (clamped / 37) * 4 + (adj / 9);
+        local = adj % 9;
+    }
+    plan.subblock_codes[static_cast<std::size_t>(sb)] = c_26;
+    plan.total_users = 9;
+    plan.active_user_pos = static_cast<std::size_t>(local);
+    return plan;
+}
+
+} // namespace
+
 void append_crc4_and_tail(std::vector<std::uint8_t>& block, std::size_t info_len) {
     block.resize(info_len + 10, 0);
     const std::uint8_t crc4 = compute_sig_crc4(std::span<const std::uint8_t>(block.data(), info_len));
@@ -46,103 +134,40 @@ int encode_he_bw(WifiBandwidth bw) noexcept {
     return 0;
 }
 
-// Map IEEE Table 27-26 (HE 8-bit) / Table 36-34 (EHT 9-bit) RU Allocation subfields <-> (ru_tones, ru_index)
+int encode_he_eht_n_ltf_code(std::size_t n_ltf) noexcept {
+    if (n_ltf <= 1) return 0;
+    if (n_ltf <= 2) return 1;
+    if (n_ltf <= 4) return 2;
+    if (n_ltf <= 6) return 3;
+    return 4;
+}
+
+std::size_t decode_he_eht_n_ltf_code(int ltf_code) noexcept {
+    // IEEE Std 802.11ax-2021 Table 27-21 & IEEE P802.11be Table 36-33:
+    // 0 -> 1 LTF, 1 -> 2 LTF, 2 -> 4 LTF, 3 -> 6 LTF, 4 -> 8 LTF.
+    static constexpr std::array<std::size_t, 5> kNltf = {1, 2, 4, 6, 8};
+    if (ltf_code < 0 || ltf_code >= static_cast<int>(kNltf.size())) return 0;
+    return kNltf[static_cast<std::size_t>(ltf_code)];
+}
+
 OfdmaRuPlan build_ieee_ofdma_ru_plan(WifiBandwidth bw,
                                      int ru_tones,
                                      int ru_index,
                                      bool is_eht) {
-    // IEEE Table 27-26 (HE 8-bit): Empty242=113, EmptyWide=114, 9x26=0, 4x52+26=16, 2x106+26=96,
-    //                              RU242=192, RU484=200, RU996=208
-    // IEEE Table 36-34 (EHT 9-bit): Empty242=28, EmptyWide=29, 9x26=0, 4x52+26=16, 2x106+26=24,
-    //                               RU242=36, RU484=44, RU996=52
-    const std::uint16_t c_empty242 = is_eht ? 28u : 113u;
-    const std::uint16_t c_empty_wide = is_eht ? 29u : 114u;
-    const std::uint16_t c_26 = 0u;
-    const std::uint16_t c_52 = 16u;
-    const std::uint16_t c_106 = is_eht ? 24u : 96u;
-    const std::uint16_t c_242 = is_eht ? 36u : 192u;
-    const std::uint16_t c_484 = is_eht ? 44u : 200u;
-    const std::uint16_t c_996 = is_eht ? 52u : 208u;
-
     const int n_sub20 = std::max(1, static_cast<int>(bw) / 20);
-    OfdmaRuPlan plan;
-    plan.subblock_codes.assign(static_cast<std::size_t>(n_sub20), c_empty242);
-
     if (bw >= WifiBandwidth::Bw80 && ru_tones == 26 && (ru_index % 37) == 18) {
+        OfdmaRuPlan plan;
+        plan.subblock_codes.assign(static_cast<std::size_t>(n_sub20), is_eht ? 28u : 113u);
         const int seg80 = std::clamp(ru_index / 37, 0, n_sub20 / 4 - 1);
         plan.center26[static_cast<std::size_t>(seg80)] = 1u;
         plan.total_users = 1;
         plan.active_user_pos = 0;
         return plan;
     }
-
-    if (ru_tones == 996) {
-        const int seg80 = std::clamp(ru_index, 0, std::max(0, n_sub20 / 4 - 1));
-        const int sb0 = seg80 * 4;
-        plan.subblock_codes[static_cast<std::size_t>(sb0)] = c_996;
-        for (int k = 1; k < 4 && sb0 + k < n_sub20; ++k) {
-            plan.subblock_codes[static_cast<std::size_t>(sb0 + k)] = c_empty_wide;
-        }
-        plan.total_users = 1;
-        plan.active_user_pos = 0;
-        return plan;
+    if (ru_tones >= 242) {
+        return build_wide_ofdma_ru_plan(n_sub20, ru_tones, ru_index, is_eht);
     }
-    if (ru_tones == 484) {
-        const int h40 = std::clamp(ru_index, 0, std::max(0, n_sub20 / 2 - 1));
-        const int sb0 = h40 * 2;
-        plan.subblock_codes[static_cast<std::size_t>(sb0)] = c_484;
-        if (sb0 + 1 < n_sub20) {
-            plan.subblock_codes[static_cast<std::size_t>(sb0 + 1)] = c_empty_wide;
-        }
-        plan.total_users = 1;
-        plan.active_user_pos = 0;
-        return plan;
-    }
-    if (ru_tones == 242) {
-        const int sb = std::clamp(ru_index, 0, n_sub20 - 1);
-        plan.subblock_codes[static_cast<std::size_t>(sb)] = c_242;
-        plan.total_users = 1;
-        plan.active_user_pos = 0;
-        return plan;
-    }
-    if (ru_tones == 106) {
-        const int clamped = std::clamp(ru_index, 0, 2 * n_sub20 - 1);
-        const int sb = clamped / 2;
-        const int local = clamped % 2;
-        plan.subblock_codes[static_cast<std::size_t>(sb)] = c_106;
-        plan.total_users = 3;
-        plan.active_user_pos = (local == 0) ? 0 : 2;
-        return plan;
-    }
-    if (ru_tones == 52) {
-        const int clamped = std::clamp(ru_index, 0, 4 * n_sub20 - 1);
-        const int sb = clamped / 4;
-        const int local = clamped % 4;
-        plan.subblock_codes[static_cast<std::size_t>(sb)] = c_52;
-        plan.total_users = 5;
-        plan.active_user_pos = static_cast<std::size_t>((local < 2) ? local : (local + 1));
-        return plan;
-    }
-    // ru_tones == 26 (non-center)
-    int sb = 0;
-    int local = 0;
-    if (bw < WifiBandwidth::Bw80) {
-        const int clamped = std::clamp(ru_index, 0, 9 * n_sub20 - 1);
-        sb = clamped / 9;
-        local = clamped % 9;
-    } else {
-        const int n_seg80 = n_sub20 / 4;
-        const int clamped = std::clamp(ru_index, 0, 37 * n_seg80 - 1);
-        const int seg80 = clamped / 37;
-        const int seg_local = clamped % 37;
-        const int adj = (seg_local < 18) ? seg_local : (seg_local - 1);
-        sb = seg80 * 4 + (adj / 9);
-        local = adj % 9;
-    }
-    plan.subblock_codes[static_cast<std::size_t>(sb)] = c_26;
-    plan.total_users = 9;
-    plan.active_user_pos = static_cast<std::size_t>(local);
-    return plan;
+    return build_narrow_ofdma_ru_plan(bw, n_sub20, ru_tones, ru_index, is_eht);
 }
 
 SubblockUsersDesc describe_subblock_code(std::uint16_t code, bool is_eht) noexcept {
@@ -173,18 +198,9 @@ bool map_subblock_slot_to_ru(WifiBandwidth bw,
                              int& out_ru_tones,
                              int& out_ru_index) noexcept {
     out_ru_tones = sub_ru_tones;
-    if (sub_ru_tones == 996) {
-        out_ru_index = sb / 4;
-        return true;
-    }
-    if (sub_ru_tones == 484) {
-        out_ru_index = sb / 2;
-        return true;
-    }
-    if (sub_ru_tones == 242) {
-        out_ru_index = sb;
-        return true;
-    }
+    if (sub_ru_tones == 996) { out_ru_index = sb / 4; return true; }
+    if (sub_ru_tones == 484) { out_ru_index = sb / 2; return true; }
+    if (sub_ru_tones == 242) { out_ru_index = sb; return true; }
     if (sub_ru_tones == 106) {
         if (slot == 1) return false;
         out_ru_index = sb * 2 + ((slot == 0) ? 0 : 1);
@@ -202,8 +218,7 @@ bool map_subblock_slot_to_ru(WifiBandwidth bw,
         } else {
             const int seg80 = sb / 4;
             const int adj = (sb % 4) * 9 + static_cast<int>(slot);
-            const int seg_local = (adj < 18) ? adj : (adj + 1);
-            out_ru_index = seg80 * 37 + seg_local;
+            out_ru_index = seg80 * 37 + ((adj < 18) ? adj : (adj + 1));
         }
         return true;
     }
@@ -213,7 +228,6 @@ bool map_subblock_slot_to_ru(WifiBandwidth bw,
 void encode_user_blocks_bcc(const std::vector<std::vector<std::uint8_t>>& users,
                             std::size_t user_bits_len,
                             std::vector<std::uint8_t>& out_coded) {
-    // IEEE 802.11ax §27.3.11.8.4 / 802.11be §36.3.12.8.3: pair 2 User fields per BCC block!
     std::size_t u = 0;
     while (u + 2 <= users.size()) {
         std::vector<std::uint8_t> blk;

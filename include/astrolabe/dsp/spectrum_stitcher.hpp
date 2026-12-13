@@ -31,6 +31,7 @@ struct SegmentPsd {
     double center_freq_hz{0.0};
     double sample_rate_hz{0.0};
     double bin_spacing_hz{0.0};
+    double rbw_hz{0.0};
     // FFT-shifted PSD bins from [center - fs/2, center + fs/2) in dBm/RBW
     std::vector<float> power_dbm;
 };

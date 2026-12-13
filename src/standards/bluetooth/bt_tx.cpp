@@ -5,189 +5,207 @@
 #include <astrolabe/dsp/simd_ops.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace astrolabe::standards::bt_detail {
 
-Result<IdealBasebandWaveform> generate_bt_waveform(const ParameterMap& params) {
-    BtMode mode = BtMode::Ble1M;
+namespace {
+
+struct BtTxParams {
+    BtMode mode{BtMode::Ble1M};
+    BtPayloadPattern pat{BtPayloadPattern::Prbs9};
+    std::size_t payload_bytes{37};
+    double idle_us{150.0};
+    double fs_hz{8.0e6};
+    double sym_rate_hz{1.0e6};
+    bool whiten{false};
+};
+
+[[nodiscard]] bool is_ble_mode(BtMode mode) noexcept {
+    return mode == BtMode::Ble1M || mode == BtMode::Ble2M ||
+           mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8;
+}
+
+[[nodiscard]] Result<BtTxParams> parse_bt_tx_params(const ParameterMap& params) {
+    BtTxParams p;
     if (auto it = params.find("mode"); it != params.end()) {
         auto m = parse_bt_mode(it->second);
         if (!m) return std::unexpected(m.error());
-        mode = *m;
+        p.mode = *m;
     }
-
-    const BtPayloadPattern pat =
-        params.contains("payload") ? parse_payload_pattern(params.at("payload"))
-                                   : BtPayloadPattern::Prbs9;
-
-    std::size_t payload_bytes = 37;
+    p.pat = params.contains("payload") ? parse_payload_pattern(params.at("payload"))
+                                       : BtPayloadPattern::Prbs9;
     if (auto it = params.find("len"); it != params.end()) {
         auto r = parse_size(it->second);
         if (!r) return std::unexpected(r.error());
-        payload_bytes = *r;
+        p.payload_bytes = *r;
     }
-    const bool is_ble = (mode == BtMode::Ble1M || mode == BtMode::Ble2M ||
-                         mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8);
-    const std::size_t max_payload = is_ble ? 255u : 4096u;
-    if (payload_bytes == 0 || payload_bytes > max_payload) {
+    const bool ble = is_ble_mode(p.mode);
+    if (p.payload_bytes == 0 || p.payload_bytes > (ble ? 255u : 4096u)) {
         return make_error(ErrorCode::InvalidArgument,
-                          is_ble ? "BLE payload length must be 1..255 bytes"
-                                 : "Bluetooth payload length must be 1..4096 bytes");
+                          ble ? "BLE payload length must be 1..255 bytes"
+                              : "Bluetooth payload length must be 1..4096 bytes");
     }
-
-    double idle_us = 150.0;
     if (auto it = params.find("idle_us"); it != params.end()) {
         auto r = parse_double(it->second);
         if (!r) return std::unexpected(r.error());
-        idle_us = *r;
+        p.idle_us = *r;
     }
-    if (!std::isfinite(idle_us) || idle_us < 0.0 || idle_us > 100000.0) {
+    if (!std::isfinite(p.idle_us) || p.idle_us < 0.0 || p.idle_us > 100000.0) {
         return make_error(ErrorCode::InvalidArgument, "Bluetooth idle_us must be in [0, 100000]");
     }
-
-    const bool whiten =
-        params.contains("whiten") &&
-        (params.at("whiten") == "1" || to_upper(params.at("whiten")) == "TRUE");
-
-    const double default_fs = (mode == BtMode::Ble2M) ? 16e6 : 8e6;
-    double fs = default_fs;
+    p.whiten = params.contains("whiten") &&
+               (params.at("whiten") == "1" || to_upper(params.at("whiten")) == "TRUE");
+    p.sym_rate_hz = (p.mode == BtMode::Ble2M) ? 2.0e6 : 1.0e6;
+    p.fs_hz = (p.mode == BtMode::Ble2M) ? 16.0e6 : 8.0e6;
     if (auto it = params.find("srate"); it != params.end()) {
         auto r = parse_double(it->second);
         if (!r) return std::unexpected(r.error());
-        fs = *r;
+        p.fs_hz = *r;
     }
-
-    const double sym_rate = (mode == BtMode::Ble2M) ? 2e6 : 1e6;
-    if (!std::isfinite(fs) || fs < sym_rate * 4.0 || fs > 128e6) {
+    if (!std::isfinite(p.fs_hz) || p.fs_hz < p.sym_rate_hz * 4.0 || p.fs_hz > 128.0e6) {
         return make_error(ErrorCode::InvalidArgument,
                           "Bluetooth waveform sample rate must be in [4x symbol rate, 128 MSps]");
     }
-    // Synthesize on an exact integer-SPS grid first, then cubic-resample if fs is fractional
-    // (e.g. 15.36 / 30.72 / 61.44 MSps cellular-clocked USRP rates) so symbol timing never drifts.
-    const auto sps = std::max<std::size_t>(
-        8, static_cast<std::size_t>(std::ceil(fs / sym_rate - 1e-6)));
-    const double synth_fs = static_cast<double>(sps) * sym_rate;
+    return p;
+}
 
-    std::vector<ComplexF> active_iq;
-    const double occupied_bw = (mode == BtMode::Ble2M) ? 2e6 : 1e6;
+[[nodiscard]] std::vector<std::uint8_t> build_classic_access_and_header_bits() {
+    std::vector<std::uint8_t> hdr_bits;
+    hdr_bits.reserve(126);
+    append_bits_lsb(hdr_bits, 0xAu, 4);
+    append_bits_lsb(hdr_bits, 0x9E8B33C9A55A6B2DuLL, 64);
+    append_bits_lsb(hdr_bits, 0x5u, 4);
+    append_bits_lsb(hdr_bits, 0x2AAAAA55555555uLL, 54);
+    return hdr_bits;
+}
 
-    if (mode == BtMode::Ble1M || mode == BtMode::Ble2M ||
-        mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {
-        std::vector<std::uint8_t> pdu_bits;
-        const std::uint8_t pkt_type =
-            (pat == BtPayloadPattern::Prbs9)
-                ? 0x00u
-                : (pat == BtPayloadPattern::Rep11110000 ? 0x01u : 0x02u);
-        append_bits_lsb(pdu_bits, pkt_type, 8);
-        append_bits_lsb(pdu_bits, static_cast<std::uint8_t>(payload_bytes & 0xFFu), 8);
-        auto pay = generate_payload_bits(pat, payload_bytes);
-        pdu_bits.insert(pdu_bits.end(), pay.begin(), pay.end());
+[[nodiscard]] std::vector<ComplexF> synthesize_ble_burst(const BtTxParams& p, double synth_fs_hz) {
+    std::vector<std::uint8_t> pdu_bits;
+    const std::uint8_t pkt_type =
+        (p.pat == BtPayloadPattern::Prbs9)
+            ? 0x00u
+            : (p.pat == BtPayloadPattern::Rep11110000 ? 0x01u : 0x02u);
+    append_bits_lsb(pdu_bits, pkt_type, 8);
+    append_bits_lsb(pdu_bits, static_cast<std::uint8_t>(p.payload_bytes & 0xFFu), 8);
+    auto pay = generate_payload_bits(p.pat, p.payload_bytes);
+    pdu_bits.insert(pdu_bits.end(), pay.begin(), pay.end());
+    append_bits_msb(pdu_bits, compute_ble_crc24(pdu_bits), 24);
+    if (p.whiten) apply_bt_whitening(pdu_bits, 19);
 
-        const std::uint32_t crc24 = compute_ble_crc24(pdu_bits);
-        for (int b = 23; b >= 0; --b) {
-            pdu_bits.push_back(static_cast<std::uint8_t>((crc24 >> b) & 1u));
-        }
-        if (whiten) {
-            apply_bt_whitening(pdu_bits, 19);
-        }
-
-        std::vector<std::uint8_t> syms;
-        if (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {
-            syms = encode_ble_coded_symbols(pdu_bits, mode == BtMode::BleCodedS8);
-        } else {
-            const std::uint32_t access_addr = 0x71764129u;
-            const std::uint8_t preamble_byte = (access_addr & 1u) ? 0x55u : 0xAAu;
-            append_bits_lsb(syms, preamble_byte, 8);
-            if (mode == BtMode::Ble2M) {
-                append_bits_lsb(syms, preamble_byte, 8);
-            }
-            append_bits_lsb(syms, access_addr, 32);
-            syms.insert(syms.end(), pdu_bits.begin(), pdu_bits.end());
-        }
-
-        active_iq = modulate_gfsk(syms, sym_rate, synth_fs, 0.50, 0.5);
-    } else if (mode == BtMode::Br) {
-        std::vector<std::uint8_t> bits;
-        append_bits_lsb(bits, 0xAu, 4);
-        append_bits_lsb(bits, 0x9E8B33C9A55A6B2DuLL, 64);
-        append_bits_lsb(bits, 0x5u, 4);
-        append_bits_lsb(bits, 0x2AAAAA55555555uLL, 54);
-
-        auto pay = generate_payload_bits(pat, payload_bytes);
-        const std::uint16_t crc16 = compute_bt_crc16(pay);
-        append_bits_lsb(pay, crc16, 16);
-        if (whiten) {
-            apply_bt_whitening(pay, 10);
-        }
-        bits.insert(bits.end(), pay.begin(), pay.end());
-
-        active_iq = modulate_gfsk(bits, 1e6, synth_fs, 0.32, 0.5);
+    std::vector<std::uint8_t> syms;
+    if (p.mode == BtMode::BleCodedS2 || p.mode == BtMode::BleCodedS8) {
+        syms = encode_ble_coded_symbols(pdu_bits, p.mode == BtMode::BleCodedS8);
     } else {
-        std::vector<std::uint8_t> hdr_bits;
-        append_bits_lsb(hdr_bits, 0xAu, 4);
-        append_bits_lsb(hdr_bits, 0x9E8B33C9A55A6B2DuLL, 64);
-        append_bits_lsb(hdr_bits, 0x5u, 4);
-        append_bits_lsb(hdr_bits, 0x2AAAAA55555555uLL, 54);
-        auto gfsk_hdr = modulate_gfsk(hdr_bits, 1e6, synth_fs, 0.32, 0.5);
+        constexpr std::uint32_t kAccessAddr = 0x71764129u;
+        const std::uint8_t preamble_byte = (kAccessAddr & 1u) ? 0x55u : 0xAAu;
+        append_bits_lsb(syms, preamble_byte, 8);
+        if (p.mode == BtMode::Ble2M) append_bits_lsb(syms, preamble_byte, 8);
+        append_bits_lsb(syms, kAccessAddr, 32);
+        syms.insert(syms.end(), pdu_bits.begin(), pdu_bits.end());
+    }
+    return modulate_gfsk(syms, p.sym_rate_hz, synth_fs_hz, 0.50, 0.5);
+}
 
-        const std::size_t guard_samples = 5 * sps;
-        const auto pay_bits = generate_payload_bits(pat, payload_bytes);
-        const std::size_t bits_per_sym = (mode == BtMode::Edr2) ? 2 : 3;
+[[nodiscard]] std::vector<ComplexF> synthesize_br_burst(const BtTxParams& p, double synth_fs_hz) {
+    auto bits = build_classic_access_and_header_bits();
+    auto pay = generate_payload_bits(p.pat, p.payload_bytes);
+    // Append Classic BR CRC-16 MSB-first (b = 15..0) per Bluetooth Core Spec.
+    append_bits_msb(pay, compute_bt_crc16(pay), 16);
+    if (p.whiten) apply_bt_whitening(pay, 10);
+    bits.insert(bits.end(), pay.begin(), pay.end());
+    return modulate_gfsk(bits, 1.0e6, synth_fs_hz, 0.32, 0.5);
+}
 
-        std::vector<ComplexF> dpsk_syms;
-        dpsk_syms.reserve(11 + pay_bits.size() / bits_per_sym + 4);
-        double phase = 0.0;
-        dpsk_syms.emplace_back(1.0f, 0.0f);
+[[nodiscard]] std::vector<ComplexF> build_edr_dpsk_symbols(const BtTxParams& p) {
+    // Bluetooth Core Vol 2 Part B §6.6.2.2: 2-byte payload header + payload + CRC-16.
+    std::vector<std::uint8_t> dpsk_bits;
+    dpsk_bits.reserve((p.payload_bytes + 4) * 8);
+    const std::uint16_t pay_hdr =
+        static_cast<std::uint16_t>(0x0006u | ((p.payload_bytes & 0x3FFu) << 3u));
+    append_bits_lsb(dpsk_bits, pay_hdr, 16);
+    auto pay = generate_payload_bits(p.pat, p.payload_bytes);
+    dpsk_bits.insert(dpsk_bits.end(), pay.begin(), pay.end());
+    append_bits_msb(dpsk_bits, compute_bt_crc16(dpsk_bits), 16);
+    if (p.whiten) apply_bt_whitening(dpsk_bits, 10);
 
-        static constexpr std::array<int, 10> kSyncSteps = {1, -3, 3, -1, 1, 3, -3, -1, 3, -1};
-        for (int st : kSyncSteps) {
-            phase = wrap_pi(phase + static_cast<double>(st) * 0.25 * std::numbers::pi);
-            dpsk_syms.emplace_back(static_cast<float>(std::cos(phase)),
-                                   static_cast<float>(std::sin(phase)));
-        }
+    const std::size_t bits_per_sym = (p.mode == BtMode::Edr2) ? 2 : 3;
+    std::vector<ComplexF> syms;
+    syms.reserve(11 + (dpsk_bits.size() + bits_per_sym - 1) / bits_per_sym + 2);
+    double phase_rad = 0.0;
+    syms.emplace_back(1.0f, 0.0f);
+    for (int st : kEdrSyncSteps) {
+        phase_rad = wrap_pi(phase_rad + static_cast<double>(st) * 0.25 * std::numbers::pi);
+        syms.emplace_back(static_cast<float>(std::cos(phase_rad)),
+                          static_cast<float>(std::sin(phase_rad)));
+    }
+    for (std::size_t i = 0; i < dpsk_bits.size(); i += bits_per_sym) {
+        const std::uint8_t b0 = dpsk_bits[i];
+        const std::uint8_t b1 = (i + 1 < dpsk_bits.size()) ? dpsk_bits[i + 1] : 0u;
+        const std::uint8_t b2 = (i + 2 < dpsk_bits.size()) ? dpsk_bits[i + 2] : 0u;
+        const double dphi_rad = (p.mode == BtMode::Edr2) ? map_edr2_dphase_rad(b0, b1)
+                                                         : map_edr3_dphase_rad(b0, b1, b2);
+        phase_rad = wrap_pi(phase_rad + dphi_rad);
+        syms.emplace_back(static_cast<float>(std::cos(phase_rad)),
+                          static_cast<float>(std::sin(phase_rad)));
+    }
+    for (int t = 0; t < 2; ++t) {
+        phase_rad = wrap_pi(phase_rad + 0.25 * std::numbers::pi);
+        syms.emplace_back(static_cast<float>(std::cos(phase_rad)),
+                          static_cast<float>(std::sin(phase_rad)));
+    }
+    return syms;
+}
 
-        for (std::size_t i = 0; i < pay_bits.size(); i += bits_per_sym) {
-            const std::uint8_t b0 = pay_bits[i];
-            const std::uint8_t b1 = (i + 1 < pay_bits.size()) ? pay_bits[i + 1] : 0u;
-            const std::uint8_t b2 = (i + 2 < pay_bits.size()) ? pay_bits[i + 2] : 0u;
-            const double dphi = (mode == BtMode::Edr2) ? map_edr2_dphase(b0, b1)
-                                                       : map_edr3_dphase(b0, b1, b2);
-            phase = wrap_pi(phase + dphi);
-            dpsk_syms.emplace_back(static_cast<float>(std::cos(phase)),
-                                   static_cast<float>(std::sin(phase)));
-        }
+[[nodiscard]] std::vector<ComplexF> synthesize_edr_burst(const BtTxParams& p,
+                                                         std::size_t sps,
+                                                         double synth_fs_hz) {
+    auto gfsk_hdr = modulate_gfsk(build_classic_access_and_header_bits(), 1.0e6, synth_fs_hz, 0.32, 0.5);
+    const auto dpsk_syms = build_edr_dpsk_symbols(p);
+    std::vector<ComplexF> upsampled(dpsk_syms.size() * sps, ComplexF{0.0f, 0.0f});
+    const float gain_comp = std::sqrt(static_cast<float>(sps));
+    for (std::size_t k = 0; k < dpsk_syms.size(); ++k) upsampled[k * sps] = dpsk_syms[k] * gain_comp;
+    auto dpsk_iq = dsp::convolve_same_real_fir(upsampled, dsp::build_rrc_taps(sps, 0.4, 8));
 
-        for (int t = 0; t < 2; ++t) {
-            phase = wrap_pi(phase + 0.25 * std::numbers::pi);
-            dpsk_syms.emplace_back(static_cast<float>(std::cos(phase)),
-                                   static_cast<float>(std::sin(phase)));
-        }
-
-        std::vector<ComplexF> upsampled(dpsk_syms.size() * sps, ComplexF{0.0f, 0.0f});
-        const float gain_comp = std::sqrt(static_cast<float>(sps));
-        for (std::size_t k = 0; k < dpsk_syms.size(); ++k) {
-            upsampled[k * sps] = dpsk_syms[k] * gain_comp;
-        }
-        const auto rrc_taps = dsp::build_rrc_taps(sps, 0.4, 8);
-        auto dpsk_iq = dsp::convolve_same_real_fir(upsampled, rrc_taps);
-
-        const auto dp_stats = dsp::compute_power_stats_mw(dpsk_iq);
-        if (dp_stats.mean_mw > 1e-12) {
-            const float inv_rms = static_cast<float>(1.0 / std::sqrt(dp_stats.mean_mw));
-            for (auto& s : dpsk_iq) s *= inv_rms;
-        }
-
-        active_iq.reserve(gfsk_hdr.size() + guard_samples + dpsk_iq.size());
-        active_iq.insert(active_iq.end(), gfsk_hdr.begin(), gfsk_hdr.end());
-        active_iq.insert(active_iq.end(), guard_samples, ComplexF{0.0f, 0.0f});
-        active_iq.insert(active_iq.end(), dpsk_iq.begin(), dpsk_iq.end());
+    const auto dp_stats = dsp::compute_power_stats_mw(dpsk_iq);
+    if (dp_stats.mean_mw > 1e-12) {
+        const float inv_rms = static_cast<float>(1.0 / std::sqrt(dp_stats.mean_mw));
+        for (auto& s : dpsk_iq) s *= inv_rms;
     }
 
-    if (std::abs(fs - synth_fs) > 1.0) {
-        active_iq = resample_iq_cubic(active_iq, synth_fs, fs);
+    const std::size_t guard_samples = 5 * sps;
+    std::vector<ComplexF> out;
+    out.reserve(gfsk_hdr.size() + guard_samples + dpsk_iq.size());
+    out.insert(out.end(), gfsk_hdr.begin(), gfsk_hdr.end());
+    out.insert(out.end(), guard_samples, ComplexF{0.0f, 0.0f});
+    out.insert(out.end(), dpsk_iq.begin(), dpsk_iq.end());
+    return out;
+}
+
+} // namespace
+
+Result<IdealBasebandWaveform> generate_bt_waveform(const ParameterMap& params) {
+    auto p = parse_bt_tx_params(params);
+    if (!p) return std::unexpected(p.error());
+
+    // Synthesize on an exact integer-SPS grid first, then cubic-resample if fs is fractional.
+    const auto sps = std::max<std::size_t>(
+        8, static_cast<std::size_t>(std::ceil(p->fs_hz / p->sym_rate_hz - 1e-6)));
+    const double synth_fs_hz = static_cast<double>(sps) * p->sym_rate_hz;
+
+    std::vector<ComplexF> active_iq =
+        is_ble_mode(p->mode)
+            ? synthesize_ble_burst(*p, synth_fs_hz)
+            : (p->mode == BtMode::Br ? synthesize_br_burst(*p, synth_fs_hz)
+                                     : synthesize_edr_burst(*p, sps, synth_fs_hz));
+    if (std::abs(p->fs_hz - synth_fs_hz) > 1.0) {
+        active_iq = resample_iq_cubic(active_iq, synth_fs_hz, p->fs_hz);
     }
 
     const auto act_stats = dsp::compute_power_stats_mw(active_iq);
@@ -199,22 +217,20 @@ Result<IdealBasebandWaveform> generate_bt_waveform(const ParameterMap& params) {
     const double papr_db =
         10.0 * std::log10(std::max(1.0, norm_stats.peak_mw / std::max(1e-12, norm_stats.mean_mw)));
     const auto idle_samples =
-        static_cast<std::size_t>(std::max(0.0, std::round(idle_us * 1e-6 * fs)));
+        static_cast<std::size_t>(std::max(0.0, std::round(p->idle_us * 1e-6 * p->fs_hz)));
 
     IdealBasebandWaveform wf;
     wf.standard_name = "BLUETOOTH";
-    wf.description = "BT " + bt_mode_to_string(mode) + " compliant packet (" +
-                     std::to_string(payload_bytes) + "B)";
-    wf.sample_rate_hz = fs;
-    wf.occupied_bw_hz = occupied_bw;
+    wf.description = "BT " + bt_mode_to_string(p->mode) + " compliant packet (" +
+                     std::to_string(p->payload_bytes) + "B)";
+    wf.sample_rate_hz = p->fs_hz;
+    wf.occupied_bw_hz = (p->mode == BtMode::Ble2M) ? 2.0e6 : 1.0e6;
     wf.papr_db = papr_db;
     wf.num_channels = 1;
     wf.packet_samples = active_iq.size();
     wf.idle_samples = idle_samples;
     wf.samples = std::move(active_iq);
-    if (idle_samples > 0) {
-        wf.samples.insert(wf.samples.end(), idle_samples, ComplexF{0.0f, 0.0f});
-    }
+    if (idle_samples > 0) wf.samples.insert(wf.samples.end(), idle_samples, ComplexF{0.0f, 0.0f});
     return wf;
 }
 

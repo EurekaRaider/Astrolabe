@@ -30,6 +30,10 @@ namespace astrolabe {
     return (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
 }
 
+[[nodiscard]] inline char ascii_to_lower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
 [[nodiscard]] inline std::string_view trim_view(std::string_view sv) noexcept {
     std::size_t start = 0;
     while (start < sv.size() && is_ascii_space(sv[start])) {
@@ -51,6 +55,15 @@ namespace astrolabe {
     out.reserve(sv.size());
     for (char c : sv) {
         out.push_back(ascii_to_upper(c));
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::string to_lower(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        out.push_back(ascii_to_lower(c));
     }
     return out;
 }

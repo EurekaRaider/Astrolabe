@@ -3,11 +3,22 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
 
 namespace astrolabe::standards::wifi {
 
 namespace {
+
+// IEEE Std 802.11-2020 §17.3.5.6 Fig 17-8: K=7 BCC generator polynomials g0 = 133_8, g1 = 171_8.
+// Because our shift register shifts newest input bits into bit 0 (`reg = ((reg << 1) | bit) & 0x7F`),
+// bit k holds D^k, yielding bit-reversed tap masks 0b1101101 (0x6D) and 0b1001111 (0x4F).
+constexpr unsigned kBccTapG0 = 0x6Du;
+constexpr unsigned kBccTapG1 = 0x4Fu;
+constexpr int kViterbiStates = 64;
+constexpr int kViterbiInf = 1000000;
 
 std::size_t select_bcc_ncol(std::size_t n_sd) noexcept {
     // IEEE 802.11-2020 Table 19-7 / Table 21-15 & IEEE 802.11ax-2021 Table 27-32
@@ -42,6 +53,124 @@ std::size_t bcc_interleave_index(std::size_t k,
     return (j + n_cbps - rot_bits) % n_cbps;
 }
 
+std::vector<std::uint8_t> puncture_bcc_bits(const std::vector<std::uint8_t>& raw,
+                                            WifiCodeRate rate) {
+    std::vector<std::uint8_t> out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        bool keep = true;
+        if (rate == WifiCodeRate::R2_3) {
+            keep = ((i % 4) != 3);
+        } else if (rate == WifiCodeRate::R3_4) {
+            const std::size_t m = i % 6;
+            keep = (m == 0 || m == 1 || m == 2 || m == 5);
+        } else if (rate == WifiCodeRate::R5_6) {
+            const std::size_t m = i % 10;
+            keep = (m == 0 || m == 1 || m == 2 || m == 5 || m == 6 || m == 9);
+        }
+        if (keep) out.push_back(raw[i]);
+    }
+    return out;
+}
+
+// Depuncture coded bits into tri-state soft symbols {-1, 0 (erasure), +1}.
+std::vector<std::int8_t> depuncture_bcc_soft_pairs(std::span<const std::uint8_t> coded_bits,
+                                                   WifiCodeRate rate) {
+    const auto to_pm1 = [](std::uint8_t b) noexcept -> std::int8_t {
+        return (b & 1u) ? std::int8_t{1} : std::int8_t{-1};
+    };
+    std::vector<std::int8_t> depunc;
+    if (rate == WifiCodeRate::R1_2) {
+        const std::size_t even_len = (coded_bits.size() / 2) * 2;
+        depunc.resize(even_len);
+        for (std::size_t i = 0; i < even_len; ++i) depunc[i] = to_pm1(coded_bits[i]);
+        return depunc;
+    }
+    if (rate == WifiCodeRate::R2_3) {
+        depunc.reserve((coded_bits.size() / 3) * 4);
+        for (std::size_t i = 0; i + 3 <= coded_bits.size(); i += 3) {
+            depunc.insert(depunc.end(),
+                          {to_pm1(coded_bits[i]), to_pm1(coded_bits[i + 1]),
+                           to_pm1(coded_bits[i + 2]), std::int8_t{0}});
+        }
+        return depunc;
+    }
+    if (rate == WifiCodeRate::R3_4) {
+        depunc.reserve((coded_bits.size() / 4) * 6);
+        for (std::size_t i = 0; i + 4 <= coded_bits.size(); i += 4) {
+            depunc.insert(depunc.end(),
+                          {to_pm1(coded_bits[i]), to_pm1(coded_bits[i + 1]),
+                           to_pm1(coded_bits[i + 2]), std::int8_t{0}, std::int8_t{0},
+                           to_pm1(coded_bits[i + 3])});
+        }
+        return depunc;
+    }
+    depunc.reserve((coded_bits.size() / 6) * 10);
+    for (std::size_t i = 0; i + 6 <= coded_bits.size(); i += 6) {
+        depunc.insert(depunc.end(),
+                      {to_pm1(coded_bits[i]), to_pm1(coded_bits[i + 1]),
+                       to_pm1(coded_bits[i + 2]), std::int8_t{0}, std::int8_t{0},
+                       to_pm1(coded_bits[i + 3]), to_pm1(coded_bits[i + 4]), std::int8_t{0},
+                       std::int8_t{0}, to_pm1(coded_bits[i + 5])});
+    }
+    return depunc;
+}
+
+void viterbi_step_64(int r0,
+                     int r1,
+                     const std::array<int, kViterbiStates>& prev_metric,
+                     std::array<int, kViterbiStates>& next_metric,
+                     std::array<std::uint8_t, kViterbiStates>& step_prev,
+                     std::array<std::uint8_t, kViterbiStates>& step_bit) noexcept {
+    next_metric.fill(kViterbiInf);
+    for (int s = 0; s < kViterbiStates; ++s) {
+        const int base_m = prev_metric[static_cast<std::size_t>(s)];
+        if (base_m >= kViterbiInf) continue;
+        for (std::uint8_t b = 0; b <= 1; ++b) {
+            const auto reg = static_cast<unsigned>(((s << 1) | b) & 0x7Fu);
+            const int e0 = (std::popcount(reg & kBccTapG0) & 1) ? 1 : -1;
+            const int e1 = (std::popcount(reg & kBccTapG1) & 1) ? 1 : -1;
+            const int d0 = (r0 != 0 && r0 != e0) ? 1 : 0;
+            const int d1 = (r1 != 0 && r1 != e1) ? 1 : 0;
+            const auto ns = static_cast<std::size_t>(reg & 0x3Fu);
+            const int cand = base_m + d0 + d1;
+            if (cand < next_metric[ns]) {
+                next_metric[ns] = cand;
+                step_prev[ns] = static_cast<std::uint8_t>(s);
+                step_bit[ns] = b;
+            }
+        }
+    }
+}
+
+std::vector<std::uint8_t> viterbi_decode_soft_pairs(std::span<const std::int8_t> soft_pairs) {
+    const std::size_t n_steps = soft_pairs.size() / 2;
+    if (n_steps == 0) return {};
+
+    std::array<int, kViterbiStates> prev_metric{};
+    std::array<int, kViterbiStates> next_metric{};
+    prev_metric.fill(kViterbiInf);
+    prev_metric[0] = 0;
+
+    std::vector<std::array<std::uint8_t, kViterbiStates>> prev_state(n_steps);
+    std::vector<std::array<std::uint8_t, kViterbiStates>> dec_bit(n_steps);
+
+    for (std::size_t t = 0; t < n_steps; ++t) {
+        viterbi_step_64(soft_pairs[2 * t], soft_pairs[2 * t + 1], prev_metric, next_metric,
+                        prev_state[t], dec_bit[t]);
+        prev_metric = next_metric;
+    }
+
+    auto best_it = std::min_element(prev_metric.begin(), prev_metric.end());
+    auto cur = static_cast<std::size_t>(best_it - prev_metric.begin());
+    std::vector<std::uint8_t> out(n_steps);
+    for (std::size_t t = n_steps; t-- > 0;) {
+        out[t] = dec_bit[t][cur];
+        cur = prev_state[t][cur];
+    }
+    return out;
+}
+
 } // namespace
 
 std::uint32_t compute_fcs32(std::span<const std::uint8_t> bytes) noexcept {
@@ -60,9 +189,7 @@ std::uint8_t compute_sig_crc8(std::span<const std::uint8_t> bits) noexcept {
     for (std::uint8_t bit : bits) {
         const auto fb = static_cast<std::uint8_t>(((c >> 7) ^ (bit & 1u)) & 1u);
         c = static_cast<std::uint8_t>(c << 1);
-        if (fb) {
-            c ^= 0x07u;
-        }
+        if (fb) c ^= 0x07u;
     }
     return static_cast<std::uint8_t>(~c);
 }
@@ -76,9 +203,7 @@ std::uint16_t compute_11b_crc16(std::span<const std::uint8_t> bits) noexcept {
     for (std::uint8_t bit : bits) {
         const auto fb = static_cast<std::uint16_t>(((crc >> 15) ^ (bit & 1u)) & 1u);
         crc = static_cast<std::uint16_t>(crc << 1);
-        if (fb) {
-            crc ^= 0x1021u;
-        }
+        if (fb) crc ^= 0x1021u;
     }
     return static_cast<std::uint16_t>(~crc);
 }
@@ -95,217 +220,80 @@ void scramble_ofdm_bits(std::vector<std::uint8_t>& bits, std::uint8_t seed) noex
 std::vector<std::uint8_t> bcc_encode(std::span<const std::uint8_t> bits, WifiCodeRate rate) {
     std::vector<std::uint8_t> raw;
     raw.reserve(bits.size() * 2);
-    std::uint8_t reg = 0;
+    unsigned reg = 0;
     for (std::uint8_t bit : bits) {
-        reg = static_cast<std::uint8_t>(((reg << 1) | (bit & 1u)) & 0x7Fu);
-        const auto a =
-            static_cast<std::uint8_t>(std::popcount(static_cast<unsigned>(reg & 0x5Bu)) & 1u);
-        const auto b =
-            static_cast<std::uint8_t>(std::popcount(static_cast<unsigned>(reg & 0x79u)) & 1u);
-        raw.push_back(a);
-        raw.push_back(b);
+        reg = ((reg << 1) | (bit & 1u)) & 0x7Fu;
+        raw.push_back(static_cast<std::uint8_t>(std::popcount(reg & kBccTapG0) & 1));
+        raw.push_back(static_cast<std::uint8_t>(std::popcount(reg & kBccTapG1) & 1));
     }
-
     if (rate == WifiCodeRate::R1_2) {
         return raw;
     }
-
-    std::vector<std::uint8_t> out;
-    out.reserve(raw.size());
-    if (rate == WifiCodeRate::R2_3) {
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            if ((i % 4) != 3) out.push_back(raw[i]);
-        }
-    } else if (rate == WifiCodeRate::R3_4) {
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            const std::size_t m = i % 6;
-            if (m == 0 || m == 1 || m == 2 || m == 5) out.push_back(raw[i]);
-        }
-    } else {
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            const std::size_t m = i % 10;
-            if (m == 0 || m == 1 || m == 2 || m == 5 || m == 6 || m == 9) out.push_back(raw[i]);
-        }
-    }
-    return out;
+    return puncture_bcc_bits(raw, rate);
 }
 
 std::vector<std::uint8_t> bcc_viterbi_decode_r12(std::span<const std::uint8_t> coded_bits) {
-    const std::size_t n_steps = coded_bits.size() / 2;
-    if (n_steps == 0) return {};
-
-    constexpr int kNumStates = 64;
-    constexpr int kInf = 1000000;
-    std::array<int, kNumStates> prev_metric{};
-    std::array<int, kNumStates> next_metric{};
-    prev_metric.fill(kInf);
-    prev_metric[0] = 0;
-
-    std::vector<std::array<std::uint8_t, kNumStates>> prev_state(n_steps);
-    std::vector<std::array<std::uint8_t, kNumStates>> dec_bit(n_steps);
-
-    for (std::size_t t = 0; t < n_steps; ++t) {
-        const std::uint8_t r0 = coded_bits[2 * t] & 1u;
-        const std::uint8_t r1 = coded_bits[2 * t + 1] & 1u;
-        next_metric.fill(kInf);
-
-        for (int s = 0; s < kNumStates; ++s) {
-            if (prev_metric[static_cast<std::size_t>(s)] >= kInf) continue;
-            for (std::uint8_t b = 0; b <= 1; ++b) {
-                const auto reg = static_cast<std::uint8_t>(((s << 1) | b) & 0x7Fu);
-                const auto e0 = static_cast<std::uint8_t>(
-                    std::popcount(static_cast<unsigned>(reg & 0x5Bu)) & 1u);
-                const auto e1 = static_cast<std::uint8_t>(
-                    std::popcount(static_cast<unsigned>(reg & 0x79u)) & 1u);
-                const int dist = (r0 != e0 ? 1 : 0) + (r1 != e1 ? 1 : 0);
-                const int ns = reg & 0x3Fu;
-                const int cand = prev_metric[static_cast<std::size_t>(s)] + dist;
-                if (cand < next_metric[static_cast<std::size_t>(ns)]) {
-                    next_metric[static_cast<std::size_t>(ns)] = cand;
-                    prev_state[t][static_cast<std::size_t>(ns)] = static_cast<std::uint8_t>(s);
-                    dec_bit[t][static_cast<std::size_t>(ns)] = b;
-                }
-            }
-        }
-        prev_metric = next_metric;
-    }
-
-    const int best_s = static_cast<int>(
-        std::min_element(prev_metric.begin(), prev_metric.end()) - prev_metric.begin());
-    std::vector<std::uint8_t> out(n_steps);
-    int cur = best_s;
-    for (std::size_t t = n_steps; t-- > 0; ) {
-        out[t] = dec_bit[t][static_cast<std::size_t>(cur)];
-        cur = prev_state[t][static_cast<std::size_t>(cur)];
-    }
-    return out;
+    const auto soft = depuncture_bcc_soft_pairs(coded_bits, WifiCodeRate::R1_2);
+    return viterbi_decode_soft_pairs(soft);
 }
 
 std::vector<std::uint8_t> bcc_viterbi_decode(std::span<const std::uint8_t> coded_bits,
                                              WifiCodeRate rate) {
-    if (rate == WifiCodeRate::R1_2) {
-        return bcc_viterbi_decode_r12(coded_bits);
+    const auto soft = depuncture_bcc_soft_pairs(coded_bits, rate);
+    return viterbi_decode_soft_pairs(soft);
+}
+
+void bcc_interleave_symbol_into(std::span<const std::uint8_t> in_bits,
+                                std::size_t n_sd,
+                                std::size_t n_bpsc,
+                                std::size_t stream_idx,
+                                std::vector<std::uint8_t>& out) {
+    const std::size_t n_cbps = n_sd * n_bpsc;
+    if (n_sd == 0 || n_bpsc == 0 || in_bits.size() != n_cbps) {
+        out.assign(in_bits.begin(), in_bits.end());
+        return;
     }
-
-    // Depuncture into tri-state soft symbols {-1, 0 (erasure), +1} matching bcc_encode() patterns
-    std::vector<int> depunc;
-    const auto to_pm1 = [](std::uint8_t b) noexcept { return (b & 1u) ? 1 : -1; };
-    if (rate == WifiCodeRate::R2_3) {
-        depunc.reserve((coded_bits.size() / 3) * 4);
-        for (std::size_t i = 0; i + 3 <= coded_bits.size(); i += 3) {
-            depunc.push_back(to_pm1(coded_bits[i]));
-            depunc.push_back(to_pm1(coded_bits[i + 1]));
-            depunc.push_back(to_pm1(coded_bits[i + 2]));
-            depunc.push_back(0);
-        }
-    } else if (rate == WifiCodeRate::R3_4) {
-        depunc.reserve((coded_bits.size() / 4) * 6);
-        for (std::size_t i = 0; i + 4 <= coded_bits.size(); i += 4) {
-            depunc.push_back(to_pm1(coded_bits[i]));
-            depunc.push_back(to_pm1(coded_bits[i + 1]));
-            depunc.push_back(to_pm1(coded_bits[i + 2]));
-            depunc.push_back(0);
-            depunc.push_back(0);
-            depunc.push_back(to_pm1(coded_bits[i + 3]));
-        }
-    } else {
-        depunc.reserve((coded_bits.size() / 6) * 10);
-        for (std::size_t i = 0; i + 6 <= coded_bits.size(); i += 6) {
-            depunc.push_back(to_pm1(coded_bits[i]));
-            depunc.push_back(to_pm1(coded_bits[i + 1]));
-            depunc.push_back(to_pm1(coded_bits[i + 2]));
-            depunc.push_back(0);
-            depunc.push_back(0);
-            depunc.push_back(to_pm1(coded_bits[i + 3]));
-            depunc.push_back(to_pm1(coded_bits[i + 4]));
-            depunc.push_back(0);
-            depunc.push_back(0);
-            depunc.push_back(to_pm1(coded_bits[i + 5]));
-        }
+    const std::size_t n_col = select_bcc_ncol(n_sd);
+    out.resize(n_cbps);
+    for (std::size_t k = 0; k < n_cbps; ++k) {
+        const std::size_t r = bcc_interleave_index(k, n_sd, n_bpsc, n_col, stream_idx);
+        out[r] = in_bits[k] & 1u;
     }
-
-    const std::size_t n_steps = depunc.size() / 2;
-    if (n_steps == 0) return {};
-
-    constexpr int kNumStates = 64;
-    constexpr int kInf = 1000000;
-    std::array<int, kNumStates> prev_metric{};
-    std::array<int, kNumStates> next_metric{};
-    prev_metric.fill(kInf);
-    prev_metric[0] = 0;
-
-    std::vector<std::array<std::uint8_t, kNumStates>> prev_state(n_steps);
-    std::vector<std::array<std::uint8_t, kNumStates>> dec_bit(n_steps);
-
-    for (std::size_t t = 0; t < n_steps; ++t) {
-        const int r0 = depunc[2 * t];
-        const int r1 = depunc[2 * t + 1];
-        next_metric.fill(kInf);
-
-        for (int s = 0; s < kNumStates; ++s) {
-            if (prev_metric[static_cast<std::size_t>(s)] >= kInf) continue;
-            for (std::uint8_t b = 0; b <= 1; ++b) {
-                const auto reg = static_cast<std::uint8_t>(((s << 1) | b) & 0x7Fu);
-                const int e0 =
-                    (std::popcount(static_cast<unsigned>(reg & 0x5Bu)) & 1u) ? 1 : -1;
-                const int e1 =
-                    (std::popcount(static_cast<unsigned>(reg & 0x79u)) & 1u) ? 1 : -1;
-                const int d0 = (r0 != 0 && r0 != e0) ? 1 : 0;
-                const int d1 = (r1 != 0 && r1 != e1) ? 1 : 0;
-                const int ns = reg & 0x3Fu;
-                const int cand = prev_metric[static_cast<std::size_t>(s)] + d0 + d1;
-                if (cand < next_metric[static_cast<std::size_t>(ns)]) {
-                    next_metric[static_cast<std::size_t>(ns)] = cand;
-                    prev_state[t][static_cast<std::size_t>(ns)] = static_cast<std::uint8_t>(s);
-                    dec_bit[t][static_cast<std::size_t>(ns)] = b;
-                }
-            }
-        }
-        prev_metric = next_metric;
-    }
-
-    const int best_s = static_cast<int>(
-        std::min_element(prev_metric.begin(), prev_metric.end()) - prev_metric.begin());
-    std::vector<std::uint8_t> out(n_steps);
-    int cur = best_s;
-    for (std::size_t t = n_steps; t-- > 0; ) {
-        out[t] = dec_bit[t][static_cast<std::size_t>(cur)];
-        cur = prev_state[t][static_cast<std::size_t>(cur)];
-    }
-    return out;
 }
 
 std::vector<std::uint8_t> bcc_interleave_symbol(std::span<const std::uint8_t> in_bits,
                                                 std::size_t n_sd,
                                                 std::size_t n_bpsc,
                                                 std::size_t stream_idx) {
+    std::vector<std::uint8_t> out;
+    bcc_interleave_symbol_into(in_bits, n_sd, n_bpsc, stream_idx, out);
+    return out;
+}
+
+void bcc_deinterleave_symbol_into(std::span<const std::uint8_t> in_bits,
+                                  std::size_t n_sd,
+                                  std::size_t n_bpsc,
+                                  std::size_t stream_idx,
+                                  std::vector<std::uint8_t>& out) {
     const std::size_t n_cbps = n_sd * n_bpsc;
     if (n_sd == 0 || n_bpsc == 0 || in_bits.size() != n_cbps) {
-        return std::vector<std::uint8_t>(in_bits.begin(), in_bits.end());
+        out.assign(in_bits.begin(), in_bits.end());
+        return;
     }
     const std::size_t n_col = select_bcc_ncol(n_sd);
-    std::vector<std::uint8_t> out(n_cbps, 0);
+    out.resize(n_cbps);
     for (std::size_t k = 0; k < n_cbps; ++k) {
         const std::size_t r = bcc_interleave_index(k, n_sd, n_bpsc, n_col, stream_idx);
-        out[r] = in_bits[k] & 1u;
+        out[k] = in_bits[r] & 1u;
     }
-    return out;
 }
 
 std::vector<std::uint8_t> bcc_deinterleave_symbol(std::span<const std::uint8_t> in_bits,
                                                   std::size_t n_sd,
                                                   std::size_t n_bpsc,
                                                   std::size_t stream_idx) {
-    const std::size_t n_cbps = n_sd * n_bpsc;
-    if (n_sd == 0 || n_bpsc == 0 || in_bits.size() != n_cbps) {
-        return std::vector<std::uint8_t>(in_bits.begin(), in_bits.end());
-    }
-    const std::size_t n_col = select_bcc_ncol(n_sd);
-    std::vector<std::uint8_t> out(n_cbps, 0);
-    for (std::size_t k = 0; k < n_cbps; ++k) {
-        const std::size_t r = bcc_interleave_index(k, n_sd, n_bpsc, n_col, stream_idx);
-        out[k] = in_bits[r] & 1u;
-    }
+    std::vector<std::uint8_t> out;
+    bcc_deinterleave_symbol_into(in_bits, n_sd, n_bpsc, stream_idx, out);
     return out;
 }
 
@@ -354,9 +342,7 @@ void stream_deparse_symbol(
         return;
     }
     for (std::size_t ss = 0; ss < n_sts; ++ss) {
-        if (stream_bits[ss].size() < per_stream) {
-            return;
-        }
+        if (stream_bits[ss].size() < per_stream) return;
     }
     if (n_sts == 1) {
         std::copy_n(stream_bits[0].begin(), per_stream, out_sym_coded_bits.begin());
@@ -374,6 +360,5 @@ void stream_deparse_symbol(
         }
     }
 }
-
 
 } // namespace astrolabe::standards::wifi

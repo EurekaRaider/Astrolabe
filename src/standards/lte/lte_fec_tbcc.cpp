@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <limits>
+#include <span>
 #include <vector>
 
 namespace astrolabe::standards::lte {
@@ -18,7 +19,8 @@ constexpr std::array<std::size_t, 32> kTbccColPerm{{
     0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
 }};
 
-std::array<std::uint8_t, 3> tbcc_branch_bits(std::uint8_t state, std::uint8_t input_bit) noexcept {
+[[nodiscard]] std::array<std::uint8_t, 3> tbcc_branch_bits(std::uint8_t state,
+                                                           std::uint8_t input_bit) noexcept {
     const auto reg = static_cast<std::uint8_t>(((input_bit & 1u) << 6u) | (state & 0x3Fu));
     auto parity7 = [](std::uint8_t v) noexcept -> std::uint8_t {
         v ^= static_cast<std::uint8_t>(v >> 4u);
@@ -33,11 +35,11 @@ std::array<std::uint8_t, 3> tbcc_branch_bits(std::uint8_t state, std::uint8_t in
     };
 }
 
-std::uint8_t tbcc_next_state(std::uint8_t state, std::uint8_t input_bit) noexcept {
+[[nodiscard]] std::uint8_t tbcc_next_state(std::uint8_t state, std::uint8_t input_bit) noexcept {
     return static_cast<std::uint8_t>(((state >> 1u) | ((input_bit & 1u) << 5u)) & 0x3Fu);
 }
 
-std::vector<int> build_subblock_interleaver_map(std::size_t d_len) {
+[[nodiscard]] std::vector<int> build_subblock_interleaver_map(std::size_t d_len) {
     constexpr std::size_t kCols = 32;
     const std::size_t rows = (d_len + kCols - 1) / kCols;
     const std::size_t total = rows * kCols;

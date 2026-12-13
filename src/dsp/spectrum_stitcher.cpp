@@ -4,9 +4,230 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <span>
+#include <utility>
+#include <vector>
 
 namespace astrolabe::dsp {
+
+namespace {
+
+constexpr double kMaxStitchSpanHz = 10.0e9;
+constexpr double kMaxStitchedBins = 1048576.0;
+constexpr std::size_t kMaxSegments = 256;
+
+[[nodiscard]] bool validate_planner_inputs(double center_freq_hz,
+                                           double total_span_hz,
+                                           double hw_usable_flat_bw_hz,
+                                           double hw_max_sample_rate_hz,
+                                           double target_rbw_hz) noexcept {
+    return std::isfinite(center_freq_hz) && std::isfinite(total_span_hz) &&
+           std::isfinite(hw_usable_flat_bw_hz) && std::isfinite(hw_max_sample_rate_hz) &&
+           std::isfinite(target_rbw_hz) && total_span_hz > 0.0 &&
+           total_span_hz <= kMaxStitchSpanHz && hw_usable_flat_bw_hz > 0.0 &&
+           hw_max_sample_rate_hz > 0.0 && hw_usable_flat_bw_hz <= hw_max_sample_rate_hz &&
+           target_rbw_hz > 0.0;
+}
+
+[[nodiscard]] std::size_t compute_planned_total_bins(double total_span_hz,
+                                                     double df_hz,
+                                                     double desired_fs_hz,
+                                                     std::size_t num_segments) noexcept {
+    const auto half_bins = static_cast<std::size_t>(
+        std::max(1.0, std::ceil(0.5 * total_span_hz / df_hz - 1e-9)));
+    const std::size_t symmetric_bins = 2 * half_bins + 1;
+    const double total_nyquist_hz = static_cast<double>(num_segments) * desired_fs_hz;
+    if (total_nyquist_hz + 0.25 * df_hz < static_cast<double>(symmetric_bins) * df_hz) {
+        return std::max<std::size_t>(1, 2 * half_bins);
+    }
+    return symmetric_bins;
+}
+
+void build_periodic_hann_window(std::size_t len,
+                                std::vector<float>& win_out,
+                                double& norm_out) {
+    win_out.resize(len);
+    double win_sum = 0.0;
+    for (std::size_t i = 0; i < len; ++i) {
+        const float w =
+            (len > 1)
+                ? (0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
+                                           static_cast<float>(i) / static_cast<float>(len))))
+                : 1.0f;
+        win_out[i] = w;
+        win_sum += static_cast<double>(w);
+    }
+    norm_out = 1.0 / std::max(1e-18, win_sum * win_sum);
+}
+
+double prepare_welch_frame(std::span<const ComplexF> calibrated_iq,
+                           std::size_t start,
+                           std::size_t fft_size,
+                           std::span<const float> full_win,
+                           double full_norm,
+                           std::vector<ComplexF>& frame_win) {
+    const std::size_t avail =
+        start < calibrated_iq.size() ? std::min(fft_size, calibrated_iq.size() - start) : 0;
+    if (avail == fft_size) {
+        apply_real_window(calibrated_iq.subspan(start, fft_size), full_win, frame_win);
+        return full_norm;
+    }
+
+    std::fill(frame_win.begin(), frame_win.end(), ComplexF{0.0f, 0.0f});
+    if (avail == 0) {
+        return full_norm;
+    }
+    std::vector<float> short_win;
+    double short_norm = full_norm;
+    build_periodic_hann_window(avail, short_win, short_norm);
+    apply_real_window(calibrated_iq.subspan(start, avail), short_win,
+                      std::span<ComplexF>(frame_win.data(), avail));
+    return short_norm;
+}
+
+[[nodiscard]] Result<void> finalize_shifted_psd_dbm(std::span<const double> accum_mw,
+                                                    std::size_t num_frames,
+                                                    std::vector<float>& out_dbm) {
+    const std::size_t fft_size = accum_mw.size();
+    const std::size_t half = fft_size / 2;
+    const double inv_frames = 1.0 / static_cast<double>(num_frames);
+    out_dbm.resize(fft_size);
+    for (std::size_t k = 0; k < fft_size; ++k) {
+        if (!std::isfinite(accum_mw[k])) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in PSD input");
+        }
+        const std::size_t shifted_idx = (k + half) % fft_size;
+        const double p_mw = std::max(1e-20, accum_mw[k] * inv_frames);
+        out_dbm[shifted_idx] = static_cast<float>(10.0 * std::log10(p_mw));
+    }
+    return {};
+}
+
+[[nodiscard]] Result<void> validate_stitch_inputs(const SpectrumSegmentPlan& plan,
+                                                  const std::vector<SegmentPsd>& segments) {
+    if (plan.segments.empty() || segments.size() != plan.segments.size() ||
+        !std::isfinite(plan.bin_spacing_hz) || plan.bin_spacing_hz <= 0.0 ||
+        !std::isfinite(plan.total_span_hz) || plan.total_span_hz <= 0.0 ||
+        !std::isfinite(plan.start_freq_hz) || !std::isfinite(plan.rbw_hz) ||
+        plan.rbw_hz < 0.0 || (plan.total_span_hz / plan.bin_spacing_hz) > kMaxStitchedBins) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid SpectrumSegmentPlan or mismatched segment PSD count");
+    }
+
+    for (std::size_t s = 0; s < segments.size(); ++s) {
+        const auto& spec = plan.segments[s];
+        const auto& psd = segments[s];
+        if (psd.power_dbm.empty() || !std::isfinite(psd.bin_spacing_hz) ||
+            psd.bin_spacing_hz <= 0.0 || !std::isfinite(psd.center_freq_hz) ||
+            !std::isfinite(psd.sample_rate_hz) || psd.sample_rate_hz <= 0.0 ||
+            !std::isfinite(psd.rbw_hz) || psd.rbw_hz < 0.0 ||
+            !std::isfinite(spec.keep_start_freq_hz) || !std::isfinite(spec.keep_end_freq_hz) ||
+            spec.keep_end_freq_hz < spec.keep_start_freq_hz) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Invalid segment specification or PSD metadata in spectrum stitch");
+        }
+        for (float val_dbm : psd.power_dbm) {
+            if (!std::isfinite(val_dbm)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "Non-finite bin value in segment PSD");
+            }
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] Result<std::size_t> resolve_stitch_total_bins(
+    const SpectrumSegmentPlan& plan,
+    const std::vector<SegmentPsd>& segments) {
+    const double df_hz = plan.bin_spacing_hz;
+    double max_keep_end_hz = plan.segments.front().keep_end_freq_hz;
+    double max_psd_freq_hz = -1.0e300;
+    for (std::size_t s = 0; s < segments.size(); ++s) {
+        max_keep_end_hz = std::max(max_keep_end_hz, plan.segments[s].keep_end_freq_hz);
+        const auto& psd = segments[s];
+        const double seg_start_hz = psd.center_freq_hz - 0.5 * psd.sample_rate_hz;
+        const double seg_max_hz =
+            seg_start_hz + static_cast<double>(psd.power_dbm.size() - 1) * psd.bin_spacing_hz;
+        max_psd_freq_hz = std::max(max_psd_freq_hz, seg_max_hz);
+    }
+
+    const double span_hz = max_keep_end_hz - plan.start_freq_hz;
+    if (!std::isfinite(span_hz) || span_hz < -0.5 * df_hz ||
+        (span_hz / df_hz) > (kMaxStitchedBins + 2.0)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Segment keep bounds do not match stitched trace start frequency");
+    }
+
+    auto total_bins = static_cast<std::size_t>(
+        std::max<long long>(1, std::llround(span_hz / df_hz) + 1));
+    const double last_bin_hz = plan.start_freq_hz + static_cast<double>(total_bins - 1) * df_hz;
+    if (total_bins > 1 && last_bin_hz > max_psd_freq_hz + 0.25 * df_hz &&
+        (last_bin_hz - df_hz) <= max_psd_freq_hz + 0.25 * df_hz) {
+        --total_bins;
+    }
+    return total_bins;
+}
+
+[[nodiscard]] Result<void> splice_single_segment(const SegmentSpec& spec,
+                                                 const SegmentPsd& psd,
+                                                 SpectrumTrace& trace,
+                                                 std::vector<std::uint8_t>& covered) {
+    const double df_hz = trace.bin_spacing_hz;
+    const double tol_hz = 1e-6 * df_hz;
+    const std::size_t total_bins = trace.power_dbm.size();
+    const double b_lo_f = std::floor((spec.keep_start_freq_hz - trace.start_freq_hz) / df_hz);
+    const double b_hi_f = std::ceil((spec.keep_end_freq_hz - trace.start_freq_hz) / df_hz);
+    if (!std::isfinite(b_lo_f) || !std::isfinite(b_hi_f) ||
+        b_hi_f < 0.0 || b_lo_f >= static_cast<double>(total_bins)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Segment keep frequency window lies outside stitched trace");
+    }
+
+    const auto b_lo = static_cast<std::size_t>(std::max(0.0, b_lo_f));
+    const auto b_hi =
+        static_cast<std::size_t>(std::min(static_cast<double>(total_bins - 1), b_hi_f));
+    const double seg_start_freq_hz = psd.center_freq_hz - 0.5 * psd.sample_rate_hz;
+    const std::size_t seg_n = psd.power_dbm.size();
+
+    for (std::size_t b = b_lo; b <= b_hi; ++b) {
+        const double f_hz = trace.start_freq_hz + static_cast<double>(b) * df_hz;
+        if (f_hz < spec.keep_start_freq_hz - tol_hz || f_hz > spec.keep_end_freq_hz + tol_hz) {
+            continue;
+        }
+        const double raw_idx = (f_hz - seg_start_freq_hz) / psd.bin_spacing_hz;
+        if (!std::isfinite(raw_idx) || raw_idx < -0.5 ||
+            raw_idx > static_cast<double>(seg_n) - 0.5) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Segment PSD frequency span does not cover planned keep range");
+        }
+        const long long seg_idx = std::llround(raw_idx);
+        if (seg_idx < 0 || static_cast<std::size_t>(seg_idx) >= seg_n) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Segment PSD bin index out of bounds during stitch");
+        }
+        trace.power_dbm[b] = psd.power_dbm[static_cast<std::size_t>(seg_idx)];
+        covered[b] = 1u;
+    }
+    return {};
+}
+
+[[nodiscard]] double resolve_stitched_rbw_hz(const SpectrumSegmentPlan& plan,
+                                             const std::vector<SegmentPsd>& segments) noexcept {
+    double eff_rbw_hz = (segments.size() == 1 && segments[0].rbw_hz > 0.0)
+                            ? segments[0].rbw_hz
+                            : plan.rbw_hz;
+    for (const auto& psd : segments) {
+        if (psd.rbw_hz > eff_rbw_hz) {
+            eff_rbw_hz = psd.rbw_hz;
+        }
+    }
+    return eff_rbw_hz;
+}
+
+} // namespace
 
 Result<SpectrumSegmentPlan> SegmentedSpectrumStitcher::plan_segments(
     double center_freq_hz,
@@ -14,66 +235,62 @@ Result<SpectrumSegmentPlan> SegmentedSpectrumStitcher::plan_segments(
     double hw_usable_flat_bw_hz,
     double hw_max_sample_rate_hz,
     double target_rbw_hz) {
-    if (!std::isfinite(center_freq_hz) || !std::isfinite(total_span_hz) ||
-        !std::isfinite(hw_usable_flat_bw_hz) || !std::isfinite(hw_max_sample_rate_hz) ||
-        !std::isfinite(target_rbw_hz) || total_span_hz <= 0.0 || total_span_hz > 10.0e9 ||
-        hw_usable_flat_bw_hz <= 0.0 || hw_max_sample_rate_hz <= 0.0 ||
-        hw_usable_flat_bw_hz > hw_max_sample_rate_hz || target_rbw_hz <= 0.0) {
+    if (!validate_planner_inputs(center_freq_hz, total_span_hz, hw_usable_flat_bw_hz,
+                                 hw_max_sample_rate_hz, target_rbw_hz)) {
         return make_error(ErrorCode::InvalidArgument,
                           "Invalid span/bandwidth parameters for spectrum stitching");
     }
 
-    // Effective segment sample rate must cover usable flat BW with margin for anti-aliasing
-    const double desired_fs = std::min(hw_max_sample_rate_hz,
-                                       std::max(hw_usable_flat_bw_hz * 1.25,
-                                                std::min(total_span_hz * 1.25, hw_max_sample_rate_hz)));
-
-    // Choose power-of-2 FFT size so Hann window ENBW (~1.5 * df) approximates target_rbw_hz
-    // (clamp in double BEFORE casting to size_t or calling std::bit_ceil to prevent UB!)
-    const double ideal_n = 1.5 * desired_fs / target_rbw_hz;
+    const double desired_fs_hz = std::min(
+        hw_max_sample_rate_hz,
+        std::max(hw_usable_flat_bw_hz * 1.25,
+                 std::min(total_span_hz * 1.25, hw_max_sample_rate_hz)));
+    const double ideal_n = 1.5 * desired_fs_hz / target_rbw_hz;
     const auto clamped_n = static_cast<std::size_t>(std::clamp(ideal_n, 256.0, 32768.0));
     const std::size_t fft_size = std::bit_ceil(clamped_n);
-    const double df = desired_fs / static_cast<double>(fft_size);
+    const double df_hz = desired_fs_hz / static_cast<double>(fft_size);
 
     const double num_seg_f = std::max(1.0, std::ceil(total_span_hz / hw_usable_flat_bw_hz));
-    if (num_seg_f > 256.0 || (total_span_hz / df) > 1048576.0) {
+    if (num_seg_f > static_cast<double>(kMaxSegments) ||
+        (total_span_hz / df_hz) > kMaxStitchedBins) {
         return make_error(ErrorCode::InvalidArgument,
                           "Requested stitched spectrum span/RBW exceeds maximum bin/segment limit");
     }
     const auto num_segments = static_cast<std::size_t>(num_seg_f);
+    const std::size_t total_bins =
+        compute_planned_total_bins(total_span_hz, df_hz, desired_fs_hz, num_segments);
 
     SpectrumSegmentPlan plan;
     plan.center_freq_hz = center_freq_hz;
     plan.total_span_hz = total_span_hz;
-    plan.start_freq_hz = center_freq_hz - 0.5 * total_span_hz;
-    plan.bin_spacing_hz = df;
-    plan.rbw_hz = 1.5 * df; // Hann ENBW
+    plan.start_freq_hz =
+        center_freq_hz - std::floor(0.5 * static_cast<double>(total_bins)) * df_hz;
+    plan.bin_spacing_hz = df_hz;
+    plan.rbw_hz = 1.5 * df_hz;
     plan.fft_size = fft_size;
     plan.segments.reserve(num_segments);
 
-    const double slice_bw = total_span_hz / static_cast<double>(num_segments);
-    const double inband_half_approx = total_span_hz / 6.0; // Heuristic for 3x-BW SEM shoulders
+    const double grid_span_hz = static_cast<double>(total_bins - 1) * df_hz;
+    const double slice_bw_hz = grid_span_hz / static_cast<double>(num_segments);
+    const double inband_half_hz = total_span_hz / 6.0;
 
     for (std::size_t i = 0; i < num_segments; ++i) {
-        const double keep_lo = plan.start_freq_hz + static_cast<double>(i) * slice_bw;
-        const double keep_hi =
-            (i + 1 == num_segments) ? (plan.start_freq_hz + total_span_hz) : (keep_lo + slice_bw);
-        const double raw_center = 0.5 * (keep_lo + keep_hi);
-        // Snap segment LO to exact integer multiple of df relative to plan.center_freq_hz
-        // for mathematically exact bin-to-bin alignment!
-        const double snapped_offset = std::round((raw_center - center_freq_hz) / df) * df;
-        const double seg_center = center_freq_hz + snapped_offset;
+        const double keep_lo_hz = plan.start_freq_hz + static_cast<double>(i) * slice_bw_hz;
+        const double keep_hi_hz = (i + 1 == num_segments) ? (plan.start_freq_hz + grid_span_hz)
+                                                          : (keep_lo_hz + slice_bw_hz);
+        const double raw_center_hz = 0.5 * (keep_lo_hz + keep_hi_hz);
+        const double snapped_offset_hz = std::round((raw_center_hz - center_freq_hz) / df_hz) * df_hz;
+        const double seg_center_hz = center_freq_hz + snapped_offset_hz;
 
-        SegmentSpec spec;
-        spec.center_freq_hz = seg_center;
-        spec.sample_rate_hz = desired_fs;
-        spec.keep_start_freq_hz = keep_lo;
-        spec.keep_end_freq_hz = keep_hi;
-        spec.is_outer_shoulder = (std::abs(seg_center - center_freq_hz) >
-                                  (inband_half_approx + 0.5 * slice_bw));
-        plan.segments.push_back(spec);
+        plan.segments.push_back(SegmentSpec{
+            .center_freq_hz = seg_center_hz,
+            .sample_rate_hz = desired_fs_hz,
+            .keep_start_freq_hz = keep_lo_hz,
+            .keep_end_freq_hz = keep_hi_hz,
+            .is_outer_shoulder =
+                std::abs(seg_center_hz - center_freq_hz) > (inband_half_hz + 0.5 * slice_bw_hz),
+        });
     }
-
     return plan;
 }
 
@@ -89,19 +306,9 @@ Result<SegmentPsd> SegmentedSpectrumStitcher::compute_segment_psd_dbm(
         return make_error(ErrorCode::InvalidArgument, "Invalid inputs to compute_segment_psd_dbm");
     }
 
-    // Build periodic Hann window and coherent gain normalization.
-    // For Hann window, ENBW = 1.5*df and sum(w^2) = 3N/8, so 1.5 / (N * sum(w^2)) == 1 / (sum(w))^2,
-    // which yields exact CW tone power in mW AND exact noise power per RBW bin simultaneously.
-    std::vector<float> win(fft_size);
-    double win_sum = 0.0;
-    for (std::size_t i = 0; i < fft_size; ++i) {
-        const float w =
-            0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
-                                    static_cast<float>(fft_size)));
-        win[i] = w;
-        win_sum += static_cast<double>(w);
-    }
-    const double norm = 1.0 / (win_sum * win_sum);
+    std::vector<float> full_win;
+    double full_norm = 1.0;
+    build_periodic_hann_window(fft_size, full_win, full_norm);
 
     const std::size_t hop = fft_size / 2;
     const std::size_t num_frames =
@@ -112,30 +319,8 @@ Result<SegmentPsd> SegmentedSpectrumStitcher::compute_segment_psd_dbm(
     std::vector<ComplexF> frame_out(fft_size);
 
     for (std::size_t f = 0; f < num_frames; ++f) {
-        const std::size_t start = f * hop;
-        const std::size_t avail =
-            start < calibrated_iq.size() ? std::min(fft_size, calibrated_iq.size() - start) : 0;
-        double frame_norm = norm;
-        if (avail == fft_size) {
-            apply_real_window(calibrated_iq.subspan(start, fft_size), win, frame_win);
-        } else {
-            // Short burst (< fft_size): apply an avail-point Hann window directly over the
-            // active samples and normalize by its exact coherent gain before zero-padding!
-            std::fill(frame_win.begin(), frame_win.end(), ComplexF{0.0f, 0.0f});
-            if (avail > 0) {
-                double short_sum = 0.0;
-                for (std::size_t i = 0; i < avail; ++i) {
-                    const float w = (avail > 1)
-                                        ? (0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
-                                                                   static_cast<float>(i) /
-                                                                   static_cast<float>(avail))))
-                                        : 1.0f;
-                    frame_win[i] = calibrated_iq[start + i] * w;
-                    short_sum += static_cast<double>(w);
-                }
-                frame_norm = 1.0 / std::max(1e-18, short_sum * short_sum);
-            }
-        }
+        const double frame_norm =
+            prepare_welch_frame(calibrated_iq, f * hop, fft_size, full_win, full_norm, frame_win);
         if (auto r = fft.forward(frame_win, frame_out); !r) {
             return std::unexpected(r.error());
         }
@@ -146,93 +331,49 @@ Result<SegmentPsd> SegmentedSpectrumStitcher::compute_segment_psd_dbm(
         }
     }
 
-    const double inv_frames = 1.0 / static_cast<double>(num_frames);
+    const std::size_t eff_window_len = std::min(calibrated_iq.size(), fft_size);
     SegmentPsd psd;
     psd.center_freq_hz = segment_center_freq_hz;
     psd.sample_rate_hz = sample_rate_hz;
     psd.bin_spacing_hz = sample_rate_hz / static_cast<double>(fft_size);
-    psd.power_dbm.resize(fft_size);
-
-    // FFT-shift: index [0 .. N/2-1] maps to [-fs/2 .. -df], [N/2 .. N-1] maps to [0 .. +fs/2-df]
-    const std::size_t half = fft_size / 2;
-    for (std::size_t k = 0; k < fft_size; ++k) {
-        if (!std::isfinite(accum_mw[k])) {
-            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in PSD input");
-        }
-        const std::size_t shifted_idx = (k + half) % fft_size;
-        const double p_mw = std::max(1e-20, accum_mw[k] * inv_frames);
-        psd.power_dbm[shifted_idx] = static_cast<float>(10.0 * std::log10(p_mw));
+    psd.rbw_hz = 1.5 * sample_rate_hz / static_cast<double>(eff_window_len);
+    if (auto fin = finalize_shifted_psd_dbm(accum_mw, num_frames, psd.power_dbm); !fin) {
+        return std::unexpected(fin.error());
     }
-
     return psd;
 }
 
 Result<SpectrumTrace> SegmentedSpectrumStitcher::stitch(
     const SpectrumSegmentPlan& plan,
     const std::vector<SegmentPsd>& segments) {
-    if (plan.segments.empty() || segments.size() != plan.segments.size() ||
-        !std::isfinite(plan.bin_spacing_hz) || plan.bin_spacing_hz <= 0.0 ||
-        !std::isfinite(plan.total_span_hz) || plan.total_span_hz <= 0.0 ||
-        !std::isfinite(plan.start_freq_hz) || !std::isfinite(plan.rbw_hz) ||
-        (plan.total_span_hz / plan.bin_spacing_hz) > 1048576.0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "Invalid SpectrumSegmentPlan or mismatched segment PSD count");
+    if (auto v = validate_stitch_inputs(plan, segments); !v) {
+        return std::unexpected(v.error());
     }
-
-    const double df = plan.bin_spacing_hz;
-    const auto total_bins =
-        static_cast<std::size_t>(std::max<std::int64_t>(
-            1, static_cast<std::int64_t>(std::round(plan.total_span_hz / df))));
+    auto bins_res = resolve_stitch_total_bins(plan, segments);
+    if (!bins_res) {
+        return std::unexpected(bins_res.error());
+    }
+    const std::size_t total_bins = *bins_res;
 
     SpectrumTrace trace;
     trace.start_freq_hz = plan.start_freq_hz;
-    trace.bin_spacing_hz = df;
-    trace.rbw_hz = plan.rbw_hz;
+    trace.bin_spacing_hz = plan.bin_spacing_hz;
+    trace.rbw_hz = resolve_stitched_rbw_hz(plan, segments);
     trace.stitched_segments = segments.size();
     trace.power_dbm.assign(total_bins, -200.0f);
 
+    std::vector<std::uint8_t> covered(total_bins, 0u);
     for (std::size_t s = 0; s < segments.size(); ++s) {
-        const auto& spec = plan.segments[s];
-        const auto& psd = segments[s];
-        if (psd.power_dbm.empty() || !std::isfinite(psd.bin_spacing_hz) ||
-            psd.bin_spacing_hz <= 0.0 || !std::isfinite(psd.center_freq_hz) ||
-            !std::isfinite(psd.sample_rate_hz) || psd.sample_rate_hz <= 0.0 ||
-            !std::isfinite(spec.keep_start_freq_hz) || !std::isfinite(spec.keep_end_freq_hz) ||
-            spec.keep_end_freq_hz < spec.keep_start_freq_hz) {
-            continue;
-        }
-        const double seg_start_freq = psd.center_freq_hz - 0.5 * psd.sample_rate_hz;
-        const std::size_t seg_n = psd.power_dbm.size();
-
-        // Restrict iteration directly to the segment's keep frequency window: O(total_bins) total.
-        const double b_lo_f = std::floor((spec.keep_start_freq_hz - trace.start_freq_hz) / df - 0.5);
-        const double b_hi_f = std::ceil((spec.keep_end_freq_hz - trace.start_freq_hz) / df - 0.5);
-        if (!std::isfinite(b_lo_f) || !std::isfinite(b_hi_f) ||
-            b_hi_f < 0.0 || b_lo_f >= static_cast<double>(total_bins)) {
-            continue;
-        }
-        const auto b_lo = static_cast<std::size_t>(std::max(0.0, b_lo_f));
-        const auto b_hi = static_cast<std::size_t>(
-            std::min(static_cast<double>(total_bins - 1), b_hi_f));
-
-        for (std::size_t b = b_lo; b <= b_hi; ++b) {
-            const double f = trace.start_freq_hz + (static_cast<double>(b) + 0.5) * df;
-            if (f < spec.keep_start_freq_hz || f > spec.keep_end_freq_hz) {
-                continue;
-            }
-            const double seg_bin_f = std::round((f - seg_start_freq) / psd.bin_spacing_hz);
-            if (std::isfinite(seg_bin_f) && seg_bin_f >= 0.0 &&
-                seg_bin_f < static_cast<double>(seg_n)) {
-                const float val = psd.power_dbm[static_cast<std::size_t>(seg_bin_f)];
-                if (!std::isfinite(val)) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "Non-finite bin value in segment PSD");
-                }
-                trace.power_dbm[b] = val;
-            }
+        if (auto r = splice_single_segment(plan.segments[s], segments[s], trace, covered); !r) {
+            return std::unexpected(r.error());
         }
     }
-
+    for (std::uint8_t is_cov : covered) {
+        if (is_cov == 0u) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Segment keep ranges leave uncovered frequency gaps in trace");
+        }
+    }
     return trace;
 }
 

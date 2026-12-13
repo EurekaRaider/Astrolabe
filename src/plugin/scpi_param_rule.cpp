@@ -82,7 +82,8 @@ Result<bool> assign_scpi_rule(const ScpiParamRule& rule,
                               const std::string& k2,
                               char cc_digit,
                               std::span<const std::string> args,
-                              ParameterMap& params) {
+                              ParameterMap& params,
+                              const ScpiParamMergeFn& merge_fn) {
     const auto needed = static_cast<std::size_t>(rule.arity);
     if (args.size() < needed) {
         return make_error(ErrorCode::ScpiSyntaxError,
@@ -91,33 +92,56 @@ Result<bool> assign_scpi_rule(const ScpiParamRule& rule,
     const std::string a0 = trim(args[0]);
     if (a0.empty()) return make_error(ErrorCode::ScpiSyntaxError, "Empty SCPI parameter value");
 
+    auto do_merge = [&](std::string_view key, std::string_view val) {
+        if (merge_fn) {
+            merge_fn(params, key, val);
+        } else {
+            merge_standard_param_entry(params, key, val);
+        }
+    };
+
     const std::string_view rel_pat =
         (rule.pattern.rfind("CC#:", 0) == 0) ? rule.pattern.substr(4) : rule.pattern;
     const std::string ch_key =
         (cc_digit != '\0') ? (std::string("cc") + cc_digit + ".ch") : std::string("ch");
     if (rel_pat.rfind("PUSCh:", 0) == 0) {
-        merge_standard_param_entry(params, ch_key, "PUSCH");
+        do_merge(ch_key, "PUSCH");
     } else if (rel_pat.rfind("PUCCh:", 0) == 0) {
-        merge_standard_param_entry(params, ch_key, "PUCCH");
+        do_merge(ch_key, "PUCCH");
     } else if (rel_pat.rfind("PRACh:", 0) == 0) {
-        merge_standard_param_entry(params, ch_key, "PRACH");
+        do_merge(ch_key, "PRACH");
     } else if (rel_pat.rfind("SRS:", 0) == 0) {
-        merge_standard_param_entry(params, ch_key, "SRS");
+        do_merge(ch_key, "SRS");
     }
 
-    merge_standard_param_entry(params, k1, a0);
+    do_merge(k1, a0);
 
     if (rule.arity == ScpiParamArity::PairCsv) {
         const std::string a1 = trim(args[1]);
         if (a1.empty()) {
             return make_error(ErrorCode::ScpiSyntaxError, "Empty second SCPI parameter value");
         }
-        merge_standard_param_entry(params, k2, a1);
+        do_merge(k2, a1);
     }
     return true;
 }
 
 } // namespace
+
+void merge_plain_param_entry(ParameterMap& params,
+                             std::string_view key,
+                             std::string_view value) {
+    const std::string k = to_lower(trim(key));
+    if (!k.empty()) {
+        params[k] = trim(value);
+    }
+}
+
+void merge_plain_param_map(ParameterMap& dst, const ParameterMap& incoming) {
+    for (const auto& [k, v] : incoming) {
+        merge_plain_param_entry(dst, k, v);
+    }
+}
 
 void merge_standard_param_entry(ParameterMap& params,
                                 std::string_view key,
@@ -218,7 +242,8 @@ Result<bool> apply_scpi_param_rules(std::span<const ScpiParamRule> rules,
                                     std::span<const std::string> args,
                                     bool is_query,
                                     ParameterMap& params,
-                                    std::optional<std::string>& query_out) {
+                                    std::optional<std::string>& query_out,
+                                    const ScpiParamMergeFn& merge_fn) {
     if (subnodes.empty()) return false;
     char cc_digit = '\0';
     const ScpiParamRule* matched = nullptr;
@@ -233,7 +258,7 @@ Result<bool> apply_scpi_param_rules(std::span<const ScpiParamRule> rules,
     const std::string k1 = expand_key_template(matched->key_first, cc_digit);
     const std::string k2 = expand_key_template(matched->key_second, cc_digit);
     if (!is_query) {
-        return assign_scpi_rule(*matched, k1, k2, cc_digit, args, params);
+        return assign_scpi_rule(*matched, k1, k2, cc_digit, args, params, merge_fn);
     }
     const std::string v1 = lookup_or_default(params, k1, cc_digit, matched->default_first);
     if (matched->arity == ScpiParamArity::PairCsv) {

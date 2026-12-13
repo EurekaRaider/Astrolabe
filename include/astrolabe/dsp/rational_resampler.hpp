@@ -2,6 +2,7 @@
 
 #include <astrolabe/core/types.hpp>
 
+#include <cmath>
 #include <span>
 #include <vector>
 

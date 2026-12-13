@@ -2,13 +2,19 @@
 #include <astrolabe/plugin/plugin_abi.h>
 #include <astrolabe/plugin/standard_module.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <sstream>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -30,6 +36,35 @@ void close_shared_lib_handle(void* handle) noexcept {
 #endif
 }
 
+[[nodiscard]] std::string serialize_params_kv(const ParameterMap& params) {
+    std::ostringstream kv;
+    bool first = true;
+    for (const auto& [k, v] : params) {
+        if (!first) kv << ';';
+        kv << k << '=' << v;
+        first = false;
+    }
+    return kv.str();
+}
+
+[[nodiscard]] std::vector<MetricEntry> collect_c_abi_metrics(const AstrolabeMetricC* raw_metrics,
+                                                             std::size_t max_metrics,
+                                                             std::int32_t count) {
+    const std::size_t n = static_cast<std::size_t>(count) < max_metrics
+                              ? static_cast<std::size_t>(count)
+                              : max_metrics;
+    std::vector<MetricEntry> out;
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        out.push_back(MetricEntry{
+            raw_metrics[i].name ? raw_metrics[i].name : "",
+            raw_metrics[i].value,
+            raw_metrics[i].unit ? raw_metrics[i].unit : "",
+        });
+    }
+    return out;
+}
+
 class CAbiDemodulator final : public IDemodulator {
 public:
     CAbiDemodulator(AstrolabePluginDescriptorC desc,
@@ -39,8 +74,8 @@ public:
           standard_name_(std::move(std_name)),
           lib_handle_(std::move(lib_handle)) {}
 
-    Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
-                                      const ParameterMap& params) override {
+    [[nodiscard]] Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
+                                                    const ParameterMap& params) override {
         if (!desc_.analyze_fn) {
             return make_error(ErrorCode::NotSupported, "Plugin does not implement analyze_fn");
         }
@@ -50,15 +85,7 @@ public:
                               "Invalid or truncated CalibratedIqBurst passed to C-ABI plugin");
         }
 
-        std::ostringstream kv;
-        bool first = true;
-        for (const auto& [k, v] : params) {
-            if (!first) kv << ';';
-            kv << k << '=' << v;
-            first = false;
-        }
-        const std::string kv_str = kv.str();
-
+        const std::string kv_str = serialize_params_kv(params);
         AstrolabeBurstViewC view{};
         view.iq_interleaved = reinterpret_cast<const float*>(burst.samples.data());
         view.num_channels = burst.meta.num_channels;
@@ -70,30 +97,25 @@ public:
 
         constexpr std::size_t kMaxMetrics = 64;
         AstrolabeMetricC raw_metrics[kMaxMetrics]{};
-        int32_t pass_flag = 1;
+        std::int32_t pass_flag = 1;
 
-        const int32_t count =
+        const std::int32_t rc =
             desc_.analyze_fn(&view, kv_str.c_str(), raw_metrics, kMaxMetrics, &pass_flag);
-        if (count < 0) {
-            return make_error(ErrorCode::PluginLoadError,
-                              "External plugin analyze_fn returned error");
+        if (rc == -1) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "External plugin analyze_fn rejected invalid arguments (rc=-1)");
+        }
+        if (rc < -1) {
+            return make_error(ErrorCode::ScpiExecutionError,
+                              "External plugin analyze_fn execution failed (rc=" +
+                                  std::to_string(rc) + ")");
         }
 
         MeasurementResult res;
         res.standard = standard_name_;
         res.pass = (pass_flag != 0);
         res.calibration_version = burst.meta.calibration_version;
-        const std::size_t n = static_cast<std::size_t>(count) < kMaxMetrics
-                                  ? static_cast<std::size_t>(count)
-                                  : kMaxMetrics;
-        res.metrics.reserve(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            res.metrics.push_back(MetricEntry{
-                raw_metrics[i].name ? raw_metrics[i].name : "",
-                raw_metrics[i].value,
-                raw_metrics[i].unit ? raw_metrics[i].unit : "",
-            });
-        }
+        res.metrics = collect_c_abi_metrics(raw_metrics, kMaxMetrics, rc);
         return res;
     }
 
@@ -112,29 +134,30 @@ public:
           version_(desc.version_str ? desc.version_str : "0.0.0"),
           lib_handle_(std::move(lib_handle)) {}
 
-    std::string name() const override { return name_; }
-    std::string scpi_prefix() const override { return prefix_; }
-    std::string version() const override { return version_; }
+    [[nodiscard]] std::string name() const override { return name_; }
+    [[nodiscard]] std::string scpi_prefix() const override { return prefix_; }
+    [[nodiscard]] std::string version() const override { return version_; }
 
-    std::unique_ptr<IDemodulator> create_demodulator() const override {
+    [[nodiscard]] std::unique_ptr<IDemodulator> create_demodulator() const override {
         return std::make_unique<CAbiDemodulator>(desc_, name_, lib_handle_);
     }
 
-    std::unique_ptr<IWaveformGenerator> create_waveform_generator() const override {
+    [[nodiscard]] std::unique_ptr<IWaveformGenerator> create_waveform_generator() const override {
         return nullptr;
     }
 
-    bool supports_waveform_generation() const noexcept override { return false; }
+    [[nodiscard]] bool supports_waveform_generation() const noexcept override { return false; }
 
-    SignalCharacteristics signal_characteristics(const VsaConfig& vsa,
-                                                 const ParameterMap& /*params*/) const override {
-        const double fallback_bw =
+    [[nodiscard]] SignalCharacteristics signal_characteristics(
+        const VsaConfig& vsa,
+        const ParameterMap& /*params*/) const override {
+        const double fallback_bw_hz =
             (std::isfinite(vsa.bandwidth_hz) && vsa.bandwidth_hz > 0.0) ? vsa.bandwidth_hz : 1e6;
         return SignalCharacteristics{
             .papr_db = (std::isfinite(desc_.papr_db) && desc_.papr_db > 0.0) ? desc_.papr_db : 0.0,
             .occupied_bw_hz = (std::isfinite(desc_.occupied_bw_hz) && desc_.occupied_bw_hz > 0.0)
                                   ? desc_.occupied_bw_hz
-                                  : fallback_bw,
+                                  : fallback_bw_hz,
             .min_required_snr_db =
                 (std::isfinite(desc_.min_required_snr_db) && desc_.min_required_snr_db > 0.0)
                     ? desc_.min_required_snr_db
@@ -159,7 +182,7 @@ struct RegisterCallbackCtx {
     std::vector<std::shared_ptr<IStandardModule>> pending_modules;
 };
 
-int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, void* host_ctx) {
+std::int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, void* host_ctx) {
     if (!desc || !host_ctx || desc->abi_version != ASTROLABE_PLUGIN_ABI_VERSION ||
         !desc->scpi_prefix || desc->scpi_prefix[0] == '\0') {
         return -1;
@@ -169,7 +192,7 @@ int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, void* ho
     return 0;
 }
 
-bool is_shared_lib_extension(const std::filesystem::path& p) {
+[[nodiscard]] bool is_shared_lib_extension(const std::filesystem::path& p) {
     const auto ext = p.extension().string();
 #ifdef _WIN32
     return ext == ".dll";
@@ -180,13 +203,13 @@ bool is_shared_lib_extension(const std::filesystem::path& p) {
 #endif
 }
 
-bool load_single_plugin_file(const std::filesystem::path& file_path,
-                             std::shared_ptr<void>& out_handle,
-                             std::vector<std::shared_ptr<IStandardModule>>& out_modules,
-                             std::string& out_err) {
+[[nodiscard]] bool open_shared_lib_and_init_fn(const std::filesystem::path& file_path,
+                                               void*& out_raw_handle,
+                                               AstrolabePluginInitFn& out_init_fn,
+                                               std::string& out_err) {
     const std::string path_str = file_path.string();
-    void* raw_handle = nullptr;
-    AstrolabePluginInitFn init_fn = nullptr;
+    out_raw_handle = nullptr;
+    out_init_fn = nullptr;
 
 #ifdef _WIN32
     HMODULE handle = LoadLibraryW(file_path.c_str());
@@ -196,11 +219,11 @@ bool load_single_plugin_file(const std::filesystem::path& file_path,
         AsyncLogger::global().log(LogLevel::Warn, "PLUGIN", out_err);
         return false;
     }
-    raw_handle = reinterpret_cast<void*>(handle);
+    out_raw_handle = reinterpret_cast<void*>(handle);
     FARPROC proc = GetProcAddress(handle, "astrolabe_plugin_init");
     if (proc) {
-        static_assert(sizeof(init_fn) == sizeof(proc));
-        std::memcpy(&init_fn, &proc, sizeof(init_fn));
+        static_assert(sizeof(out_init_fn) == sizeof(proc));
+        std::memcpy(&out_init_fn, &proc, sizeof(out_init_fn));
     }
 #else
     void* handle = dlopen(path_str.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -211,14 +234,28 @@ bool load_single_plugin_file(const std::filesystem::path& file_path,
         AsyncLogger::global().log(LogLevel::Warn, "PLUGIN", out_err);
         return false;
     }
-    raw_handle = handle;
+    out_raw_handle = handle;
     void* sym = dlsym(handle, "astrolabe_plugin_init");
     if (sym) {
-        static_assert(sizeof(init_fn) == sizeof(sym));
-        std::memcpy(&init_fn, &sym, sizeof(init_fn));
+        static_assert(sizeof(out_init_fn) == sizeof(sym));
+        std::memcpy(&out_init_fn, &sym, sizeof(out_init_fn));
     }
 #endif
+    return true;
+}
 
+[[nodiscard]] bool load_single_plugin_file(
+    const std::filesystem::path& file_path,
+    std::shared_ptr<void>& out_handle,
+    std::vector<std::shared_ptr<IStandardModule>>& out_modules,
+    std::string& out_err) {
+    void* raw_handle = nullptr;
+    AstrolabePluginInitFn init_fn = nullptr;
+    if (!open_shared_lib_and_init_fn(file_path, raw_handle, init_fn, out_err)) {
+        return false;
+    }
+
+    const std::string path_str = file_path.string();
     std::shared_ptr<void> shared_handle(raw_handle, &close_shared_lib_handle);
     if (!init_fn) {
         out_err = "Missing astrolabe_plugin_init in: " + path_str;
@@ -238,6 +275,38 @@ bool load_single_plugin_file(const std::filesystem::path& file_path,
     out_handle = std::move(shared_handle);
     out_modules = std::move(ctx.pending_modules);
     return true;
+}
+
+[[nodiscard]] Result<std::vector<std::filesystem::path>> collect_sorted_plugin_candidates(
+    const std::string& dir_path,
+    bool& out_iter_failed,
+    std::string& out_err) {
+    namespace fs = std::filesystem;
+    out_iter_failed = false;
+    std::error_code ec;
+    fs::directory_iterator it(dir_path, ec);
+    if (ec) {
+        return make_error(ErrorCode::PluginLoadError,
+                          "Failed to open plugins directory '" + dir_path + "': " + ec.message());
+    }
+
+    std::vector<fs::path> candidates;
+    const fs::directory_iterator end;
+    while (it != end) {
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec) && !entry_ec && is_shared_lib_extension(it->path())) {
+            candidates.push_back(it->path());
+        }
+        it.increment(ec);
+        if (ec) {
+            out_err = "Directory iteration error in '" + dir_path + "': " + ec.message();
+            out_iter_failed = true;
+            break;
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); });
+    return candidates;
 }
 
 } // namespace
@@ -261,48 +330,36 @@ Result<std::size_t> StandardRegistry::load_external_plugins_from_dir(const std::
         return std::size_t{0};
     }
 
-    std::size_t total_registered = 0;
-    std::size_t candidate_files = 0;
     bool iter_failed = false;
     std::string last_err;
-
-    fs::directory_iterator it(dir_path, ec);
-    if (ec) {
-        return make_error(ErrorCode::PluginLoadError,
-                          "Failed to open plugins directory '" + dir_path + "': " + ec.message());
+    auto cand_res = collect_sorted_plugin_candidates(dir_path, iter_failed, last_err);
+    if (!cand_res) {
+        return std::unexpected(cand_res.error());
     }
-    const fs::directory_iterator end;
-    while (it != end) {
-        std::error_code entry_ec;
-        if (it->is_regular_file(entry_ec) && !entry_ec && is_shared_lib_extension(it->path())) {
-            ++candidate_files;
-            std::shared_ptr<void> shared_handle;
-            std::vector<std::shared_ptr<IStandardModule>> staged;
-            if (load_single_plugin_file(it->path(), shared_handle, staged, last_err)) {
-                std::size_t committed = 0;
-                for (auto& mod : staged) {
-                    if (auto r = register_module(std::move(mod)); r) {
-                        ++committed;
-                    } else {
-                        last_err = r.error().message;
-                    }
-                }
-                if (committed > 0) {
-                    total_registered += committed;
-                    std::lock_guard<std::mutex> lock(mu_);
-                    loaded_handles_.push_back(std::move(shared_handle));
-                }
+
+    std::size_t total_registered = 0;
+    for (const auto& candidate : *cand_res) {
+        std::shared_ptr<void> shared_handle;
+        std::vector<std::shared_ptr<IStandardModule>> staged;
+        if (!load_single_plugin_file(candidate, shared_handle, staged, last_err)) {
+            continue;
+        }
+        std::size_t committed = 0;
+        for (auto& mod : staged) {
+            if (auto r = register_module(std::move(mod)); r) {
+                ++committed;
+            } else {
+                last_err = r.error().message;
             }
         }
-        it.increment(ec);
-        if (ec) {
-            last_err = "Directory iteration error in '" + dir_path + "': " + ec.message();
-            iter_failed = true;
-            break;
+        if (committed > 0) {
+            total_registered += committed;
+            std::lock_guard<std::mutex> lock(mu_);
+            loaded_handles_.push_back(std::move(shared_handle));
         }
     }
 
-    if ((candidate_files > 0 || iter_failed) && total_registered == 0 && !last_err.empty()) {
+    if ((!cand_res->empty() || iter_failed) && total_registered == 0 && !last_err.empty()) {
         return make_error(ErrorCode::PluginLoadError, last_err);
     }
     return total_registered;

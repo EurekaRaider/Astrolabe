@@ -1,0 +1,216 @@
+#include "web_api_common.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace astrolabe::web::detail {
+
+namespace {
+
+[[nodiscard]] HttpResponse handle_fixtures_get(scpi::ScpiRouter& router, const HttpRequest& req) {
+    const auto& engine = router.engine();
+    auto list = engine.list_fixtures();
+    if (!list) return map_engine_error(list.error());
+    const std::string active = engine.active_fixture();
+    const std::string req_fix = to_upper(req.query_param("fixture").value_or(active));
+    const std::string req_port = to_upper(req.query_param("port").value_or("PORT1"));
+    auto pts = engine.load_fixture_losses(req_port, req_fix);
+    if (!pts) return map_engine_error(pts.error());
+
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_string("active_fixture", active);
+    jw.field_string("selected_fixture", req_fix);
+    jw.field_string("selected_port", req_port);
+    jw.key("fixtures");
+    jw.begin_array();
+    for (const auto& f : *list) jw.value_string(f);
+    jw.end_array();
+    jw.key("points");
+    jw.begin_array();
+    for (const auto& pt : *pts) {
+        jw.begin_object();
+        jw.field_string("port_id", pt.port_id);
+        jw.field_string("fixture_id", pt.fixture_id);
+        jw.field_double("freq_hz", pt.freq_hz);
+        jw.field_double("loss_db", pt.loss_db);
+        jw.end_object();
+    }
+    jw.end_array();
+    jw.end_object();
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
+[[nodiscard]] HttpResponse handle_fixtures_active_post(scpi::ScpiRouter& router,
+                                                       const WebServerOptions& opts,
+                                                       const HttpRequest& req) {
+    if (auto g = check_control_guard(opts, req)) return *g;
+    HttpResponse perr;
+    auto body = parse_body_or_error(req, perr);
+    if (!body) return perr;
+    const auto* f = body->find("fixture_id");
+    if (!f || !f->as_string()) {
+        return HttpResponse::error_json(400, "Bad Request", "MISSING_ARG", "fixture_id required");
+    }
+    auto& engine = router.engine();
+    auto r = engine.set_active_fixture(*f->as_string());
+    if (!r) return map_engine_error(r.error());
+    router.notify_change("fixture", "GLOBAL");
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_bool("ok", true);
+    jw.field_string("active_fixture", engine.active_fixture());
+    jw.end_object();
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
+[[nodiscard]] HttpResponse handle_fixtures_losses_put(scpi::ScpiRouter& router,
+                                                      const WebServerOptions& opts,
+                                                      const HttpRequest& req) {
+    if (auto g = check_control_guard(opts, req)) return *g;
+    HttpResponse perr;
+    auto body = parse_body_or_error(req, perr);
+    if (!body) return perr;
+
+    auto& engine = router.engine();
+    std::string fix_id = engine.active_fixture();
+    if (const auto* fv = body->find("fixture_id")) {
+        const auto s = fv->as_string();
+        if (!s || trim(*s).empty() || has_nul_byte(*s)) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "fixture_id must be a non-empty string");
+        }
+        fix_id = to_upper(trim(*s));
+    }
+    std::string port_id = "PORT1";
+    if (const auto* pv = body->find("port_id")) {
+        const auto s = pv->as_string();
+        if (!s || trim(*s).empty() || has_nul_byte(*s)) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "port_id must be a non-empty string");
+        }
+        port_id = to_upper(trim(*s));
+    }
+    const auto* pts_val = body->find("points");
+    if (!pts_val || !pts_val->as_array()) {
+        return HttpResponse::error_json(400, "Bad Request", "MISSING_ARG",
+                                        "points array required");
+    }
+
+    std::vector<FixturePathLossPoint> pts;
+    pts.reserve(pts_val->as_array()->size());
+    for (const auto& item : *pts_val->as_array()) {
+        if (!item.is_object()) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_POINT",
+                                            "Each point must be a JSON object");
+        }
+        const auto freq_hz = parse_json_finite_double(item.find("freq_hz"));
+        const auto loss_db = parse_json_finite_double(item.find("loss_db"));
+        if (!freq_hz || !loss_db || *freq_hz < 0.0) {
+            return HttpResponse::error_json(
+                400, "Bad Request", "INVALID_POINT",
+                "Each point needs finite non-negative freq_hz and finite loss_db");
+        }
+        pts.push_back(FixturePathLossPoint{port_id, fix_id, *freq_hz, *loss_db});
+    }
+
+    auto r = engine.replace_fixture_losses(port_id, fix_id, pts);
+    if (!r) return map_engine_error(r.error());
+    router.notify_change("fixture", "GLOBAL");
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_bool("ok", true);
+    jw.field_uint("count", static_cast<std::uint64_t>(pts.size()));
+    jw.end_object();
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
+[[nodiscard]] HttpResponse handle_logger_patch(scpi::ScpiRouter& router,
+                                               const WebServerOptions& opts,
+                                               const HttpRequest& req) {
+    if (auto g = check_control_guard(opts, req)) return *g;
+    HttpResponse perr;
+    auto body = parse_body_or_error(req, perr);
+    if (!body) return perr;
+
+    auto& logger = AsyncLogger::global();
+    if (const auto* d = body->find("directory")) {
+        auto s = d->as_string();
+        if (!s || trim(*s).empty() || has_nul_byte(*s)) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "directory must be a valid non-empty path");
+        }
+        if (auto r = logger.set_directory(*s); !r) return map_engine_error(r.error());
+    }
+    if (const auto* l = body->find("level")) {
+        auto s = l->as_string();
+        if (!s) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "level must be a string");
+        }
+        auto lvl = AsyncLogger::parse_level(*s);
+        if (!lvl) return map_engine_error(lvl.error());
+        logger.set_level(*lvl);
+    }
+    if (const auto* en = body->find("enabled")) {
+        auto b = en->as_bool();
+        if (!b) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "enabled must be a boolean");
+        }
+        if (auto r = logger.set_enabled(*b); !r) return map_engine_error(r.error());
+    }
+    router.notify_change("logger", "GLOBAL");
+    JsonWriter jw;
+    write_logger_stats(jw, logger.stats());
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
+} // namespace
+
+HttpResponse handle_fixtures_routes(scpi::ScpiRouter& router,
+                                    const WebServerOptions& opts,
+                                    const HttpRequest& req,
+                                    const std::vector<std::string>& segs) {
+    if (req.method == "GET" && segs.size() == 3) {
+        return handle_fixtures_get(router, req);
+    }
+    if (req.method == "POST" && segs.size() == 4 && segs[3] == "active") {
+        return handle_fixtures_active_post(router, opts, req);
+    }
+    if (req.method == "PUT" && segs.size() == 4 && segs[3] == "losses") {
+        return handle_fixtures_losses_put(router, opts, req);
+    }
+    return HttpResponse::error_json(404, "Not Found", "NOT_FOUND",
+                                    "Unknown fixtures endpoint: " + req.path);
+}
+
+HttpResponse handle_diagnostics_routes(scpi::ScpiRouter& router,
+                                       const WebServerOptions& opts,
+                                       const HttpRequest& req,
+                                       const std::vector<std::string>& segs) {
+    if (segs.size() >= 4 && segs[3] == "logger") {
+        auto& logger = AsyncLogger::global();
+        if (req.method == "GET" && segs.size() == 4) {
+            JsonWriter jw;
+            write_logger_stats(jw, logger.stats());
+            return HttpResponse::json(200, "OK", jw.take());
+        }
+        if (req.method == "PATCH" && segs.size() == 4) {
+            return handle_logger_patch(router, opts, req);
+        }
+        if (req.method == "POST" && segs.size() == 5 && segs[4] == "rotate") {
+            if (auto g = check_control_guard(opts, req)) return *g;
+            logger.force_rotate();
+            router.notify_change("logger", "GLOBAL");
+            JsonWriter jw;
+            write_logger_stats(jw, logger.stats());
+            return HttpResponse::json(200, "OK", jw.take());
+        }
+    }
+    return HttpResponse::error_json(404, "Not Found", "NOT_FOUND",
+                                    "Unknown diagnostics endpoint: " + req.path);
+}
+
+} // namespace astrolabe::web::detail

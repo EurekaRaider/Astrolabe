@@ -7,9 +7,14 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace astrolabe::hal {
+
+// Unified 100 kHz frequency-column grouping tolerance across 2D calibration point upserts,
+// column indexing, saturation knee detection, and per-band linear gain ceilings.
+inline constexpr double kFreqColTolHz = 1.0e5;
 
 inline void upsert_channel_iq_dc(std::vector<ChannelIqDc>& vec, const ChannelIqDc& entry) {
     auto it = std::find_if(vec.begin(), vec.end(),
@@ -45,7 +50,7 @@ inline void upsert_channel_iq_dc(std::vector<ChannelIqDc>& vec, const ChannelIqD
 
 inline void upsert_cal_point_2d(std::vector<CalPoint2D>& table, const CalPoint2D& pt) {
     auto it = std::find_if(table.begin(), table.end(), [&](const CalPoint2D& p) {
-        return p.channel == pt.channel && std::abs(p.freq_hz - pt.freq_hz) < 1.0 &&
+        return p.channel == pt.channel && std::abs(p.freq_hz - pt.freq_hz) <= kFreqColTolHz &&
                std::abs(p.gain_db - pt.gain_db) < 1e-3;
     });
     if (it != table.end()) {
@@ -65,7 +70,7 @@ inline void sort_cal_points_2d(std::vector<CalPoint2D>& vec) {
 
 inline void upsert_gain_ceiling(std::vector<CalGainCeiling>& vec, const CalGainCeiling& c) {
     auto it = std::find_if(vec.begin(), vec.end(), [&](const CalGainCeiling& e) {
-        return e.channel == c.channel && std::abs(e.freq_hz - c.freq_hz) <= 5e6;
+        return e.channel == c.channel && std::abs(e.freq_hz - c.freq_hz) <= kFreqColTolHz;
     });
     if (it != vec.end()) {
         it->max_linear_gain_db = c.max_linear_gain_db;
@@ -83,7 +88,7 @@ inline void clear_stale_lower_gain_ceiling(std::vector<CalGainCeiling>& vec,
                                            double freq_hz,
                                            double verified_linear_gain_db) {
     for (auto it = vec.begin(); it != vec.end();) {
-        if (it->channel == channel && std::abs(it->freq_hz - freq_hz) <= 5e6 &&
+        if (it->channel == channel && std::abs(it->freq_hz - freq_hz) <= kFreqColTolHz &&
             verified_linear_gain_db > it->max_linear_gain_db + 1e-3) {
             it = vec.erase(it);
         } else {
@@ -114,7 +119,6 @@ struct IndexedCalTable2D {
             if (a.freq_hz != b.freq_hz) return a.freq_hz < b.freq_hz;
             return a.gain_db < b.gain_db;
         });
-        constexpr double kFreqColTolHz = 1e5;
         std::vector<FreqColumn> cols;
         for (const auto& pt : pts) {
             if (!cols.empty() && std::abs(pt.freq_hz - cols.back().freq_hz) <= kFreqColTolHz) {
@@ -153,17 +157,17 @@ struct IndexedCalTable2D {
     [[nodiscard]] bool empty() const noexcept { return all_fallback_cols.empty(); }
 
     [[nodiscard]] static double interp_gain_in_col(const std::vector<CalPoint2D>& pts,
-                                                   double g) noexcept {
+                                                   double g_db) noexcept {
         if (pts.empty()) return 0.0;
-        if (pts.size() == 1 || g <= pts.front().gain_db) return pts.front().offset_db;
-        if (g >= pts.back().gain_db) return pts.back().offset_db;
+        if (pts.size() == 1 || g_db <= pts.front().gain_db) return pts.front().offset_db;
+        if (g_db >= pts.back().gain_db) return pts.back().offset_db;
         for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
-            const double g0 = pts[i].gain_db;
-            const double g1 = pts[i + 1].gain_db;
-            if (g >= g0 && g <= g1) {
-                const double span = g1 - g0;
-                if (span <= 1e-9) return pts[i].offset_db;
-                const double t = (g - g0) / span;
+            const double g0_db = pts[i].gain_db;
+            const double g1_db = pts[i + 1].gain_db;
+            if (g_db >= g0_db && g_db <= g1_db) {
+                const double span_db = g1_db - g0_db;
+                if (span_db <= 1e-9) return pts[i].offset_db;
+                const double t = (g_db - g0_db) / span_db;
                 return pts[i].offset_db + t * (pts[i + 1].offset_db - pts[i].offset_db);
             }
         }
@@ -195,15 +199,15 @@ struct IndexedCalTable2D {
             return interp_gain_in_col(cols->back().pts, gain_db);
         }
         for (std::size_t i = 0; i + 1 < cols->size(); ++i) {
-            const double f0 = (*cols)[i].freq_hz;
-            const double f1 = (*cols)[i + 1].freq_hz;
-            if (freq_hz >= f0 && freq_hz <= f1) {
-                const double span = f1 - f0;
-                if (span <= 0.0) return interp_gain_in_col((*cols)[i].pts, gain_db);
-                const double v0 = interp_gain_in_col((*cols)[i].pts, gain_db);
-                const double v1 = interp_gain_in_col((*cols)[i + 1].pts, gain_db);
-                const double t = (freq_hz - f0) / span;
-                return v0 + t * (v1 - v0);
+            const double f0_hz = (*cols)[i].freq_hz;
+            const double f1_hz = (*cols)[i + 1].freq_hz;
+            if (freq_hz >= f0_hz && freq_hz <= f1_hz) {
+                const double span_hz = f1_hz - f0_hz;
+                if (span_hz <= 0.0) return interp_gain_in_col((*cols)[i].pts, gain_db);
+                const double v0_db = interp_gain_in_col((*cols)[i].pts, gain_db);
+                const double v1_db = interp_gain_in_col((*cols)[i + 1].pts, gain_db);
+                const double t = (freq_hz - f0_hz) / span_hz;
+                return v0_db + t * (v1_db - v0_db);
             }
         }
         return interp_gain_in_col(cols->back().pts, gain_db);
@@ -220,22 +224,22 @@ struct IndexedCalTable2D {
             !std::isfinite(min_gain_db) || !std::isfinite(max_gain_db)) {
             return 0.0;
         }
-        double lo = std::min(min_gain_db, max_gain_db);
-        double hi = std::max(min_gain_db, max_gain_db);
-        const auto eval_f = [&](double g) noexcept {
-            return g - base_gain_db - interpolate(freq_hz, g, channel);
+        double lo_db = std::min(min_gain_db, max_gain_db);
+        double hi_db = std::max(min_gain_db, max_gain_db);
+        const auto eval_f = [&](double g_db) noexcept {
+            return g_db - base_gain_db - interpolate(freq_hz, g_db, channel);
         };
-        if (eval_f(lo) >= 0.0) return interpolate(freq_hz, lo, channel);
-        if (eval_f(hi) <= 0.0) return interpolate(freq_hz, hi, channel);
+        if (eval_f(lo_db) >= 0.0) return interpolate(freq_hz, lo_db, channel);
+        if (eval_f(hi_db) <= 0.0) return interpolate(freq_hz, hi_db, channel);
         for (int iter = 0; iter < 24; ++iter) {
-            const double mid = 0.5 * (lo + hi);
-            if (eval_f(mid) < 0.0) {
-                lo = mid;
+            const double mid_db = 0.5 * (lo_db + hi_db);
+            if (eval_f(mid_db) < 0.0) {
+                lo_db = mid_db;
             } else {
-                hi = mid;
+                hi_db = mid_db;
             }
         }
-        return interpolate(freq_hz, 0.5 * (lo + hi), channel);
+        return interpolate(freq_hz, 0.5 * (lo_db + hi_db), channel);
     }
 };
 
@@ -268,23 +272,22 @@ struct IndexedGainCeilingTable {
         return idx;
     }
 
+    [[nodiscard]] const std::vector<CalGainCeiling>* select_points(
+        std::size_t channel) const noexcept {
+        for (const auto& c : channels) {
+            if (c.channel == channel && !c.pts.empty()) return &c.pts;
+        }
+        if (channel != 0) {
+            for (const auto& c : channels) {
+                if (c.channel == 0 && !c.pts.empty()) return &c.pts;
+            }
+        }
+        return nullptr;
+    }
+
     [[nodiscard]] std::optional<double> lookup(double freq_hz, std::size_t channel) const noexcept {
         if (!std::isfinite(freq_hz)) return std::nullopt;
-        const std::vector<CalGainCeiling>* pts = nullptr;
-        for (const auto& c : channels) {
-            if (c.channel == channel && !c.pts.empty()) {
-                pts = &c.pts;
-                break;
-            }
-        }
-        if (!pts && channel != 0) {
-            for (const auto& c : channels) {
-                if (c.channel == 0 && !c.pts.empty()) {
-                    pts = &c.pts;
-                    break;
-                }
-            }
-        }
+        const auto* pts = select_points(channel);
         if (!pts || pts->empty()) return std::nullopt;
         if (pts->size() == 1 || freq_hz <= pts->front().freq_hz) {
             return pts->front().max_linear_gain_db;
@@ -293,12 +296,12 @@ struct IndexedGainCeilingTable {
             return pts->back().max_linear_gain_db;
         }
         for (std::size_t i = 0; i + 1 < pts->size(); ++i) {
-            const double f0 = (*pts)[i].freq_hz;
-            const double f1 = (*pts)[i + 1].freq_hz;
-            if (freq_hz >= f0 && freq_hz <= f1) {
-                const double span = f1 - f0;
-                if (span <= 0.0) return (*pts)[i].max_linear_gain_db;
-                const double t = (freq_hz - f0) / span;
+            const double f0_hz = (*pts)[i].freq_hz;
+            const double f1_hz = (*pts)[i + 1].freq_hz;
+            if (freq_hz >= f0_hz && freq_hz <= f1_hz) {
+                const double span_hz = f1_hz - f0_hz;
+                if (span_hz <= 0.0) return (*pts)[i].max_linear_gain_db;
+                const double t = (freq_hz - f0_hz) / span_hz;
                 return (*pts)[i].max_linear_gain_db +
                        t * ((*pts)[i + 1].max_linear_gain_db - (*pts)[i].max_linear_gain_db);
             }
@@ -333,15 +336,34 @@ struct IndexedGainCeilingTable {
         freq_hz, base_gain_db, min_gain_db, max_gain_db, channel);
 }
 
-inline void compute_iq_compensation_matrix(double iq_phase,
+inline void compute_iq_compensation_matrix(double iq_phase_rad,
                                            double iq_gain,
                                            float& out_m10,
                                            float& out_m11) noexcept {
-    const double cos_p = std::cos(iq_phase);
+    const double cos_p = std::cos(iq_phase_rad);
     const double raw_denom = (1.0 + iq_gain) * (std::abs(cos_p) > 1e-6 ? cos_p : 1.0);
     const double denom = std::abs(raw_denom) > 1e-6 ? raw_denom : 1.0;
-    out_m10 = static_cast<float>(std::abs(cos_p) > 1e-6 ? std::tan(iq_phase) : 0.0);
+    out_m10 = static_cast<float>(std::abs(cos_p) > 1e-6 ? std::tan(iq_phase_rad) : 0.0);
     out_m11 = static_cast<float>(1.0 / denom);
+}
+
+[[nodiscard]] inline const CalPoint2D* find_nearest_lower_gain_point(
+    const std::vector<CalPoint2D>& table,
+    std::size_t channel,
+    double freq_hz,
+    double upper_gain_db) noexcept {
+    const CalPoint2D* nearest_lower = nullptr;
+    for (const auto& p : table) {
+        if (p.channel != channel || std::abs(p.freq_hz - freq_hz) > kFreqColTolHz) {
+            continue;
+        }
+        if (upper_gain_db - p.gain_db >= 0.5) {
+            if (!nearest_lower || p.gain_db > nearest_lower->gain_db) {
+                nearest_lower = &p;
+            }
+        }
+    }
+    return nearest_lower;
 }
 
 [[nodiscard]] inline std::optional<double> lock_ceiling_from_lower_points(
@@ -350,18 +372,8 @@ inline void compute_iq_compensation_matrix(double iq_phase,
     std::size_t channel,
     double freq_hz,
     double saturated_gain_db) {
-    constexpr double kFreqGroupTolHz = 5e6;
-    const CalPoint2D* nearest_lower = nullptr;
-    for (const auto& p : table) {
-        if (p.channel != channel || std::abs(p.freq_hz - freq_hz) > kFreqGroupTolHz) {
-            continue;
-        }
-        if (saturated_gain_db - p.gain_db >= 0.5) {
-            if (!nearest_lower || p.gain_db > nearest_lower->gain_db) {
-                nearest_lower = &p;
-            }
-        }
-    }
+    const CalPoint2D* nearest_lower =
+        find_nearest_lower_gain_point(table, channel, freq_hz, saturated_gain_db);
     if (!nearest_lower) {
         return std::nullopt;
     }
@@ -369,47 +381,35 @@ inline void compute_iq_compensation_matrix(double iq_phase,
     return nearest_lower->gain_db;
 }
 
+[[nodiscard]] inline bool is_gain_step_compressed(double dg_db, double doff_db) noexcept {
+    constexpr double kMinCompDb = 1.0;
+    constexpr double kMinCompSlope = 0.45; // >= 45% of gain step lost to compression (P1dB)
+    return dg_db >= 0.5 && doff_db >= kMinCompDb && (doff_db / dg_db) >= kMinCompSlope;
+}
+
 [[nodiscard]] inline CalRecordStatus check_and_upsert_cal_gain_point(
     std::vector<CalPoint2D>& table,
     std::vector<CalGainCeiling>& ceilings,
     const CalPoint2D& cand) {
-    constexpr double kFreqGroupTolHz = 5e6;
-    constexpr double kMinCompDb = 1.0;
-    constexpr double kMinCompSlope = 0.45; // >= 45% of gain step lost to compression (P1dB)
-
-    const CalPoint2D* nearest_lower = nullptr;
-    for (const auto& p : table) {
-        if (p.channel != cand.channel || std::abs(p.freq_hz - cand.freq_hz) > kFreqGroupTolHz) {
-            continue;
-        }
-        if (cand.gain_db - p.gain_db >= 0.5) {
-            if (!nearest_lower || p.gain_db > nearest_lower->gain_db) {
-                nearest_lower = &p;
-            }
-        }
-    }
-    if (nearest_lower != nullptr) {
-        const double dg = cand.gain_db - nearest_lower->gain_db;
-        const double doff = cand.offset_db - nearest_lower->offset_db;
-        if (doff >= kMinCompDb && (doff / dg) >= kMinCompSlope) {
-            const double lin_ceil = nearest_lower->gain_db;
-            upsert_gain_ceiling(ceilings, CalGainCeiling{cand.freq_hz, lin_ceil, cand.channel});
-            return CalRecordStatus{false, true, lin_ceil};
+    if (const CalPoint2D* nearest_lower =
+            find_nearest_lower_gain_point(table, cand.channel, cand.freq_hz, cand.gain_db);
+        nearest_lower != nullptr) {
+        const double dg_db = cand.gain_db - nearest_lower->gain_db;
+        const double doff_db = cand.offset_db - nearest_lower->offset_db;
+        if (is_gain_step_compressed(dg_db, doff_db)) {
+            const double lin_ceil_db = nearest_lower->gain_db;
+            upsert_gain_ceiling(ceilings, CalGainCeiling{cand.freq_hz, lin_ceil_db, cand.channel});
+            return CalRecordStatus{false, true, lin_ceil_db};
         }
     }
 
     bool purged_higher = false;
     for (auto it = table.begin(); it != table.end();) {
-        if (it->channel == cand.channel &&
-            std::abs(it->freq_hz - cand.freq_hz) <= kFreqGroupTolHz &&
-            (it->gain_db - cand.gain_db) >= 0.5) {
-            const double dg = it->gain_db - cand.gain_db;
-            const double doff = it->offset_db - cand.offset_db;
-            if (doff >= kMinCompDb && (doff / dg) >= kMinCompSlope) {
-                purged_higher = true;
-                it = table.erase(it);
-                continue;
-            }
+        if (it->channel == cand.channel && std::abs(it->freq_hz - cand.freq_hz) <= kFreqColTolHz &&
+            is_gain_step_compressed(it->gain_db - cand.gain_db, it->offset_db - cand.offset_db)) {
+            purged_higher = true;
+            it = table.erase(it);
+            continue;
         }
         ++it;
     }

@@ -3,12 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace astrolabe::standards::nr {
 
 namespace {
+
+constexpr std::size_t kMaxCheckDegree = 32;
+constexpr std::size_t kMaxLiftingZc = 384;
 
 // Standard 3GPP TS 38.212 Table 5.3.2-1 lifting sizes Zc.
 constexpr std::array<std::size_t, 26> kLiftingSizes{{
@@ -16,8 +22,9 @@ constexpr std::array<std::size_t, 26> kLiftingSizes{{
     64,  72,  80,  96,  112, 128, 144, 160, 192, 224, 256, 320, 384,
 }};
 
-const NrBaseGraphView& select_base_graph(std::size_t payload_bits, double code_rate) noexcept {
-    // 3GPP TS 38.212 §6.2.2 / §7.2.2 BG2 selection rule:
+[[nodiscard]] const NrBaseGraphView& select_base_graph(std::size_t payload_bits,
+                                                       double code_rate) noexcept {
+    // 3GPP TS 38.212 §6.2.2 / §7.2.2 BG2 selection rule.
     if (payload_bits <= 292 || (payload_bits <= 3824 && code_rate <= 0.67) || code_rate <= 0.25) {
         if (payload_bits + 16 <= 10 * kLiftingSizes.back()) {
             return get_nr_ldpc_bg2();
@@ -26,11 +33,11 @@ const NrBaseGraphView& select_base_graph(std::size_t payload_bits, double code_r
     return get_nr_ldpc_bg1();
 }
 
-threegpp::CrcType select_tb_crc(std::size_t payload_bits) noexcept {
+[[nodiscard]] threegpp::CrcType select_tb_crc(std::size_t payload_bits) noexcept {
     return (payload_bits > 3824) ? threegpp::CrcType::Crc24A : threegpp::CrcType::Crc16;
 }
 
-std::size_t select_lifting_zc(std::size_t k_bits, std::size_t kb) noexcept {
+[[nodiscard]] std::size_t select_lifting_zc(std::size_t k_bits, std::size_t kb) noexcept {
     for (std::size_t zc : kLiftingSizes) {
         if (kb * zc >= k_bits) return zc;
     }
@@ -47,30 +54,33 @@ void xor_shifted_block(std::span<std::uint8_t> dst,
     }
 }
 
-std::vector<std::uint8_t> encode_qc_ldpc_codeword(const NrBaseGraphView& bg,
-                                                  std::size_t zc,
-                                                  std::span<const std::uint8_t> sys_padded) {
+[[nodiscard]] std::vector<std::uint8_t> encode_qc_ldpc_codeword(
+    const NrBaseGraphView& bg,
+    std::size_t zc,
+    std::span<const std::uint8_t> sys_padded) {
     std::vector<std::uint8_t> cw(bg.nb * zc, 0u);
     std::copy(sys_padded.begin(), sys_padded.end(), cw.begin());
     auto col_span = [&](std::size_t c) -> std::span<std::uint8_t> {
         return std::span<std::uint8_t>(cw.data() + c * zc, zc);
     };
 
-    std::array<std::vector<std::uint8_t>, 4> synd;
+    std::array<std::array<std::uint8_t, kMaxLiftingZc>, 4> synd{};
     for (std::size_t r = 0; r < 4; ++r) {
-        synd[r].assign(zc, 0u);
+        const auto synd_r = std::span<std::uint8_t>(synd[r].data(), zc);
         for (const auto& e : bg.rows[r]) {
-            if (e.col < bg.kb) xor_shifted_block(synd[r], col_span(e.col), e.base_shift % zc, zc);
+            if (e.col < bg.kb) xor_shifted_block(synd_r, col_span(e.col), e.base_shift % zc, zc);
         }
     }
 
-    auto p0 = col_span(bg.kb + 0), p1 = col_span(bg.kb + 1);
-    auto p2 = col_span(bg.kb + 2), p3 = col_span(bg.kb + 3);
+    auto p0 = col_span(bg.kb + 0);
+    auto p1 = col_span(bg.kb + 1);
+    auto p2 = col_span(bg.kb + 2);
+    auto p3 = col_span(bg.kb + 3);
     for (std::size_t j = 0; j < zc; ++j) {
         p0[j] = static_cast<std::uint8_t>(synd[0][j] ^ synd[1][j] ^ synd[2][j] ^ synd[3][j]);
     }
-    std::vector<std::uint8_t> p0_shift1(zc, 0u);
-    xor_shifted_block(p0_shift1, p0, 1 % zc, zc);
+    std::array<std::uint8_t, kMaxLiftingZc> p0_shift1{};
+    xor_shifted_block(std::span<std::uint8_t>(p0_shift1.data(), zc), p0, 1 % zc, zc);
     for (std::size_t j = 0; j < zc; ++j) {
         p1[j] = static_cast<std::uint8_t>(synd[0][j] ^ p0_shift1[j]);
         p3[j] = static_cast<std::uint8_t>(synd[3][j] ^ p0_shift1[j]);
@@ -85,9 +95,9 @@ std::vector<std::uint8_t> encode_qc_ldpc_codeword(const NrBaseGraphView& bg,
     return cw;
 }
 
-bool check_ldpc_syndrome(const NrBaseGraphView& bg,
-                         std::size_t zc,
-                         std::span<const float> app_llr) noexcept {
+[[nodiscard]] bool check_ldpc_syndrome(const NrBaseGraphView& bg,
+                                       std::size_t zc,
+                                       std::span<const float> app_llr) noexcept {
     for (std::size_t r = 0; r < bg.mb; ++r) {
         for (std::size_t j = 0; j < zc; ++j) {
             std::uint8_t parity = 0u;
@@ -106,9 +116,10 @@ void update_ldpc_check_node(std::span<const NrQcShiftEdge> row,
                             std::size_t j,
                             std::span<float> app_llr,
                             std::span<float> row_c2v,
-                            std::span<float> v2c) noexcept {
+                            std::array<float, kMaxCheckDegree>& v2c) noexcept {
     constexpr float kNormAlpha = 0.75f;
     const std::size_t deg = row.size();
+    if (deg > v2c.size()) return;
     float min1 = std::numeric_limits<float>::infinity();
     float min2 = std::numeric_limits<float>::infinity();
     std::size_t min1_idx = 0;
@@ -142,15 +153,40 @@ void update_ldpc_check_node(std::span<const NrQcShiftEdge> row,
 void run_layered_min_sum_iteration(const NrBaseGraphView& bg,
                                    std::size_t zc,
                                    std::span<float> app_llr,
-                                   std::vector<std::vector<float>>& c2v) noexcept {
-    std::vector<float> v2c(bg.rows[0].size() + 4, 0.0f);
+                                   std::span<float> flat_c2v) noexcept {
+    std::array<float, kMaxCheckDegree> v2c{};
+    std::size_t row_off = 0;
     for (std::size_t r = 0; r < bg.mb; ++r) {
         const auto row = bg.rows[r];
-        if (v2c.size() < row.size()) v2c.resize(row.size());
+        const std::size_t row_len = row.size() * zc;
+        const auto row_c2v = flat_c2v.subspan(row_off, row_len);
         for (std::size_t j = 0; j < zc; ++j) {
-            update_ldpc_check_node(row, zc, j, app_llr, c2v[r], v2c);
+            update_ldpc_check_node(row, zc, j, app_llr, row_c2v, v2c);
         }
+        row_off += row_len;
     }
+}
+
+[[nodiscard]] std::vector<float> build_initial_ldpc_app_llrs(const NrBaseGraphView& bg,
+                                                             std::size_t zc,
+                                                             std::size_t crc_len,
+                                                             std::span<const float> coded_llrs,
+                                                             std::size_t rv_idx) {
+    const std::size_t k_full = bg.kb * zc;
+    const std::size_t cb_size = (bg.nb - 2) * zc - (k_full - crc_len);
+    std::vector<float> cb_llr(cb_size, 0.0f);
+    const std::size_t start = ((rv_idx & 3u) * cb_size) / 4;
+    for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
+        cb_llr[(start + i) % cb_size] += coded_llrs[i];
+    }
+
+    std::vector<float> app_llr(bg.nb * zc, 0.0f);
+    std::size_t cb_pos = 0;
+    for (std::size_t i = 2 * zc; i < bg.nb * zc; ++i) {
+        app_llr[i] = (i >= crc_len && i < k_full) ? 48.0f
+                                                  : std::clamp(cb_llr[cb_pos++], -48.0f, 48.0f);
+    }
+    return app_llr;
 }
 
 } // namespace
@@ -171,22 +207,18 @@ Result<std::vector<std::uint8_t>> nr_ldpc_encode_tb(std::span<const std::uint8_t
     // Pad [info_crc.size() .. k_full) with known 0 filler bits per 3GPP TS 38.212 §5.2.2.
     std::vector<std::uint8_t> sys_padded(k_full, 0u);
     std::copy(info_crc.begin(), info_crc.end(), sys_padded.begin());
-
     const auto cw = encode_qc_ldpc_codeword(bg, zc, sys_padded);
 
-    // 3GPP TS 38.212 §5.4.2.1 circular buffer: puncture first 2*Zc systematic bits AND skip filler!
+    // 3GPP TS 38.212 §5.4.2.1 circular buffer: puncture first 2*Zc systematic bits AND skip filler.
     std::vector<std::uint8_t> cb;
     cb.reserve((bg.nb - 2) * zc);
     for (std::size_t i = 2 * zc; i < cw.size(); ++i) {
-        const bool is_filler = (i >= info_crc.size() && i < k_full);
-        if (!is_filler) cb.push_back(cw[i]);
+        if (!(i >= info_crc.size() && i < k_full)) cb.push_back(cw[i]);
     }
 
     const std::size_t start = ((rv_idx & 3u) * cb.size()) / 4;
     std::vector<std::uint8_t> out(out_coded_bits);
-    for (std::size_t i = 0; i < out_coded_bits; ++i) {
-        out[i] = cb[(start + i) % cb.size()];
-    }
+    for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = cb[(start + i) % cb.size()];
     return out;
 }
 
@@ -202,31 +234,17 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
     const std::size_t crc_len = payload_bits_len + threegpp::crc_bit_width(crc_type);
     const auto& bg = select_base_graph(payload_bits_len, target_code_rate);
     const std::size_t zc = select_lifting_zc(crc_len, bg.kb);
-    const std::size_t k_full = bg.kb * zc;
-    const std::size_t n_filler = k_full - crc_len;
-    const std::size_t cb_size = (bg.nb - 2) * zc - n_filler;
 
-    std::vector<float> cb_llr(cb_size, 0.0f);
-    const std::size_t start = ((rv_idx & 3u) * cb_size) / 4;
-    for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
-        cb_llr[(start + i) % cb_size] += coded_llrs[i];
-    }
-
-    std::vector<float> app_llr(bg.nb * zc, 0.0f);
-    std::size_t cb_pos = 0;
-    for (std::size_t i = 2 * zc; i < bg.nb * zc; ++i) {
-        app_llr[i] = (i >= crc_len && i < k_full) ? 48.0f
-                                                  : std::clamp(cb_llr[cb_pos++], -48.0f, 48.0f);
-    }
-
-    std::vector<std::vector<float>> c2v(bg.mb);
-    for (std::size_t r = 0; r < bg.mb; ++r) c2v[r].assign(bg.rows[r].size() * zc, 0.0f);
+    auto app_llr = build_initial_ldpc_app_llrs(bg, zc, crc_len, coded_llrs, rv_idx);
+    std::size_t total_edges = 0;
+    for (std::size_t r = 0; r < bg.mb; ++r) total_edges += bg.rows[r].size();
+    std::vector<float> flat_c2v(total_edges * zc, 0.0f);
 
     std::vector<std::uint8_t> cand(crc_len, 0u);
     const std::size_t iters = std::clamp<std::size_t>(max_iters, 1, 20);
     bool crc_ok = false;
     for (std::size_t it = 0; it < iters; ++it) {
-        run_layered_min_sum_iteration(bg, zc, app_llr, c2v);
+        run_layered_min_sum_iteration(bg, zc, app_llr, flat_c2v);
         for (std::size_t i = 0; i < crc_len; ++i) cand[i] = (app_llr[i] < 0.0f) ? 1u : 0u;
         if (check_ldpc_syndrome(bg, zc, app_llr) && threegpp::verify_crc_bits(cand, crc_type)) {
             crc_ok = true;

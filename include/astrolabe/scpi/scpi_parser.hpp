@@ -32,7 +32,8 @@ public:
     // SCPI-1999 short/long mnemonic matcher:
     // pattern uses UPPERCASE for required short form and lowercase for optional suffix,
     // e.g. match_mnemonic("FREQ", "FREQuency") == true, match_mnemonic("FREQUENCY", "FREQuency") == true.
-    [[nodiscard]] static bool match_mnemonic(std::string_view token, std::string_view pattern);
+    [[nodiscard]] static bool match_mnemonic(std::string_view token,
+                                             std::string_view pattern) noexcept;
 
     // Match an indexed SCPI mnemonic in either short or long form (e.g. "INST1" or "INSTANCE1"
     // against base_pattern = "INSTance"), returning the parsed numeric suffix if present.

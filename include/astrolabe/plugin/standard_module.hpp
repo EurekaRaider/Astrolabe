@@ -76,6 +76,30 @@ public:
     [[nodiscard]] virtual std::span<const ScpiParamRule> scpi_param_rules() const noexcept {
         return {};
     }
+
+    // Standard-specific parameter normalization hook (default is standard-agnostic trimmed
+    // lowercase key assignment; 3GPP modules override for 1CC/2CC/preset/channel transitions).
+    virtual void merge_param_entry(ParameterMap& params,
+                                   std::string_view key,
+                                   std::string_view value) const {
+        const std::string k = to_lower(trim(key));
+        if (!k.empty()) {
+            params[k] = trim(value);
+        }
+    }
+
+    void merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
+        if (const auto ca_it = incoming.find("ca"); ca_it != incoming.end()) {
+            merge_param_entry(dst, ca_it->first, ca_it->second);
+        }
+        if (const auto pr_it = incoming.find("preset"); pr_it != incoming.end()) {
+            merge_param_entry(dst, pr_it->first, pr_it->second);
+        }
+        for (const auto& [k, v] : incoming) {
+            if (k == "ca" || k == "preset") continue;
+            merge_param_entry(dst, k, v);
+        }
+    }
 };
 
 class StandardRegistry {

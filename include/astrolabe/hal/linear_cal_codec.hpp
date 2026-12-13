@@ -4,11 +4,14 @@
 #include <astrolabe/hal/linear_cal_table.hpp>
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <iomanip>
 #include <locale>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace astrolabe::hal {
 
@@ -32,28 +35,32 @@ namespace astrolabe::hal {
     case CalEntryType::FreqPpm:
         st.freq_ppm = pt.reference_value;
         return CalRecordStatus{};
-    case CalEntryType::RxIqDc: {
-        const ComplexF dc(static_cast<float>(pt.reference_value),
-                          static_cast<float>(pt.measured_value));
-        if (pt.channel == 0) {
-            st.rx_dc_offset = dc;
-            st.rx_iq_phase = pt.extra_a;
-            st.rx_iq_gain = pt.extra_b;
-        }
-        upsert_channel_iq_dc(st.rx_iq_channels,
-                             ChannelIqDc{pt.channel, dc, pt.extra_b, pt.extra_a});
-        return CalRecordStatus{};
-    }
+    case CalEntryType::RxIqDc:
     case CalEntryType::TxIqDc: {
-        const ComplexF dc(static_cast<float>(pt.reference_value),
-                          static_cast<float>(pt.measured_value));
-        if (pt.channel == 0) {
-            st.tx_dc_offset = dc;
-            st.tx_iq_phase = pt.extra_a;
-            st.tx_iq_gain = pt.extra_b;
+        const auto dci = static_cast<float>(pt.reference_value);
+        const auto dcq = static_cast<float>(pt.measured_value);
+        if (!std::isfinite(dci) || !std::isfinite(dcq)) {
+            return make_error(ErrorCode::CalibrationError,
+                              "DC offset exceeds float range in CalibrationPoint");
         }
-        upsert_channel_iq_dc(st.tx_iq_channels,
-                             ChannelIqDc{pt.channel, dc, pt.extra_b, pt.extra_a});
+        const ComplexF dc(dci, dcq);
+        if (pt.type == CalEntryType::RxIqDc) {
+            if (pt.channel == 0) {
+                st.rx_dc_offset = dc;
+                st.rx_iq_phase = pt.extra_a;
+                st.rx_iq_gain = pt.extra_b;
+            }
+            upsert_channel_iq_dc(st.rx_iq_channels,
+                                 ChannelIqDc{pt.channel, dc, pt.extra_b, pt.extra_a});
+        } else {
+            if (pt.channel == 0) {
+                st.tx_dc_offset = dc;
+                st.tx_iq_phase = pt.extra_a;
+                st.tx_iq_gain = pt.extra_b;
+            }
+            upsert_channel_iq_dc(st.tx_iq_channels,
+                                 ChannelIqDc{pt.channel, dc, pt.extra_b, pt.extra_a});
+        }
         return CalRecordStatus{};
     }
     }
@@ -107,6 +114,27 @@ namespace astrolabe::hal {
 
 namespace detail {
 
+[[nodiscard]] inline Result<double> parse_cal_double_field(std::string_view sv) {
+    auto r = parse_double(sv);
+    if (!r) {
+        return make_error(ErrorCode::CalibrationError, r.error().message);
+    }
+    return *r;
+}
+
+[[nodiscard]] inline Result<float> parse_cal_float_field(std::string_view sv,
+                                                         const std::string& line) {
+    auto r = parse_double(sv);
+    if (!r) {
+        return make_error(ErrorCode::CalibrationError, r.error().message);
+    }
+    if (!std::isfinite(static_cast<float>(*r))) {
+        return make_error(ErrorCode::CalibrationError,
+                          "Float field out of range in calibration payload: " + line);
+    }
+    return static_cast<float>(*r);
+}
+
 [[nodiscard]] inline Result<void> parse_iqdc_csv_line(const std::string& val,
                                                       const std::string& line,
                                                       std::vector<ChannelIqDc>& dst) {
@@ -119,17 +147,15 @@ namespace detail {
                           "Malformed per-channel IQDC entry: " + line);
     }
     auto ch = parse_size(ch_s);
-    auto dci = parse_double(dci_s);
-    auto dcq = parse_double(dcq_s);
+    auto dci = parse_cal_float_field(dci_s, line);
+    auto dcq = parse_cal_float_field(dcq_s, line);
     auto ph = parse_double(ph_s);
     auto gi = parse_double(gi_s);
     if (!ch || !dci || !dcq || !ph || !gi) {
         return make_error(ErrorCode::CalibrationError,
                           "Invalid numeric field in IQDC entry: " + line);
     }
-    upsert_channel_iq_dc(
-        dst, ChannelIqDc{*ch, ComplexF(static_cast<float>(*dci), static_cast<float>(*dcq)),
-                         *gi, *ph});
+    upsert_channel_iq_dc(dst, ChannelIqDc{*ch, ComplexF(*dci, *dcq), *gi, *ph});
     return {};
 }
 
@@ -190,6 +216,45 @@ namespace detail {
     return {};
 }
 
+[[nodiscard]] inline Result<void> apply_cal_kv_line(LinearIqCalState& st,
+                                                    float& dc_i,
+                                                    float& dc_q,
+                                                    float& tx_dc_i,
+                                                    float& tx_dc_q,
+                                                    const std::string& key,
+                                                    const std::string& val,
+                                                    const std::string& line) {
+    auto req_double = [&](double& dst) -> Result<void> {
+        auto r = parse_cal_double_field(val);
+        if (!r) return std::unexpected(r.error());
+        dst = *r;
+        return {};
+    };
+    auto req_float = [&](float& dst) -> Result<void> {
+        auto r = parse_cal_float_field(val, line);
+        if (!r) return std::unexpected(r.error());
+        dst = *r;
+        return {};
+    };
+
+    if (key == "freq_ppm") return req_double(st.freq_ppm);
+    if (key == "dc_i") return req_float(dc_i);
+    if (key == "dc_q") return req_float(dc_q);
+    if (key == "iq_gain") return req_double(st.rx_iq_gain);
+    if (key == "iq_phase") return req_double(st.rx_iq_phase);
+    if (key == "tx_dc_i") return req_float(tx_dc_i);
+    if (key == "tx_dc_q") return req_float(tx_dc_q);
+    if (key == "tx_iq_gain") return req_double(st.tx_iq_gain);
+    if (key == "tx_iq_phase") return req_double(st.tx_iq_phase);
+    if (key == "rx_iqdc") return parse_iqdc_csv_line(val, line, st.rx_iq_channels);
+    if (key == "tx_iqdc") return parse_iqdc_csv_line(val, line, st.tx_iq_channels);
+    if (key == "rx") return parse_power_csv_line(val, line, st.rx_table);
+    if (key == "tx") return parse_power_csv_line(val, line, st.tx_table);
+    if (key == "rx_ceil") return parse_ceiling_csv_line(val, line, st.rx_gain_ceilings);
+    if (key == "tx_ceil") return parse_ceiling_csv_line(val, line, st.tx_gain_ceilings);
+    return {};
+}
+
 } // namespace detail
 
 [[nodiscard]] inline Result<LinearIqCalState> parse_linear_iq_cal_state(
@@ -212,37 +277,10 @@ namespace detail {
         }
         const std::string key = trim(line.substr(0, eq));
         const std::string val = trim(line.substr(eq + 1));
-
-        auto req_double = [&](double& dst) -> Result<void> {
-            auto r = parse_double(val);
-            if (!r) return make_error(ErrorCode::CalibrationError, r.error().message);
-            dst = *r;
-            return {};
-        };
-        auto req_float = [&](float& dst) -> Result<void> {
-            auto r = parse_double(val);
-            if (!r) return make_error(ErrorCode::CalibrationError, r.error().message);
-            dst = static_cast<float>(*r);
-            return {};
-        };
-
-        Result<void> r{};
-        if (key == "freq_ppm") r = req_double(st.freq_ppm);
-        else if (key == "dc_i") r = req_float(dc_i);
-        else if (key == "dc_q") r = req_float(dc_q);
-        else if (key == "iq_gain") r = req_double(st.rx_iq_gain);
-        else if (key == "iq_phase") r = req_double(st.rx_iq_phase);
-        else if (key == "tx_dc_i") r = req_float(tx_dc_i);
-        else if (key == "tx_dc_q") r = req_float(tx_dc_q);
-        else if (key == "tx_iq_gain") r = req_double(st.tx_iq_gain);
-        else if (key == "tx_iq_phase") r = req_double(st.tx_iq_phase);
-        else if (key == "rx_iqdc") r = detail::parse_iqdc_csv_line(val, line, st.rx_iq_channels);
-        else if (key == "tx_iqdc") r = detail::parse_iqdc_csv_line(val, line, st.tx_iq_channels);
-        else if (key == "rx") r = detail::parse_power_csv_line(val, line, st.rx_table);
-        else if (key == "tx") r = detail::parse_power_csv_line(val, line, st.tx_table);
-        else if (key == "rx_ceil") r = detail::parse_ceiling_csv_line(val, line, st.rx_gain_ceilings);
-        else if (key == "tx_ceil") r = detail::parse_ceiling_csv_line(val, line, st.tx_gain_ceilings);
-        if (!r) return std::unexpected(r.error());
+        if (auto r = detail::apply_cal_kv_line(st, dc_i, dc_q, tx_dc_i, tx_dc_q, key, val, line);
+            !r) {
+            return std::unexpected(r.error());
+        }
     }
 
     st.rx_dc_offset = ComplexF(dc_i, dc_q);

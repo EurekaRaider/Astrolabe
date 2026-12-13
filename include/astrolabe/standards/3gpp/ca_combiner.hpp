@@ -5,6 +5,7 @@
 #include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 
 #include <span>
+#include <string>
 #include <utility>
 
 namespace astrolabe::standards::threegpp {

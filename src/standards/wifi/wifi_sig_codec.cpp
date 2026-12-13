@@ -69,19 +69,19 @@ std::uint16_t compute_ppdu_lsig_length(WifiStandard std,
     if (std == WifiStandard::Dot11n || std == WifiStandard::Dot11ac) {
         const double pre_us =
             ((std == WifiStandard::Dot11ac) ? 16.0 : 12.0) + 4.0 * static_cast<double>(n_ltf);
-        const double t_sym = short_gi ? 3.6 : 4.0;
-        const double total_us = pre_us + static_cast<double>(num_data_syms) * t_sym;
-        const auto n_4us = static_cast<int>(std::ceil((total_us - 1e-9) / 4.0));
+        const double t_sym_us = short_gi ? 3.6 : 4.0;
+        const double total_us = pre_us + static_cast<double>(num_data_syms) * t_sym_us;
+        const auto n_4us = static_cast<int>(std::ceil((total_us - 1.0e-9) / 4.0));
         return static_cast<std::uint16_t>(std::clamp(3 * n_4us - 3, 3, 4095));
     }
-    const double t_cp = (gi_code == 0) ? 0.8 : (gi_code == 2 ? 3.2 : 1.6);
-    const double t_ltf_body = (ltf_mult == 1) ? 3.2 : (ltf_mult == 2 ? 6.4 : 12.8);
-    const double t_ltf = t_ltf_body + t_cp;
-    const double t_sym = 12.8 + t_cp;
+    const double t_cp_us = (gi_code == 0) ? 0.8 : (gi_code == 2 ? 3.2 : 1.6);
+    const double t_ltf_body_us = (ltf_mult == 1) ? 3.2 : (ltf_mult == 2 ? 6.4 : 12.8);
+    const double t_ltf_us = t_ltf_body_us + t_cp_us;
+    const double t_sym_us = 12.8 + t_cp_us;
     const double pre_us = 16.0 + 4.0 * static_cast<double>(extra_sig_syms) +
-                          t_ltf * static_cast<double>(n_ltf);
-    const double total_us = pre_us + static_cast<double>(num_data_syms) * t_sym;
-    const auto n_4us = static_cast<int>(std::ceil((total_us - 1e-9) / 4.0));
+                          t_ltf_us * static_cast<double>(n_ltf);
+    const double total_us = pre_us + static_cast<double>(num_data_syms) * t_sym_us;
+    const auto n_4us = static_cast<int>(std::ceil((total_us - 1.0e-9) / 4.0));
     if (std == WifiStandard::Dot11ax) {
         // IEEE 802.11ax §27.3.11.5:
         // - HE SU / HE TB: m = 2 so (L_LENGTH % 3) == 1
@@ -118,16 +118,16 @@ std::size_t recover_ppdu_num_data_syms(WifiStandard std,
             std::max(0, static_cast<int>(std::floor((data_us + 1e-6) / 4.0))));
     }
     const int pad_m = (std == WifiStandard::Dot11ax) ? (is_he_mu ? 4 : 5) : 3;
-    const double t_cp = (gi_code == 0) ? 0.8 : (gi_code == 2 ? 3.2 : 1.6);
-    const double t_ltf_body = (ltf_mult == 1) ? 3.2 : (ltf_mult == 2 ? 6.4 : 12.8);
-    const double t_ltf = t_ltf_body + t_cp;
-    const double t_sym = 12.8 + t_cp;
+    const double t_cp_us = (gi_code == 0) ? 0.8 : (gi_code == 2 ? 3.2 : 1.6);
+    const double t_ltf_body_us = (ltf_mult == 1) ? 3.2 : (ltf_mult == 2 ? 6.4 : 12.8);
+    const double t_ltf_us = t_ltf_body_us + t_cp_us;
+    const double t_sym_us = 12.8 + t_cp_us;
     const double pre_us = 16.0 + 4.0 * static_cast<double>(extra_sig_syms) +
-                          t_ltf * static_cast<double>(n_ltf);
+                          t_ltf_us * static_cast<double>(n_ltf);
     const double total_us = ((static_cast<int>(lsig_len) + pad_m) / 3) * 4.0;
     const double data_us = std::max(0.0, total_us - pre_us);
     return static_cast<std::size_t>(
-        std::max(0, static_cast<int>(std::floor((data_us + 1e-6) / t_sym))));
+        std::max(0, static_cast<int>(std::floor((data_us + 1.0e-6) / t_sym_us))));
 }
 
 std::vector<std::uint8_t> encode_htsig_bits(int mcs,

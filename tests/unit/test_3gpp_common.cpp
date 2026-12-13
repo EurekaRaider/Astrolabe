@@ -16,6 +16,7 @@
 #include <cmath>
 #include <iostream>
 #include <numbers>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -362,6 +363,26 @@ TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
         merge_2cc_results("LTE_CA_2CC", wide, r0, r1, 40.0e6, wide_seg, *fft, -30.0);
     ASSERT_TRUE(merged_narrow.has_value());
     EXPECT_FALSE(merged_narrow->pass);
+
+    // Leave-one-out pilot EVM on pure thermal noise must NOT report tautological 0.0%!
+    {
+        std::mt19937 rng(0xCAFEBABEu);
+        std::normal_distribution<float> gauss(0.0f, 0.1f);
+        std::vector<ComplexF> noise_slot(slot_len);
+        for (auto& s : noise_slot) s = {gauss(rng), gauss(rng)};
+
+        AnnexFEvmConfig ecfg;
+        ecfg.alloc_sc_start = 0;
+        ecfg.alloc_sc_count = 48;
+        ecfg.mod_scheme = ModScheme::Qpsk;
+        ecfg.data_symbol_indices = {0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13};
+        auto pseq = generate_low_papr_sequence(48, 0, 0, 0.0);
+        ASSERT_TRUE(pseq.has_value());
+        ecfg.dmrs_pilots = {DmrsSymbolPilot{2, 0, 1, *pseq}, DmrsSymbolPilot{11, 0, 1, *pseq}};
+        auto ev = evaluate_slot_annex_f(spec, noise_slot, ecfg, *fft);
+        ASSERT_TRUE(ev.has_value());
+        EXPECT_GT(ev->dmrs_evm_rms_pct, 50.0);
+    }
 }
 
 } // namespace

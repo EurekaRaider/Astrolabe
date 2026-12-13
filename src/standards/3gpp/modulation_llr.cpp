@@ -4,7 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace astrolabe::standards::threegpp {
 
@@ -57,7 +63,7 @@ constexpr auto kPam2 = build_pam_table<2>();
 constexpr auto kPam3 = build_pam_table<3>();
 constexpr auto kPam4 = build_pam_table<4>();
 
-std::span<const float> pam_table_for(std::size_t bits_per_axis) noexcept {
+[[nodiscard]] std::span<const float> pam_table_for(std::size_t bits_per_axis) noexcept {
     if (bits_per_axis == 1) return kPam1;
     if (bits_per_axis == 2) return kPam2;
     if (bits_per_axis == 3) return kPam3;
@@ -88,7 +94,7 @@ void demap_axis_llrs(float x,
                      float inv_sigma2,
                      float* out_axis_llrs) noexcept {
     const auto tbl = pam_table_for(bits_per_axis);
-    float d2_buf[16];
+    std::array<float, 16> d2_buf{};
     for (std::size_t b = 0; b < tbl.size(); ++b) {
         const float diff = x - tbl[b];
         d2_buf[b] = diff * diff;
@@ -249,11 +255,11 @@ std::vector<float> demodulate_3gpp_llrs(std::span<const ComplexF> syms,
     }
 
     const std::size_t axis_bits = qm / 2;
-    float li[4]{};
-    float lq[4]{};
+    std::array<float, 4> li{};
+    std::array<float, 4> lq{};
     for (std::size_t i = 0; i < syms.size(); ++i) {
-        demap_axis_llrs(syms[i].real(), axis_bits, inv_sigma2, li);
-        demap_axis_llrs(syms[i].imag(), axis_bits, inv_sigma2, lq);
+        demap_axis_llrs(syms[i].real(), axis_bits, inv_sigma2, li.data());
+        demap_axis_llrs(syms[i].imag(), axis_bits, inv_sigma2, lq.data());
         for (std::size_t k = 0; k < axis_bits; ++k) {
             llrs[i * qm + 2 * k] = li[k];
             llrs[i * qm + 2 * k + 1] = lq[k];

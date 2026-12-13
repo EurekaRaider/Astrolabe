@@ -3,6 +3,7 @@
 #include "wifi_coding.hpp"
 #include "wifi_ofdm_internal.hpp"
 #include "wifi_ofdma_ru_plan.hpp"
+#include "wifi_qam.hpp"
 
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
@@ -394,5 +395,24 @@ INSTANTIATE_TEST_SUITE_P(
         WifiGenLoopbackCase{"11ax", "40", "11", "1", "ru_size", "106", 5.23e9},
         WifiGenLoopbackCase{"11be", "80", "13", "2", "gi", "0.8", 6.145e9},
         WifiGenLoopbackCase{"11be", "320", "7", "1", "ru_size", "996", 6.265e9}));
+
+TEST(WifiAuditRegressionTest, DeclarativeScpiRulesAndBccPolyRoundtrip) {
+    auto mod = create_wifi_module();
+    ASSERT_NE(mod, nullptr);
+    EXPECT_FALSE(mod->scpi_param_rules().empty());
+
+    // IEEE 802.11-2020 §17.3.5.6 BCC (0x6D/0x4F) encode/decode round-trip at R=1/2 & R=3/4
+    std::vector<std::uint8_t> bits(96, 0u);
+    for (std::size_t i = 0; i + 6 < bits.size(); ++i) {
+        bits[i] = static_cast<std::uint8_t>((i * 7 + 3) & 1u);
+    }
+    for (WifiCodeRate rate : {WifiCodeRate::R1_2, WifiCodeRate::R3_4}) {
+        const auto coded = bcc_encode(bits, rate);
+        ASSERT_FALSE(coded.empty());
+        const auto decoded = bcc_viterbi_decode(coded, rate);
+        ASSERT_GE(decoded.size(), bits.size());
+        EXPECT_TRUE(std::equal(bits.begin(), bits.end(), decoded.begin()));
+    }
+}
 
 } // namespace

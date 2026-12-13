@@ -3,6 +3,7 @@
 #include <astrolabe/core/types.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,6 +39,9 @@ struct ScpiParamRule {
 [[nodiscard]] bool matches_scpi_param_rule(std::span<const ScpiParamRule> rules,
                                            std::span<const std::string> subnodes) noexcept;
 
+using ScpiParamMergeFn =
+    std::function<void(ParameterMap& params, std::string_view key, std::string_view value)>;
+
 // Execute a table-driven set or query against `params`.
 // Returns Result<true> when matched and applied/queried, Result<false> when no rule matched,
 // or an Error when arguments for a matched rule are missing/malformed.
@@ -46,10 +50,17 @@ struct ScpiParamRule {
                                                   std::span<const std::string> args,
                                                   bool is_query,
                                                   ParameterMap& params,
-                                                  std::optional<std::string>& query_out);
+                                                  std::optional<std::string>& query_out,
+                                                  const ScpiParamMergeFn& merge_fn = {});
 
-// Merge a single standard parameter key/value while keeping 1CC unprefixed keys and `cc0.*` /
-// `cc1.*` carrier-prefixed keys mutually consistent across `1CC <-> 2CC` and preset transitions.
+// Standard-agnostic single-entry & batch parameter merging (trims whitespace, lowercases keys).
+void merge_plain_param_entry(ParameterMap& params,
+                             std::string_view key,
+                             std::string_view value);
+void merge_plain_param_map(ParameterMap& dst, const ParameterMap& incoming);
+
+// Merge a single 3GPP/CA-aware standard parameter key/value while keeping 1CC unprefixed keys and
+// `cc0.*` / `cc1.*` carrier-prefixed keys mutually consistent across `1CC <-> 2CC` and preset transitions.
 void merge_standard_param_entry(ParameterMap& params,
                                 std::string_view key,
                                 std::string_view value);

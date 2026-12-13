@@ -3,33 +3,38 @@
 #include <astrolabe/scpi/scpi_router.hpp>
 #include <astrolabe/web/web_server.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace astrolabe::web::detail {
 
 struct HttpRequest {
+    using StringMap = std::map<std::string, std::string, std::less<>>;
+
     std::string method;
     std::string raw_target;
     std::string path;
     std::string http_version{"HTTP/1.1"};
-    std::map<std::string, std::string> query;
-    std::map<std::string, std::string> headers; // lowercased header names
+    StringMap query;
+    StringMap headers; // lowercased header names
     std::string body;
 
     [[nodiscard]] std::optional<std::string> header(std::string_view lower_name) const {
-        auto it = headers.find(std::string(lower_name));
+        const auto it = headers.find(lower_name);
         if (it == headers.end()) return std::nullopt;
         return it->second;
     }
 
     [[nodiscard]] std::optional<std::string> query_param(std::string_view name) const {
-        auto it = query.find(std::string(name));
+        const auto it = query.find(name);
         if (it == query.end()) return std::nullopt;
         return it->second;
     }
@@ -42,17 +47,17 @@ struct HttpResponse {
     std::vector<std::pair<std::string, std::string>> extra_headers;
     std::vector<std::uint8_t> body;
 
-    static HttpResponse json(int code, std::string_view text, std::string payload);
-    static HttpResponse error_json(int code,
-                                   std::string_view status_txt,
-                                   std::string_view err_code,
-                                   std::string_view message);
-    static HttpResponse binary(std::vector<std::uint8_t> payload);
-    static HttpResponse bytes(int code,
-                              std::string_view status_txt,
-                              std::string content_type,
-                              std::span<const std::uint8_t> data,
-                              std::string_view cache_control = "no-cache");
+    [[nodiscard]] static HttpResponse json(int code, std::string_view text, std::string payload);
+    [[nodiscard]] static HttpResponse error_json(int code,
+                                                 std::string_view status_txt,
+                                                 std::string_view err_code,
+                                                 std::string_view message);
+    [[nodiscard]] static HttpResponse binary(std::vector<std::uint8_t> payload);
+    [[nodiscard]] static HttpResponse bytes(int code,
+                                            std::string_view status_txt,
+                                            std::string content_type,
+                                            std::span<const std::uint8_t> data,
+                                            std::string_view cache_control = "no-cache");
 };
 
 struct EmbeddedAsset {

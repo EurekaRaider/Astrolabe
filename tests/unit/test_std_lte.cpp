@@ -108,6 +108,7 @@ INSTANTIATE_TEST_SUITE_P(
         TurboCase{16, 144, 0},     // Min QPP block K=40 (16 + 24 = 40)
         TurboCase{256, 900, 1},    // RV1
         TurboCase{1024, 2400, 2},  // Punctured R ~ 0.43 + RV2
+        TurboCase{1024, 1600, 0},  // Punctured R ~ 0.65 (> 1/2) verifying TS 36.212 interlaced parity!
         TurboCase{4096, 13000, 3}, // Large QPP + RV3
         TurboCase{6120, 19000, 0})); // Max QPP block K=6144 (6120 + 24 = 6144)
 

@@ -60,9 +60,12 @@ struct NrResolvedConfig {
     bool pusch_mux_uci{false};
 
     // PUCCH Format 0 / 1 / 2 / 3 / 4
+    static constexpr std::uint32_t kDefaultUciPayload = 0x5A3Cu;
     int pucch_format{2};
     std::size_t uci_bits{16};
-    std::uint32_t uci_payload{0x5A3Cu};
+    std::optional<std::uint32_t> expected_uci_payload;
+    std::size_t pucch_occ_len{2}; // TS 38.211 §6.3.2.6.3 Format 4 OCC length (2 or 4)
+    std::size_t pucch_occ_idx{0}; // Format 4 OCC index [0, pucch_occ_len)
 
     // PRACH Long (0,1,2,3) & Short (A1,A2,A3,B1,B4,C0,C2)
     std::string prach_format{"A1"};
@@ -97,6 +100,17 @@ struct NrResolvedConfig {
 [[nodiscard]] double nr_normative_evm_limit_pct(threegpp::ModScheme mod) noexcept;
 [[nodiscard]] std::vector<threegpp::SemLimitSegment> build_nr_fr1_sem_segments(double bw_mhz);
 [[nodiscard]] threegpp::AclrSpec build_nr_aclr_spec(const NrFr1GridEntry& g) noexcept;
+[[nodiscard]] std::vector<std::uint8_t> build_nr_uci_bits(const NrResolvedConfig& cfg,
+                                                          std::size_t bit_count);
+[[nodiscard]] Result<std::vector<std::uint8_t>> encode_nr_uci_block(
+    std::span<const std::uint8_t> uci_bits, std::size_t out_coded_bits);
+[[nodiscard]] bool decode_nr_uci_block(std::span<const float> coded_llrs,
+                                       const NrResolvedConfig& cfg,
+                                       std::span<const std::uint8_t> expected_uci,
+                                       double evm_pct = 0.0);
+void finalize_nr_waveform_unit_rms(IdealBasebandWaveform& wf,
+                                   std::size_t active_off,
+                                   double idle_us);
 
 // 5G NR Polar codec + CRC-Aided Successive Cancellation List (CA-SCL, L=8) + rate matching.
 struct NrPolarDecodeOutput {

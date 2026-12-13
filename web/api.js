@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const A = window.AstrolabeApp;
-  const { state, $, t, escHtml, toast } = A;
+  const { state, $, escHtml, toast } = A;
 
   // ==================== HTTP CLIENT ====================
   function authHeaders(isWrite) {
@@ -65,7 +65,7 @@
     if (buf.byteLength < 40) return null;
     const dv = new DataView(buf);
     const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-    if (magic !== 'ASPC') return null;
+    if (magic !== 'ASPC' || dv.getUint32(4, true) !== 1) return null;
     const bins = dv.getUint32(8, true);
     const segments = dv.getUint32(12, true);
     const startHz = dv.getFloat64(16, true);
@@ -83,7 +83,7 @@
     if (buf.byteLength < 48) return null;
     const dv = new DataView(buf);
     const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-    if (magic !== 'ATDM') return null;
+    if (magic !== 'ATDM' || dv.getUint32(4, true) !== 1) return null;
     const buckets = dv.getUint32(8, true);
     const flags = dv.getUint32(12, true);
     const sampleRateHz = dv.getFloat64(16, true);
@@ -103,7 +103,7 @@
     if (buf.byteLength < 32) return null;
     const dv = new DataView(buf);
     const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-    if (magic !== 'ACNS') return null;
+    if (magic !== 'ACNS' || dv.getUint32(4, true) !== 1) return null;
     const mode = dv.getUint32(8, true);
     const count = dv.getUint32(12, true);
     const total = dv.getUint32(16, true);
@@ -115,7 +115,6 @@
       const iq = count > 0 ? new Float32Array(buf, 32, count * 2) : new Float32Array(0);
       return { mode: 0, count, total, scale, iq };
     }
-    // Sparse { u16 gx, u16 gy, u32 cnt }
     const cells = new Array(count);
     let off = 32;
     for (let i = 0; i < count; i++, off += 8) {
@@ -123,7 +122,6 @@
     }
     return { mode: 1, count, total, gridSize: gridSize || 256, scale, maxCell: Math.max(1, maxCell), cells };
   }
-
 
   // ==================== DATA FETCHERS ====================
   async function loadInfoAndStations() {
@@ -159,6 +157,61 @@
     }
   }
 
+  async function fetchActiveTraceBinaries(reqId) {
+    const useStitchedSpec = Boolean(
+      (!state.resultObj || state.showingStitchedSpec) &&
+      !state.historyId &&
+      state.instState &&
+      state.instState.has_stitched_spectrum
+    );
+    if (!state.resultObj && !useStitchedSpec) {
+      state.spec = null; state.timeData = null; state.constData = null;
+      state.lastBytes = { spec: 0, td: 0, cons: 0 };
+      A.updatePerfBadges(0);
+      A.drawResultsCanvases();
+      return;
+    }
+
+    const zoomQ = state.specZoom
+      ? `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`
+      : '';
+    const stUrl = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/STITCHED/spectrum.bin?max_bins=2048${zoomQ}`;
+
+    if (!state.resultObj) {
+      const sb = await apiBinary(stUrl);
+      if (reqId !== state.traceReqId) return;
+      const t0 = performance.now();
+      state.spec = decodeSpectrumBin(sb);
+      state.timeData = null;
+      state.constData = null;
+      state.lastBytes = { spec: sb.byteLength, td: 0, cons: 0 };
+      if (state.spec) $('spec-seg-pill').textContent = `${state.spec.segments} Segments (Stitched)`;
+      A.drawResultsCanvases();
+      A.updatePerfBadges(performance.now() - t0);
+      return;
+    }
+
+    const base = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/${encodeURIComponent(state.std)}`;
+    const hq = state.historyId ? `history_id=${state.historyId}&` : '';
+    const specUrl = useStitchedSpec ? stUrl : `${base}/spectrum.bin?${hq}max_bins=2048${zoomQ}`;
+    const tdUrl = `${base}/timedomain.bin?${hq}max_buckets=1024`;
+    const consUrl = `${base}/constellation.bin?${hq}mode=${state.constMode}&grid=256&max_points=4096`;
+
+    const [sb, tb, cb] = await Promise.all([apiBinary(specUrl), apiBinary(tdUrl), apiBinary(consUrl)]);
+    if (reqId !== state.traceReqId) return;
+
+    const t0 = performance.now();
+    state.spec = decodeSpectrumBin(sb);
+    state.timeData = decodeTimeDomainBin(tb);
+    state.constData = decodeConstellationBin(cb);
+    state.lastBytes = { spec: sb.byteLength, td: tb.byteLength, cons: cb.byteLength };
+    if (useStitchedSpec && state.spec) {
+      $('spec-seg-pill').textContent = `${state.spec.segments} Segments (Stitched)`;
+    }
+    A.drawResultsCanvases();
+    A.updatePerfBadges(performance.now() - t0);
+  }
+
   async function loadResultsAndTraces() {
     if (document.hidden && state.view === 'results') return;
     const reqId = ++state.traceReqId;
@@ -172,57 +225,7 @@
       state.resultObj = resResp.has_result ? resResp.result : null;
       state.history = histResp.history || [];
       A.renderResultPanel();
-
-      if ((!state.resultObj || state.showingStitchedSpec) && !state.historyId &&
-          state.instState && state.instState.has_stitched_spectrum) {
-        let stUrl = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/STITCHED/spectrum.bin?max_bins=2048`;
-        if (state.specZoom) {
-          stUrl += `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`;
-        }
-        const sb = await apiBinary(stUrl);
-        if (reqId !== state.traceReqId) return;
-        const t0 = performance.now();
-        state.spec = decodeSpectrumBin(sb);
-        if (!state.resultObj) {
-          state.timeData = null; state.constData = null;
-          state.lastBytes = { spec: sb.byteLength, td: 0, cons: 0 };
-        } else {
-          state.lastBytes.spec = sb.byteLength;
-        }
-        if (state.spec) {
-          $('spec-seg-pill').textContent = `${state.spec.segments} Segments (Stitched)`;
-        }
-        A.drawResultsCanvases();
-        A.updatePerfBadges(performance.now() - t0);
-        return;
-      }
-      if (!state.resultObj) {
-        state.spec = null; state.timeData = null; state.constData = null;
-        state.lastBytes = { spec: 0, td: 0, cons: 0 };
-        A.updatePerfBadges(0);
-        A.drawResultsCanvases();
-        return;
-      }
-
-      const base = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/${encodeURIComponent(state.std)}`;
-      const hq = state.historyId ? `history_id=${state.historyId}&` : '';
-      let specUrl = `${base}/spectrum.bin?${hq}max_bins=2048`;
-      if (state.specZoom) {
-        specUrl += `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`;
-      }
-      const tdUrl = `${base}/timedomain.bin?${hq}max_buckets=1024`;
-      const consUrl = `${base}/constellation.bin?${hq}mode=${state.constMode}&grid=256&max_points=4096`;
-
-      const [sb, tb, cb] = await Promise.all([apiBinary(specUrl), apiBinary(tdUrl), apiBinary(consUrl)]);
-      if (reqId !== state.traceReqId) return;
-
-      const t0 = performance.now();
-      state.spec = decodeSpectrumBin(sb);
-      state.timeData = decodeTimeDomainBin(tb);
-      state.constData = decodeConstellationBin(cb);
-      state.lastBytes = { spec: sb.byteLength, td: tb.byteLength, cons: cb.byteLength };
-      A.drawResultsCanvases();
-      A.updatePerfBadges(performance.now() - t0);
+      await fetchActiveTraceBinaries(reqId);
     } catch (err) {
       toast(err.message, true);
     }
@@ -230,9 +233,9 @@
 
   async function loadCalibrationAndFixtures(preserveDraft = false, fixtureOverride = null) {
     try {
-      const fixParam = encodeURIComponent(
-        fixtureOverride || $('sel-fix').value || state.fixtureData.selected_fixture || 'DEFAULT'
-      );
+      const selFixEl = $('sel-fix');
+      const targetFix = fixtureOverride || state.fixtureData.selected_fixture || (selFixEl && selFixEl.value) || 'DEFAULT';
+      const fixParam = encodeURIComponent(targetFix);
       const portParam = encodeURIComponent($('sel-port').value || 'PORT1');
       const [cal, fix] = await Promise.all([
         apiJson('GET', '/api/v1/cal/status'),
@@ -278,6 +281,9 @@
       $('ctrl-ctx').textContent = state.ctx;
       $('scpi-ctx').textContent = `[${state.ctx}] >`;
       await loadInstState();
+      if (state.instState && state.instState.effective_fixture) {
+        state.fixtureData.selected_fixture = state.instState.effective_fixture;
+      }
     }
     if (stdChanged) {
       state.std = nextStd;
@@ -353,8 +359,10 @@
     if (A.renderAllStandardBuilders) A.renderAllStandardBuilders(false);
   }
 
-
   Object.assign(A, {
-    authHeaders, showDriveAlert, clearDriveAlert, apiJson, apiBinary, decodeSpectrumBin, decodeTimeDomainBin, decodeConstellationBin, loadInfoAndStations, loadInstState, loadResultsAndTraces, loadCalibrationAndFixtures, updateSelectSafely, selectContextAndStandard, syncContextDropdown, syncStandardTabs
+    authHeaders, showDriveAlert, clearDriveAlert, apiJson, apiBinary,
+    decodeSpectrumBin, decodeTimeDomainBin, decodeConstellationBin,
+    loadInfoAndStations, loadInstState, loadResultsAndTraces, loadCalibrationAndFixtures,
+    updateSelectSafely, selectContextAndStandard, syncContextDropdown, syncStandardTabs
   });
 })();

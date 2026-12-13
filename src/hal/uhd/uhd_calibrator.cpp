@@ -1,14 +1,18 @@
 #include "uhd_cal_internal.hpp"
 
 #include <algorithm>
-#include <locale>
-#include <sstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace astrolabe::hal::detail {
 
 std::string UhdCalibrationSnapshot::summary() const {
-    return format_linear_cal_summary(ver, backend, "", rx_table.size(), tx_table.size(),
+    return format_linear_cal_summary(ver, backend, model, rx_table.size(), tx_table.size(),
                                      rx_gain_ceilings.size(), tx_gain_ceilings.size(), fixture_id,
                                      fixture_losses.size(), freq_ppm);
 }
@@ -27,21 +31,23 @@ double UhdCalibrationSnapshot::resolve_tx_offset_db(double freq_hz,
     return tx_index.resolve_tx_gain_offset(freq_hz, base_gain_db, min_gain_db, max_gain_db, channel);
 }
 
-double UhdCalibrationSnapshot::lookup_fixture_loss_db(double freq_hz,
-                                                      std::size_t channel,
-                                                      RfDirection dir,
-                                                      std::string_view req_fixture_id) const {
+double UhdCalibrationSnapshot::lookup_fixture_loss_db(
+    double freq_hz,
+    std::size_t channel,
+    RfDirection dir,
+    std::string_view req_fixture_id) const noexcept {
     const std::string_view eff_fix =
         req_fixture_id.empty() ? std::string_view(fixture_id) : req_fixture_id;
-    return interpolate_channel_fixture_loss_db(fixture_losses, freq_hz, channel, dir, eff_fix);
+    return fixture_loss_index.lookup_channel_db(freq_hz, channel, dir, eff_fix);
 }
 
-double UhdCalibrationSnapshot::lookup_port_fixture_loss_db(double freq_hz,
-                                                           std::string_view port_id,
-                                                           std::string_view req_fixture_id) const {
+double UhdCalibrationSnapshot::lookup_port_fixture_loss_db(
+    double freq_hz,
+    std::string_view port_id,
+    std::string_view req_fixture_id) const noexcept {
     const std::string_view eff_fix =
         req_fixture_id.empty() ? std::string_view(fixture_id) : req_fixture_id;
-    return interpolate_port_fixture_loss_db(fixture_losses, freq_hz, port_id, eff_fix);
+    return fixture_loss_index.lookup_port_db(freq_hz, port_id, eff_fix);
 }
 
 UhdHardwareCalibrator::UhdHardwareCalibrator(std::string backend) : backend_(std::move(backend)) {}
@@ -51,7 +57,8 @@ Result<void> UhdHardwareCalibrator::record_point(const CalibrationPoint& pt) {
     return apply_cal_point_to_state(staged_, pt);
 }
 
-Result<CalRecordStatus> UhdHardwareCalibrator::record_point_with_status(const CalibrationPoint& pt) {
+Result<CalRecordStatus> UhdHardwareCalibrator::record_point_with_status(
+    const CalibrationPoint& pt) {
     std::lock_guard<std::mutex> lock(mu_);
     return apply_cal_point_to_state_with_status(staged_, pt);
 }
@@ -106,6 +113,7 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> UhdHardwareCalibrator::compi
     snap->fixture_losses = fixture_losses;
     std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
               [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    snap->fixture_loss_index.build(snap->fixture_losses);
 
     snap->freq_ppm = parsed->freq_ppm;
     snap->dc_offset = parsed->rx_dc_offset;
@@ -124,8 +132,7 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> UhdHardwareCalibrator::compi
     snap->tx_index = IndexedCalTable2D::build(snap->tx_table);
     snap->rx_ceiling_index = IndexedGainCeilingTable::build(snap->rx_gain_ceilings);
     snap->tx_ceiling_index = IndexedGainCeilingTable::build(snap->tx_gain_ceilings);
-    compute_iq_compensation_matrix(parsed->rx_iq_phase, parsed->rx_iq_gain, snap->iq_m10,
-                                   snap->iq_m11);
+    compute_iq_compensation_matrix(snap->rx_iq_phase, snap->rx_iq_gain, snap->iq_m10, snap->iq_m11);
     return std::unique_ptr<const ICalibrationSnapshot>(std::move(snap));
 }
 
@@ -138,6 +145,7 @@ std::unique_ptr<const ICalibrationSnapshot> UhdHardwareCalibrator::make_default_
     snap->fixture_losses = fixture_losses;
     std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
               [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    snap->fixture_loss_index.build(snap->fixture_losses);
     return snap;
 }
 

@@ -69,12 +69,27 @@ struct TransactionGuard {
     }
 };
 
+[[nodiscard]] inline Result<sqlite3*> require_db_locked(void* handle) {
+    if (!handle) {
+        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
+    }
+    return static_cast<sqlite3*>(handle);
+}
+
+[[nodiscard]] inline Result<void> prepare_sql(sqlite3* db, const char* sql, StmtGuard& sg) {
+    if (sqlite3_prepare_v2(db, sql, -1, &sg.stmt, nullptr) != SQLITE_OK) {
+        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
+    }
+    return {};
+}
+
 [[nodiscard]] inline std::string col_text(sqlite3_stmt* stmt, int idx) {
     const unsigned char* txt = sqlite3_column_text(stmt, idx);
     if (!txt) return {};
-    const int n = sqlite3_column_bytes(stmt, idx);
-    return (n > 0) ? std::string(reinterpret_cast<const char*>(txt), static_cast<std::size_t>(n))
-                   : std::string{};
+    const int len_bytes = sqlite3_column_bytes(stmt, idx);
+    return (len_bytes > 0)
+               ? std::string(reinterpret_cast<const char*>(txt), static_cast<std::size_t>(len_bytes))
+               : std::string{};
 }
 
 [[nodiscard]] inline Result<void> bind_str(sqlite3* db,

@@ -44,7 +44,7 @@ public:
     using ClockFn = std::function<std::chrono::system_clock::time_point()>;
 
     explicit AsyncLogger(std::string log_dir = "./logs",
-                         std::chrono::seconds rotation_interval = std::chrono::hours(24),
+                         std::chrono::seconds rotation_interval_s = std::chrono::hours(24),
                          std::size_t max_queue_entries = 8192,
                          std::size_t max_retained_files = 14,
                          ClockFn clock_fn = nullptr);
@@ -79,7 +79,7 @@ public:
     [[nodiscard]] static Result<LogLevel> parse_level(std::string_view text);
 
     // Global process-wide logger accessor (OFF by default)
-    static AsyncLogger& global();
+    [[nodiscard]] static AsyncLogger& global();
 
 private:
     struct Entry {
@@ -89,19 +89,58 @@ private:
         std::string message;
     };
 
+    struct CachedStreamState {
+        std::string target_path;
+        std::string date_tag;
+        std::chrono::system_clock::time_point opened_at{};
+        bool valid{false};
+    };
+
     void writer_loop();
+    [[nodiscard]] bool dequeue_writer_work(std::deque<Entry>& batch,
+                                           bool& force_rot,
+                                           bool& do_close);
     void handle_forced_rotation(std::ofstream& ofs, std::string& opened_path);
     void write_log_batch(const std::deque<Entry>& batch,
                          bool& force_rot,
                          std::ofstream& ofs,
                          std::string& opened_path);
-    [[nodiscard]] bool prepare_rotation_locked(std::chrono::system_clock::time_point now,
+    void ensure_entry_stream(std::chrono::system_clock::time_point ts,
+                             std::string_view entry_date,
+                             bool& force_rot,
+                             CachedStreamState& cached,
+                             std::ofstream& ofs,
+                             std::string& opened_path);
+    void open_stream_and_prune(const std::string& target_path,
+                               const std::string& rot_dir,
+                               std::size_t rot_keep,
+                               bool rotated,
+                               std::ofstream& ofs,
+                               std::string& opened_path,
+                               bool& state_valid);
+    void write_single_entry(const Entry& entry,
+                            std::string_view ts_str,
+                            std::ofstream& ofs,
+                            std::string& opened_path,
+                            bool& state_valid);
+    void close_stream_if_disabled(bool do_close,
+                                  std::ofstream& ofs,
+                                  std::string& opened_path);
+    [[nodiscard]] bool resolve_rotation_target(std::chrono::system_clock::time_point ts,
                                                bool force,
+                                               CachedStreamState& out_state,
                                                std::string& out_dir,
                                                std::size_t& out_max_retained);
-    static void ensure_dir_and_prune_unlocked(const std::string& log_dir,
+    [[nodiscard]] bool prepare_rotation_locked(std::chrono::system_clock::time_point ts,
+                                               bool force,
+                                               bool disk_has_date_files,
+                                               std::uint64_t disk_max_seq,
+                                               std::string& out_dir,
+                                               std::size_t& out_max_retained);
+    static void prune_retained_files_unlocked(const std::string& log_dir,
+                                              const std::string& active_file_path,
                                               std::size_t max_retained_files);
-    std::chrono::system_clock::time_point now() const;
+    [[nodiscard]] std::chrono::system_clock::time_point now() const;
 
     // Release/acquire atomic on enabled_ (fast-path log() checks relaxed then re-checks under mu_).
     std::atomic<bool> enabled_{false};
@@ -113,7 +152,7 @@ private:
     std::atomic<std::uint64_t> rotation_count_{0};
 
     // Immutable after construction (safe to read concurrently without locks).
-    const std::chrono::seconds rotation_interval_;
+    const std::chrono::seconds rotation_interval_s_;
     const std::size_t max_queue_entries_;
     const std::size_t max_retained_files_;
     const ClockFn clock_fn_;

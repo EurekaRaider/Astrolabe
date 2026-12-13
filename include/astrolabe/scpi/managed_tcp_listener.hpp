@@ -14,21 +14,37 @@
 
 namespace astrolabe::scpi::detail {
 
+enum class PollStatus : std::uint8_t {
+    Ready,
+    Timeout,
+    Error,
+};
+
 constexpr long kRecvTimeout = -2;
+
+void ensure_winsock() noexcept;
+void configure_accepted_socket(std::intptr_t client_fd) noexcept;
+[[nodiscard]] PollStatus poll_fd_readable(std::intptr_t fd, int timeout_ms) noexcept;
+[[nodiscard]] PollStatus poll_fd_writable(std::intptr_t fd, int timeout_ms) noexcept;
 
 void close_socket_fd(std::intptr_t fd) noexcept;
 void shutdown_socket_fd(std::intptr_t fd) noexcept;
-[[nodiscard]] bool send_exact_bytes(std::intptr_t fd, const void* src, std::size_t len) noexcept;
-[[nodiscard]] bool recv_exact_bytes(std::intptr_t fd, void* dst, std::size_t len) noexcept;
+void shutdown_socket_write(std::intptr_t fd) noexcept;
+[[nodiscard]] bool send_exact_bytes(std::intptr_t fd,
+                                    const void* src,
+                                    std::size_t len_bytes) noexcept;
+[[nodiscard]] bool recv_exact_bytes(std::intptr_t fd, void* dst, std::size_t len_bytes) noexcept;
 [[nodiscard]] bool recv_exact_bytes_timeout(std::intptr_t fd,
                                             void* dst,
-                                            std::size_t len,
+                                            std::size_t len_bytes,
                                             int timeout_ms) noexcept;
-[[nodiscard]] long recv_some_bytes(std::intptr_t fd, void* dst, std::size_t max_len) noexcept;
+[[nodiscard]] long recv_some_bytes(std::intptr_t fd,
+                                   void* dst,
+                                   std::size_t max_len_bytes) noexcept;
 // Returns >0 bytes read, 0 on clean peer EOF, kRecvTimeout (-2) on timeout, -1 on socket error.
 [[nodiscard]] long recv_some_bytes_timeout(std::intptr_t fd,
                                            void* dst,
-                                           std::size_t max_len,
+                                           std::size_t max_len_bytes,
                                            int timeout_ms) noexcept;
 
 // Cross-platform managed TCP listener with bounded client session pool,
@@ -64,6 +80,9 @@ private:
         std::thread worker;
     };
 
+    [[nodiscard]] Result<void> bind_and_listen_socket();
+    [[nodiscard]] std::intptr_t accept_next_client(std::intptr_t listen_fd) noexcept;
+    [[nodiscard]] bool try_spawn_session(std::intptr_t client_fd);
     void accept_loop(std::intptr_t listen_fd);
     [[nodiscard]] std::vector<std::shared_ptr<ClientSession>> detach_finished_locked();
     static void join_sessions(std::vector<std::shared_ptr<ClientSession>>& sessions) noexcept;

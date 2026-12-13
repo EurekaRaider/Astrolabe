@@ -1,4 +1,4 @@
-#include "wifi_coding.hpp"
+#include "wifi_phy_tables.hpp"
 
 #include <algorithm>
 #include <array>
@@ -152,6 +152,38 @@ float he_ltf_996_2x(int k) noexcept {
     return 1.0f;
 }
 
+float he_eht_ltf_2x_tone(WifiBandwidth bw, int k) noexcept {
+    if ((k & 1) != 0) return 0.0f;
+    if (bw == WifiBandwidth::Bw20) {
+        if (k >= -122 && k <= -2) {
+            return static_cast<float>(golay_seq(128, static_cast<std::size_t>((k + 122) / 2), false));
+        }
+        if (k >= 2 && k <= 122) {
+            return static_cast<float>(
+                golay_seq(128, static_cast<std::size_t>(64 + (k - 2) / 2), false));
+        }
+        return 1.0f;
+    }
+    if (bw == WifiBandwidth::Bw40) {
+        if (k >= -244 && k <= -4) {
+            return static_cast<float>(golay_seq(256, static_cast<std::size_t>((k + 244) / 2), true));
+        }
+        if (k >= 4 && k <= 244) {
+            return static_cast<float>(
+                golay_seq(256, static_cast<std::size_t>(128 + (k - 4) / 2), true));
+        }
+        return 1.0f;
+    }
+    if (bw == WifiBandwidth::Bw80) return he_ltf_996_2x(k);
+    if (bw == WifiBandwidth::Bw160) {
+        return (k < 0) ? he_ltf_996_2x(k + 512) : -he_ltf_996_2x(k - 512);
+    }
+    if (k < -1024) return he_ltf_996_2x(k + 1536);
+    if (k < 0) return -he_ltf_996_2x(k + 512);
+    if (k < 1024) return -he_ltf_996_2x(k - 512);
+    return -he_ltf_996_2x(k - 1536);
+}
+
 float he_eht_ltf_tone(WifiBandwidth bw, int k, int ltf_mult) noexcept {
     if (ltf_mult == 1) {
         if ((k & 3) != 0) return 0.0f;
@@ -159,35 +191,7 @@ float he_eht_ltf_tone(WifiBandwidth bw, int k, int ltf_mult) noexcept {
         return static_cast<float>(golay_seq(512, idx, false));
     }
     if (ltf_mult == 2) {
-        if ((k & 1) != 0) return 0.0f;
-        if (bw == WifiBandwidth::Bw20) {
-            if (k >= -122 && k <= -2) {
-                return static_cast<float>(golay_seq(128, static_cast<std::size_t>((k + 122) / 2), false));
-            }
-            if (k >= 2 && k <= 122) {
-                return static_cast<float>(
-                    golay_seq(128, static_cast<std::size_t>(64 + (k - 2) / 2), false));
-            }
-            return 1.0f;
-        }
-        if (bw == WifiBandwidth::Bw40) {
-            if (k >= -244 && k <= -4) {
-                return static_cast<float>(golay_seq(256, static_cast<std::size_t>((k + 244) / 2), true));
-            }
-            if (k >= 4 && k <= 244) {
-                return static_cast<float>(
-                    golay_seq(256, static_cast<std::size_t>(128 + (k - 4) / 2), true));
-            }
-            return 1.0f;
-        }
-        if (bw == WifiBandwidth::Bw80) return he_ltf_996_2x(k);
-        if (bw == WifiBandwidth::Bw160) {
-            return (k < 0) ? he_ltf_996_2x(k + 512) : -he_ltf_996_2x(k - 512);
-        }
-        if (k < -1024) return he_ltf_996_2x(k + 1536);
-        if (k < 0) return -he_ltf_996_2x(k + 512);
-        if (k < 1024) return -he_ltf_996_2x(k - 512);
-        return -he_ltf_996_2x(k - 1536);
+        return he_eht_ltf_2x_tone(bw, k);
     }
 
     // 4x HE-LTF / 4x EHT-LTF

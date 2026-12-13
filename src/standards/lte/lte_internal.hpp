@@ -12,7 +12,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace astrolabe::standards::lte {
@@ -47,12 +46,14 @@ struct LteResolvedConfig {
     std::uint16_t cell_id{0};
     std::uint16_t rnti{0x003Du};
     std::size_t subframe_idx{2};
-    bool half_sc_shift{false};
+    // TS 36.211 §5.6 mandatory +7.5 kHz UL half-subcarrier shift (default true on UL).
+    bool half_sc_shift{true};
 
     // PUCCH Format 1 / 1a / 1b / 2 / 2a / 2b / 3 / 4 / 5 parameters
     std::string pucch_format{"1A"};
     std::size_t uci_bits{4};
     std::uint32_t uci_payload{0b1010u};
+    std::optional<std::uint32_t> expected_uci_payload;
     bool pusch_mux_uci{false};
 
     // PRACH Format 0..4 parameters
@@ -86,6 +87,24 @@ struct LteResolvedConfig {
                                                         double capture_fs_hz = 0.0) noexcept;
 
 [[nodiscard]] double lte_normative_evm_limit_pct(threegpp::ModScheme mod) noexcept;
+[[nodiscard]] double lte_normative_aclr_limit_dbc(LtePowerClass power_class) noexcept;
+[[nodiscard]] bool check_lte_aclr_pass(const threegpp::AclrResult& aclr,
+                                       double bw_mhz,
+                                       double eutra_limit_dbc) noexcept;
+[[nodiscard]] bool check_lte_freq_error_pass(const LteResolvedConfig& cfg,
+                                             double center_freq_hz,
+                                             double freq_error_hz) noexcept;
+[[nodiscard]] double compute_small_uci_rm_corr_ratio(std::span<const float> coded_llrs,
+                                                     std::span<const std::uint8_t> decoded_bits);
+[[nodiscard]] std::vector<std::uint8_t> build_lte_uci_info_bits(std::size_t n_bits,
+                                                                std::uint32_t payload);
+[[nodiscard]] MeasurementResult make_lte_base_result(std::string standard,
+                                                     bool pass,
+                                                     const CalibratedBurstMeta& meta,
+                                                     SpectrumTrace&& spec_tr);
+void finalize_lte_unit_rms_waveform(IdealBasebandWaveform& wf,
+                                    std::size_t active_offset_samples,
+                                    double idle_us);
 [[nodiscard]] std::vector<threegpp::SemLimitSegment> build_lte_sem_segments(double bw_mhz);
 [[nodiscard]] threegpp::AclrSpec build_lte_aclr_spec(const LteBwSpec& bw) noexcept;
 

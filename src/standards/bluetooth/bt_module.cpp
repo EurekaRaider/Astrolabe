@@ -6,6 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace astrolabe::standards {
 
@@ -17,6 +23,30 @@ public:
         return bt_detail::generate_bt_waveform(params);
     }
 };
+
+[[nodiscard]] Result<std::span<const ComplexF>> validate_and_gate_bt_burst(
+    const CalibratedIqBurst& burst,
+    double sym_rate_hz) {
+    const auto full_iq = burst.channel_view(0);
+    const double fs_hz = burst.meta.sample_rate_hz;
+    if (full_iq.size() < 128 || !std::isfinite(fs_hz) || fs_hz < sym_rate_hz * 4.0 ||
+        fs_hz > 128.0e6) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            "Bluetooth demod requires >= 128 samples and finite sample rate in [4x symbol rate, 128 MSps]");
+    }
+    for (const auto& s : full_iq) {
+        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in Bluetooth burst");
+        }
+    }
+    const auto bounds = bt_detail::detect_active_burst(full_iq, fs_hz);
+    const auto burst_iq = full_iq.subspan(bounds.start, bounds.end - bounds.start);
+    if (burst_iq.size() < 64) {
+        return make_error(ErrorCode::InvalidArgument, "No active Bluetooth burst detected");
+    }
+    return burst_iq;
+}
 
 class BtDemodulator final : public IDemodulator {
 public:
@@ -30,27 +60,11 @@ public:
             if (!m) return std::unexpected(m.error());
             mode = *m;
         }
-
-        const auto full_iq = burst.channel_view(0);
-        const double fs = burst.meta.sample_rate_hz;
-        const double sym_rate = (mode == BtMode::Ble2M) ? 2e6 : 1e6;
-        if (full_iq.size() < 128 || !std::isfinite(fs) || fs < sym_rate * 4.0 || fs > 128e6) {
-            return make_error(
-                ErrorCode::InvalidArgument,
-                "Bluetooth demod requires >= 128 samples and finite sample rate in [4x symbol rate, 128 MSps]");
-        }
-        for (const auto& s : full_iq) {
-            if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "Non-finite samples in Bluetooth burst");
-            }
-        }
-
-        const auto bounds = bt_detail::detect_active_burst(full_iq, fs);
-        const auto burst_iq = full_iq.subspan(bounds.start, bounds.end - bounds.start);
-        if (burst_iq.size() < 64) {
-            return make_error(ErrorCode::InvalidArgument, "No active Bluetooth burst detected");
-        }
+        const double sym_rate_hz = (mode == BtMode::Ble2M) ? 2.0e6 : 1.0e6;
+        auto burst_res = validate_and_gate_bt_burst(burst, sym_rate_hz);
+        if (!burst_res) return std::unexpected(burst_res.error());
+        const auto burst_iq = *burst_res;
+        const double fs_hz = burst.meta.sample_rate_hz;
 
         const std::size_t p_lo = burst_iq.size() / 5;
         const std::size_t p_len = std::max<std::size_t>(16, (burst_iq.size() * 3) / 5);
@@ -58,29 +72,26 @@ public:
         const auto pstats_all = dsp::compute_power_stats_mw(burst_iq);
         const double avg_power_dbm = 10.0 * std::log10(std::max(1e-20, pstats_mid.mean_mw));
         const double peak_power_dbm = 10.0 * std::log10(std::max(1e-20, pstats_all.peak_mw));
+        const auto spec = bt_detail::compute_bt_spectral_metrics(burst_iq, fs_hz, *fft_, mode);
 
-        const auto spec = bt_detail::compute_bt_spectral_metrics(burst_iq, fs, *fft_);
-
-        // Resample fractional sample rates (e.g. 15.36 / 30.72 / 61.44 MSps) onto an exact
-        // integer-SPS grid (8x symbol rate) so symbol-spaced timing never slips over long packets.
-        const double raw_sps = fs / sym_rate;
+        const double raw_sps = fs_hz / sym_rate_hz;
         std::vector<ComplexF> resampled_iq;
         std::span<const ComplexF> demod_iq = burst_iq;
-        double demod_fs = fs;
+        double demod_fs_hz = fs_hz;
         if (std::abs(raw_sps - std::round(raw_sps)) > 1e-4) {
             const auto target_sps = std::max<std::size_t>(
                 8, static_cast<std::size_t>(std::round(raw_sps)));
-            demod_fs = static_cast<double>(target_sps) * sym_rate;
-            resampled_iq = bt_detail::resample_iq_cubic(burst_iq, fs, demod_fs);
+            demod_fs_hz = static_cast<double>(target_sps) * sym_rate_hz;
+            resampled_iq = bt_detail::resample_iq_cubic(burst_iq, fs_hz, demod_fs_hz);
             demod_iq = resampled_iq;
         }
 
         if (mode == BtMode::Edr2 || mode == BtMode::Edr3) {
-            return bt_detail::analyze_bt_edr(mode, demod_iq, demod_fs,
+            return bt_detail::analyze_bt_edr(mode, demod_iq, demod_fs_hz,
                                              burst.meta.calibration_version,
                                              avg_power_dbm, peak_power_dbm, spec);
         }
-        return bt_detail::analyze_bt_gfsk(mode, demod_iq, demod_fs, sym_rate,
+        return bt_detail::analyze_bt_gfsk(mode, demod_iq, demod_fs_hz, sym_rate_hz,
                                           burst.meta.calibration_version,
                                           avg_power_dbm, peak_power_dbm, spec);
     }

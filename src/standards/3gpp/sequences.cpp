@@ -3,8 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <numeric>
+#include <span>
+#include <vector>
 
 namespace astrolabe::standards::threegpp {
 
@@ -44,7 +49,60 @@ constexpr std::array<std::array<std::int8_t, 6>, 30> kPhiLen6{{
     {{1, 1, -1, 3, -1, -1}},   {{1, 1, -1, 3, -3, -1}},   {{1, 1, -3, 1, -1, -1}},
 }};
 
-bool is_prime_number(std::size_t n) noexcept {
+// Advance degree-31 LFSRs x1(n+31)=x1(n+3)^x1(n) and x2(n+31)=x2(n+3)^x2(n+2)^x2(n+1)^x2(n)
+// by `steps` bits in parallel (1 <= steps <= 28 because max feedback tap is 3 = 31 - 28).
+[[nodiscard]] constexpr std::uint32_t advance_gold_x1(std::uint32_t x1,
+                                                      std::size_t steps) noexcept {
+    const std::uint32_t mask = (1u << steps) - 1u;
+    const std::uint32_t keep_mask = (1u << (31u - steps)) - 1u;
+    const std::uint32_t fb = ((x1 >> 3u) ^ x1) & mask;
+    return ((x1 >> steps) & keep_mask) | (fb << (31u - steps));
+}
+
+[[nodiscard]] constexpr std::uint32_t advance_gold_x2(std::uint32_t x2,
+                                                      std::size_t steps) noexcept {
+    const std::uint32_t mask = (1u << steps) - 1u;
+    const std::uint32_t keep_mask = (1u << (31u - steps)) - 1u;
+    const std::uint32_t fb = ((x2 >> 3u) ^ (x2 >> 2u) ^ (x2 >> 1u) ^ x2) & mask;
+    return ((x2 >> steps) & keep_mask) | (fb << (31u - steps));
+}
+
+consteval std::uint32_t compute_warmed_x1() noexcept {
+    std::uint32_t x1 = 1u;
+    std::size_t rem = 1600;
+    while (rem > 0) {
+        const std::size_t chunk = (rem > 28) ? 28 : rem;
+        x1 = advance_gold_x1(x1, chunk);
+        rem -= chunk;
+    }
+    return x1;
+}
+
+constexpr std::uint32_t kWarmedGoldX1 = compute_warmed_x1();
+
+struct GoldWordGenerator {
+    std::uint32_t x1{kWarmedGoldX1};
+    std::uint32_t x2{0u};
+
+    explicit GoldWordGenerator(std::uint32_t c_init) noexcept : x2(c_init & 0x7FFFFFFFu) {
+        // N_c = 1600 = 57 * 28 + 4 parallel steps.
+        for (std::size_t k = 0; k < 57; ++k) {
+            x2 = advance_gold_x2(x2, 28);
+        }
+        x2 = advance_gold_x2(x2, 4);
+    }
+
+    // Emit `count` Gold sequence bits (1 <= count <= 28) packed LSB-first.
+    [[nodiscard]] std::uint32_t next_bits(std::size_t count) noexcept {
+        const std::uint32_t mask = (1u << count) - 1u;
+        const std::uint32_t out = (x1 ^ x2) & mask;
+        x1 = advance_gold_x1(x1, count);
+        x2 = advance_gold_x2(x2, count);
+        return out;
+    }
+};
+
+[[nodiscard]] bool is_prime_number(std::size_t n) noexcept {
     if (n < 2) return false;
     if (n == 2) return true;
     if ((n & 1u) == 0) return false;
@@ -54,7 +112,7 @@ bool is_prime_number(std::size_t n) noexcept {
     return true;
 }
 
-std::size_t largest_prime_below(std::size_t limit) noexcept {
+[[nodiscard]] std::size_t largest_prime_below(std::size_t limit) noexcept {
     if (limit <= 2) return 2;
     for (std::size_t p = limit - 1; p >= 2; --p) {
         if (is_prime_number(p)) return p;
@@ -64,19 +122,25 @@ std::size_t largest_prime_below(std::size_t limit) noexcept {
 
 void apply_cyclic_phase_ramp(std::span<ComplexF> seq, double alpha_rad) noexcept {
     if (std::abs(alpha_rad) <= 1e-15) return;
+    const std::complex<double> step_phasor(std::cos(alpha_rad), std::sin(alpha_rad));
+    std::complex<double> phasor{1.0, 0.0};
     for (std::size_t n = 0; n < seq.size(); ++n) {
-        const double ang = alpha_rad * static_cast<double>(n);
-        const ComplexF rot(static_cast<float>(std::cos(ang)), static_cast<float>(std::sin(ang)));
-        seq[n] *= rot;
+        if ((n & 255u) == 0u) {
+            const double ang_rad = alpha_rad * static_cast<double>(n);
+            phasor = {std::cos(ang_rad), std::sin(ang_rad)};
+        }
+        seq[n] *= ComplexF(static_cast<float>(phasor.real()), static_cast<float>(phasor.imag()));
+        phasor *= step_phasor;
     }
 }
 
-std::vector<ComplexF> generate_table_low_papr(std::span<const std::int8_t> phi_row,
-                                              double alpha_rad) {
+[[nodiscard]] std::vector<ComplexF> generate_table_low_papr(std::span<const std::int8_t> phi_row,
+                                                            double alpha_rad) {
     std::vector<ComplexF> out(phi_row.size());
     for (std::size_t n = 0; n < phi_row.size(); ++n) {
-        const double ang = 0.25 * std::numbers::pi * static_cast<double>(phi_row[n]);
-        out[n] = ComplexF(static_cast<float>(std::cos(ang)), static_cast<float>(std::sin(ang)));
+        const double ang_rad = 0.25 * std::numbers::pi * static_cast<double>(phi_row[n]);
+        out[n] = ComplexF(static_cast<float>(std::cos(ang_rad)),
+                          static_cast<float>(std::sin(ang_rad)));
     }
     apply_cyclic_phase_ramp(out, alpha_rad);
     return out;
@@ -85,60 +149,65 @@ std::vector<ComplexF> generate_table_low_papr(std::span<const std::int8_t> phi_r
 } // namespace
 
 std::vector<std::uint8_t> generate_gold_bits(std::uint32_t c_init, std::size_t num_bits) {
-    constexpr std::size_t kNc = 1600;
-    std::uint32_t x1 = 1u; // x1(0) = 1, x1(1..30) = 0
-    std::uint32_t x2 = c_init & 0x7FFFFFFFu;
-
-    auto step_x1 = [&x1]() noexcept -> std::uint32_t {
-        const std::uint32_t out = x1 & 1u;
-        const std::uint32_t next = ((x1 >> 3u) ^ x1) & 1u;
-        x1 = (x1 >> 1u) | (next << 30u);
-        return out;
-    };
-    auto step_x2 = [&x2]() noexcept -> std::uint32_t {
-        const std::uint32_t out = x2 & 1u;
-        const std::uint32_t next = ((x2 >> 3u) ^ (x2 >> 2u) ^ (x2 >> 1u) ^ x2) & 1u;
-        x2 = (x2 >> 1u) | (next << 30u);
-        return out;
-    };
-
-    for (std::size_t n = 0; n < kNc; ++n) {
-        (void)step_x1();
-        (void)step_x2();
-    }
+    GoldWordGenerator gen(c_init);
     std::vector<std::uint8_t> out(num_bits);
-    for (std::size_t n = 0; n < num_bits; ++n) {
-        out[n] = static_cast<std::uint8_t>((step_x1() ^ step_x2()) & 1u);
+    std::size_t pos = 0;
+    while (pos < num_bits) {
+        const std::size_t chunk = std::min<std::size_t>(28, num_bits - pos);
+        const std::uint32_t word = gen.next_bits(chunk);
+        for (std::size_t b = 0; b < chunk; ++b) {
+            out[pos + b] = static_cast<std::uint8_t>((word >> b) & 1u);
+        }
+        pos += chunk;
     }
     return out;
 }
 
 std::vector<std::uint8_t> scramble_bits_gold(std::span<const std::uint8_t> bits,
                                              std::uint32_t c_init) {
-    auto seq = generate_gold_bits(c_init, bits.size());
-    for (std::size_t i = 0; i < bits.size(); ++i) {
-        seq[i] = static_cast<std::uint8_t>((bits[i] ^ seq[i]) & 1u);
+    GoldWordGenerator gen(c_init);
+    std::vector<std::uint8_t> out(bits.size());
+    std::size_t pos = 0;
+    while (pos < bits.size()) {
+        const std::size_t chunk = std::min<std::size_t>(28, bits.size() - pos);
+        const std::uint32_t word = gen.next_bits(chunk);
+        for (std::size_t b = 0; b < chunk; ++b) {
+            out[pos + b] = static_cast<std::uint8_t>((bits[pos + b] ^ (word >> b)) & 1u);
+        }
+        pos += chunk;
     }
-    return seq;
+    return out;
 }
 
 std::vector<float> descramble_llrs_gold(std::span<const float> llrs, std::uint32_t c_init) {
-    const auto seq = generate_gold_bits(c_init, llrs.size());
+    GoldWordGenerator gen(c_init);
     std::vector<float> out(llrs.size());
-    for (std::size_t i = 0; i < llrs.size(); ++i) {
-        out[i] = seq[i] ? -llrs[i] : llrs[i];
+    std::size_t pos = 0;
+    while (pos < llrs.size()) {
+        const std::size_t chunk = std::min<std::size_t>(28, llrs.size() - pos);
+        const std::uint32_t word = gen.next_bits(chunk);
+        for (std::size_t b = 0; b < chunk; ++b) {
+            out[pos + b] = ((word >> b) & 1u) ? -llrs[pos + b] : llrs[pos + b];
+        }
+        pos += chunk;
     }
     return out;
 }
 
 std::vector<ComplexF> generate_gold_qpsk(std::uint32_t c_init, std::size_t num_symbols) {
-    const auto bits = generate_gold_bits(c_init, 2 * num_symbols);
-    const float scale = static_cast<float>(1.0 / std::sqrt(2.0));
+    GoldWordGenerator gen(c_init);
+    constexpr float kInvSqrt2 = 0.7071067811865475f;
     std::vector<ComplexF> syms(num_symbols);
-    for (std::size_t m = 0; m < num_symbols; ++m) {
-        const float re = (bits[2 * m] == 0) ? scale : -scale;
-        const float im = (bits[2 * m + 1] == 0) ? scale : -scale;
-        syms[m] = ComplexF(re, im);
+    std::size_t pos = 0;
+    while (pos < num_symbols) {
+        const std::size_t sym_chunk = std::min<std::size_t>(14, num_symbols - pos);
+        const std::uint32_t word = gen.next_bits(2 * sym_chunk);
+        for (std::size_t m = 0; m < sym_chunk; ++m) {
+            const float re = ((word >> (2 * m)) & 1u) ? -kInvSqrt2 : kInvSqrt2;
+            const float im = ((word >> (2 * m + 1)) & 1u) ? -kInvSqrt2 : kInvSqrt2;
+            syms[pos + m] = ComplexF(re, im);
+        }
+        pos += sym_chunk;
     }
     return syms;
 }
@@ -154,19 +223,20 @@ Result<std::vector<ComplexF>> generate_zadoff_chu(std::size_t length_zc,
     const std::uint64_t odd_parity = (length_zc & 1u);
     const std::uint64_t mod_two_l = 2ULL * static_cast<std::uint64_t>(length_zc);
     const auto len_i = static_cast<int>(length_zc);
-    const int shift = ((cyclic_shift_samples % len_i) + len_i) % len_i;
+    const int shift_samples = ((cyclic_shift_samples % len_i) + len_i) % len_i;
 
     std::vector<ComplexF> out(length_zc);
     for (std::size_t n = 0; n < length_zc; ++n) {
         const auto src_n =
-            static_cast<std::uint64_t>((static_cast<int>(n) + shift) % len_i);
+            static_cast<std::uint64_t>((static_cast<int>(n) + shift_samples) % len_i);
         const std::uint64_t prod =
             ((static_cast<std::uint64_t>(root_u) * src_n) % mod_two_l *
              ((src_n + odd_parity) % mod_two_l)) %
             mod_two_l;
-        const double angle =
+        const double angle_rad =
             -std::numbers::pi * static_cast<double>(prod) / static_cast<double>(length_zc);
-        out[n] = ComplexF(static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle)));
+        out[n] = ComplexF(static_cast<float>(std::cos(angle_rad)),
+                          static_cast<float>(std::sin(angle_rad)));
     }
     return out;
 }

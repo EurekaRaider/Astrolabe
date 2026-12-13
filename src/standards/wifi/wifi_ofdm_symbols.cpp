@@ -1,4 +1,5 @@
 #include "wifi_ofdm_internal.hpp"
+#include "wifi_phy_tables.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6,6 +7,105 @@
 #include <numbers>
 
 namespace astrolabe::standards::wifi::detail {
+
+namespace {
+
+float ht_mimo_pilot_psi(std::size_t n_pilots,
+                        std::size_t n_sts,
+                        std::size_t stream_idx,
+                        std::size_t cyc_idx) noexcept {
+    // IEEE Std 802.11-2020 Table 19-19 (20 MHz, N_SP=4) & Table 19-20 (40 MHz, N_SP=6)
+    const std::size_t s = std::min<std::size_t>(stream_idx, 3);
+    if (n_pilots == 4) {
+        static constexpr float kHt20Nsts2[2][4] = {
+            { 1.0f,  1.0f, -1.0f, -1.0f},
+            { 1.0f, -1.0f, -1.0f,  1.0f},
+        };
+        static constexpr float kHt20Nsts3[3][4] = {
+            { 1.0f,  1.0f, -1.0f, -1.0f},
+            { 1.0f, -1.0f,  1.0f, -1.0f},
+            {-1.0f,  1.0f,  1.0f, -1.0f},
+        };
+        static constexpr float kHt20Nsts4[4][4] = {
+            { 1.0f,  1.0f,  1.0f, -1.0f},
+            { 1.0f,  1.0f, -1.0f,  1.0f},
+            { 1.0f, -1.0f,  1.0f,  1.0f},
+            {-1.0f,  1.0f,  1.0f,  1.0f},
+        };
+        const std::size_t m = cyc_idx % 4;
+        if (n_sts == 2) return kHt20Nsts2[s % 2][m];
+        if (n_sts == 3) return kHt20Nsts3[s % 3][m];
+        return kHt20Nsts4[s][m];
+    }
+    static constexpr float kHt40Mimo[4][6] = {
+        { 1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f},
+        { 1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f},
+        { 1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f},
+        {-1.0f,  1.0f,  1.0f,  1.0f, -1.0f,  1.0f},
+    };
+    return kHt40Mimo[s][cyc_idx % 6];
+}
+
+Result<std::vector<ComplexF>> build_ht_vht_stf_symbol(std::size_t n_fft_sig,
+                                                      std::size_t n_cp_sig,
+                                                      int n_subbands,
+                                                      double csd_ns,
+                                                      dsp::IFftBackend& fft) {
+    std::vector<ComplexF> bins(n_fft_sig, ComplexF{0.0f, 0.0f});
+    for (int sb = 0; sb < n_subbands; ++sb) {
+        const int ck = (2 * sb - (n_subbands - 1)) * 32;
+        const ComplexF sr = subband_rotation(n_subbands, sb);
+        for (int k20 = -24; k20 <= 24; k20 += 4) {
+            const ComplexF t = ieee_lstf_20m_tone(k20);
+            if (t == ComplexF{0.0f, 0.0f}) continue;
+            const int k = ck + k20;
+            bins[sc_to_fft_bin(k, n_fft_sig)] = apply_csd_tone(t * sr, k, csd_ns);
+        }
+    }
+    return build_ofdm_symbol(bins, n_cp_sig, static_cast<double>(52 * n_subbands), fft);
+}
+
+Result<std::vector<ComplexF>> build_he_eht_stf_symbol(std::size_t n_fft_sig,
+                                                      std::size_t n_cp_sig,
+                                                      int n_subbands,
+                                                      double csd_ns,
+                                                      dsp::IFftBackend& fft) {
+    // IEEE 802.11ax-2021 §27.3.11.9 Eq. 27-61 / 802.11be §36.3.12.10:
+    // 256-pt FFT per 20 MHz HESTF sequence at every 16th tone (±16..±112, 0.8 us periodicity),
+    // truncated to 4.0 us (5 * 0.8 us = n_fft_sig + n_cp_sig samples).
+    static constexpr std::array<int, 14> kHeStfTones = {
+        -112, -96, -80, -64, -48, -32, -16, 16, 32, 48, 64, 80, 96, 112
+    };
+    static constexpr std::array<float, 14> kHeStfSigns = {
+        -1.0f, -1.0f, -1.0f, +1.0f, +1.0f, +1.0f, -1.0f,
+        -1.0f, +1.0f, +1.0f, -1.0f, +1.0f, -1.0f, +1.0f
+    };
+    constexpr float kInvSqrt2 = 0.70710678118f;
+    const std::size_t n_fft_he = n_fft_sig * 4;
+    std::vector<ComplexF> bins(n_fft_he, ComplexF{0.0f, 0.0f});
+    for (int sb = 0; sb < n_subbands; ++sb) {
+        const int ck256 = (2 * sb - (n_subbands - 1)) * 128;
+        const ComplexF sr = subband_rotation(n_subbands, sb);
+        for (std::size_t idx = 0; idx < kHeStfTones.size(); ++idx) {
+            const float sgn = kHeStfSigns[idx] * kInvSqrt2;
+            const int k = ck256 + kHeStfTones[idx];
+            bins[sc_to_fft_bin(k, n_fft_he)] =
+                apply_csd_tone(ComplexF(sgn, sgn) * sr, k, csd_ns, 78.125e3);
+        }
+    }
+    std::vector<ComplexF> td(n_fft_he);
+    if (auto r = fft.inverse(bins, td); !r) return std::unexpected(r.error());
+    const float sc =
+        static_cast<float>(static_cast<double>(n_fft_he) / std::sqrt(14.0 * n_subbands));
+    const std::size_t out_len = n_fft_sig + n_cp_sig;
+    std::vector<ComplexF> out(out_len);
+    for (std::size_t i = 0; i < out_len; ++i) {
+        out[i] = td[i % n_fft_he] * sc;
+    }
+    return out;
+}
+
+} // namespace
 
 float pilot_base_sign(WifiBandwidth bw, std::size_t pilot_idx, std::size_t sym_idx) noexcept {
     const float p_seq = ieee_pilot_polarity(sym_idx);
@@ -25,9 +125,9 @@ float ieee_data_pilot_sign(WifiStandard std,
                            std::size_t n_pilots,
                            std::size_t data_sym_idx,
                            std::size_t pilot_idx,
-                           std::size_t pilot_sym_offset) noexcept {
-    // IEEE Std 802.11-2020 §17.3.5.9 (static 11a/g) vs Eq. 19-55 / §21.3.10.10 /
-    // 802.11ax-2021 §27.3.12.14 Tables 27-46..27-48: Psi_{N_SP}[(n + p) mod N_SP]!
+                           std::size_t pilot_sym_offset,
+                           std::size_t n_sts,
+                           std::size_t stream_idx) noexcept {
     const float p_seq = ieee_pilot_polarity(pilot_sym_offset + data_sym_idx);
     static constexpr float kPsi2[2] = {1.0f, -1.0f};
     static constexpr float kPsi4[4] = {1.0f, 1.0f, 1.0f, -1.0f};
@@ -37,15 +137,12 @@ float ieee_data_pilot_sign(WifiStandard std,
     if (std == WifiStandard::Dot11ag) {
         return p_seq * kPsi4[pilot_idx % 4];
     }
-    if (n_pilots == 2) {
-        return p_seq * kPsi2[(data_sym_idx + pilot_idx) % 2];
+    if (std == WifiStandard::Dot11n && n_sts > 1 && (n_pilots == 4 || n_pilots == 6)) {
+        return p_seq * ht_mimo_pilot_psi(n_pilots, n_sts, stream_idx, data_sym_idx + pilot_idx);
     }
-    if (n_pilots == 4) {
-        return p_seq * kPsi4[(data_sym_idx + pilot_idx) % 4];
-    }
-    if (n_pilots == 6) {
-        return p_seq * kPsi6[(data_sym_idx + pilot_idx) % 6];
-    }
+    if (n_pilots == 2) return p_seq * kPsi2[(data_sym_idx + pilot_idx) % 2];
+    if (n_pilots == 4) return p_seq * kPsi4[(data_sym_idx + pilot_idx) % 4];
+    if (n_pilots == 6) return p_seq * kPsi6[(data_sym_idx + pilot_idx) % 6];
     return p_seq * kPsi8[(data_sym_idx + (pilot_idx % 8)) % 8];
 }
 
@@ -61,29 +158,47 @@ ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept {
 }
 
 ComplexF apply_csd_tone(ComplexF tone, int k, double csd_ns, double df_hz) noexcept {
-    if (std::abs(csd_ns) < 1e-9) return tone;
-    const double ph = -2.0 * std::numbers::pi * static_cast<double>(k) * df_hz * (csd_ns * 1e-9);
-    return tone * ComplexF(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)));
+    if (std::abs(csd_ns) < 1.0e-9) return tone;
+    const double ph_rad =
+        -2.0 * std::numbers::pi * static_cast<double>(k) * df_hz * (csd_ns * 1.0e-9);
+    return tone * ComplexF(static_cast<float>(std::cos(ph_rad)),
+                           static_cast<float>(std::sin(ph_rad)));
+}
+
+Result<void> append_ofdm_symbol_from_bins(std::span<const ComplexF> freq_bins,
+                                          std::size_t n_cp,
+                                          double active_count_norm,
+                                          std::vector<ComplexF>& td_scratch,
+                                          std::vector<ComplexF>& out,
+                                          dsp::IFftBackend& fft) {
+    const std::size_t n_fft = freq_bins.size();
+    td_scratch.resize(n_fft);
+    if (auto r = fft.inverse(freq_bins, td_scratch); !r) {
+        return std::unexpected(r.error());
+    }
+    const float scale =
+        static_cast<float>(static_cast<double>(n_fft) / std::sqrt(std::max(1.0, active_count_norm)));
+    for (auto& s : td_scratch) s *= scale;
+
+    out.insert(out.end(),
+               td_scratch.end() - static_cast<std::ptrdiff_t>(n_cp),
+               td_scratch.end());
+    out.insert(out.end(), td_scratch.begin(), td_scratch.end());
+    return {};
 }
 
 Result<std::vector<ComplexF>> build_ofdm_symbol(std::span<const ComplexF> freq_bins,
                                                 std::size_t n_cp,
                                                 double active_count_norm,
                                                 dsp::IFftBackend& fft) {
-    const std::size_t n_fft = freq_bins.size();
-    std::vector<ComplexF> td(n_fft);
-    if (auto r = fft.inverse(freq_bins, td); !r) {
+    std::vector<ComplexF> td_scratch;
+    std::vector<ComplexF> sym;
+    sym.reserve(n_cp + freq_bins.size());
+    if (auto r = append_ofdm_symbol_from_bins(freq_bins, n_cp, active_count_norm, td_scratch, sym,
+                                              fft);
+        !r) {
         return std::unexpected(r.error());
     }
-    const float scale =
-        static_cast<float>(static_cast<double>(n_fft) / std::sqrt(std::max(1.0, active_count_norm)));
-    for (auto& s : td) s *= scale;
-
-    std::vector<ComplexF> sym(n_cp + n_fft);
-    for (std::size_t i = 0; i < n_cp; ++i) {
-        sym[i] = td[n_fft - n_cp + i];
-    }
-    std::copy(td.begin(), td.end(), sym.begin() + static_cast<std::ptrdiff_t>(n_cp));
     return sym;
 }
 
@@ -133,13 +248,11 @@ Result<std::vector<ComplexF>> build_legacy_sig_symbol(
     for (int sb = 0; sb < n_subbands; ++sb) {
         const int center_k = (2 * sb - (n_subbands - 1)) * 32;
         const ComplexF sb_rot = subband_rotation(n_subbands, sb);
-
         for (std::size_t i = 0; i < 48; ++i) {
             const float bit_val = (interleaved[i] & 1u) ? 1.0f : -1.0f;
             const int k = center_k + data48[i];
-            const ComplexF tone =
+            bins[sc_to_fft_bin(k, n_fft)] =
                 apply_csd_tone(ComplexF(bit_val, 0.0f) * rot_mod * sb_rot, k, csd_ns);
-            bins[sc_to_fft_bin(k, n_fft)] = tone;
         }
         for (std::size_t p = 0; p < 4; ++p) {
             const float pval = pilot_base_sign(WifiBandwidth::Bw20, p, sym_pilot_idx);
@@ -147,7 +260,6 @@ Result<std::vector<ComplexF>> build_legacy_sig_symbol(
             bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(pval, 0.0f) * sb_rot, k, csd_ns);
         }
     }
-
     return build_ofdm_symbol(bins, n_cp, static_cast<double>(52 * n_subbands), fft);
 }
 
@@ -159,7 +271,6 @@ Result<std::vector<ComplexF>> build_sig52_symbol(
     int n_subbands,
     double csd_ns,
     dsp::IFftBackend& fft) {
-    // IEEE 802.11ax §27.3.11.8 / 802.11be §36.3.12.8: 52 data subcarriers in [-28..+28]
     static constexpr std::array<int, 4> kPilots = {-21, -7, 7, 21};
     std::array<int, 52> data52{};
     std::size_t di = 0;
@@ -196,57 +307,9 @@ Result<std::vector<ComplexF>> build_xstf_symbol(bool is_he_eht,
                                                 double csd_ns,
                                                 dsp::IFftBackend& fft) {
     if (!is_he_eht) {
-        // IEEE 802.11n/ac HT-STF / VHT-STF (4.0 us, 64-pt grid per 20 MHz)
-        std::vector<ComplexF> bins(n_fft_sig, ComplexF{0.0f, 0.0f});
-        for (int sb = 0; sb < n_subbands; ++sb) {
-            const int ck = (2 * sb - (n_subbands - 1)) * 32;
-            const ComplexF sr = subband_rotation(n_subbands, sb);
-            for (int k20 = -24; k20 <= 24; k20 += 4) {
-                const ComplexF t = ieee_lstf_20m_tone(k20);
-                if (t == ComplexF{0.0f, 0.0f}) continue;
-                const int k = ck + k20;
-                bins[sc_to_fft_bin(k, n_fft_sig)] = apply_csd_tone(t * sr, k, csd_ns);
-            }
-        }
-        return build_ofdm_symbol(bins, n_cp_sig, static_cast<double>(52 * n_subbands), fft);
+        return build_ht_vht_stf_symbol(n_fft_sig, n_cp_sig, n_subbands, csd_ns, fft);
     }
-
-    // IEEE 802.11ax-2021 §27.3.11.9 Eq. 27-61 / 802.11be §36.3.12.10:
-    // 256-pt FFT per 20 MHz HESTF sequence at every 16th tone (±16..±112, 0.8 us periodicity),
-    // truncated to 4.0 us (5 * 0.8 us = n_fft_sig + n_cp_sig samples).
-    static constexpr std::array<int, 14> kHeStfTones = {
-        -112, -96, -80, -64, -48, -32, -16, 16, 32, 48, 64, 80, 96, 112
-    };
-    static constexpr std::array<float, 14> kHeStfSigns = {
-        -1.0f, -1.0f, -1.0f, +1.0f, +1.0f, +1.0f, -1.0f,
-        -1.0f, +1.0f, +1.0f, -1.0f, +1.0f, -1.0f, +1.0f
-    };
-    constexpr float kInvSqrt2 = 0.70710678118f;
-    const std::size_t n_fft_he = n_fft_sig * 4;
-    std::vector<ComplexF> bins(n_fft_he, ComplexF{0.0f, 0.0f});
-    for (int sb = 0; sb < n_subbands; ++sb) {
-        const int ck256 = (2 * sb - (n_subbands - 1)) * 128;
-        const ComplexF sr = subband_rotation(n_subbands, sb);
-        for (std::size_t idx = 0; idx < kHeStfTones.size(); ++idx) {
-            const float sgn = kHeStfSigns[idx] * kInvSqrt2;
-            const ComplexF base_tone(sgn, sgn);
-            const int k = ck256 + kHeStfTones[idx];
-            bins[sc_to_fft_bin(k, n_fft_he)] =
-                apply_csd_tone(base_tone * sr, k, csd_ns, 78.125e3);
-        }
-    }
-    std::vector<ComplexF> td(n_fft_he);
-    if (auto r = fft.inverse(bins, td); !r) {
-        return std::unexpected(r.error());
-    }
-    const float sc =
-        static_cast<float>(static_cast<double>(n_fft_he) / std::sqrt(14.0 * n_subbands));
-    const std::size_t out_len = n_fft_sig + n_cp_sig; // 4.0 us
-    std::vector<ComplexF> out(out_len);
-    for (std::size_t i = 0; i < out_len; ++i) {
-        out[i] = td[i % n_fft_he] * sc;
-    }
-    return out;
+    return build_he_eht_stf_symbol(n_fft_sig, n_cp_sig, n_subbands, csd_ns, fft);
 }
 
 Result<std::vector<ComplexF>> fft_ofdm_symbol(std::span<const ComplexF> ch_iq,
@@ -266,6 +329,5 @@ Result<std::vector<ComplexF>> fft_ofdm_symbol(std::span<const ComplexF> ch_iq,
     for (auto& v : out) v *= inv_scale;
     return out;
 }
-
 
 } // namespace astrolabe::standards::wifi::detail

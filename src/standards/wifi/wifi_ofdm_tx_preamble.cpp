@@ -1,12 +1,43 @@
 #include "wifi_ofdm_tx_preamble.hpp"
+#include "wifi_phy_tables.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
 namespace astrolabe::standards::wifi::detail {
 
 namespace {
+
+Result<void> validate_preamble_input(const OfdmTxPreambleInput& p) {
+    if (p.layout == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "Null OfdmLayout in OFDM TX preamble");
+    }
+    if (p.lsig_coded.size() < 48) {
+        return make_error(ErrorCode::InvalidArgument, "L-SIG coded span requires >= 48 bits");
+    }
+    if (p.std == WifiStandard::Dot11n && p.htsig_coded.size() < 96) {
+        return make_error(ErrorCode::InvalidArgument, "HT-SIG coded span requires >= 96 bits");
+    }
+    if (p.std == WifiStandard::Dot11ac &&
+        (p.vhtsiga_coded.size() < 96 || p.vhtsigb_coded.empty())) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "VHT-SIG-A/B coded spans have insufficient bit length");
+    }
+    if (p.std == WifiStandard::Dot11ax &&
+        (p.hesiga_coded.size() < 104 ||
+         (p.is_he_mu && p.hesigb_coded.size() < p.extra_sig_syms * 52))) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "HE-SIG-A/B coded spans have insufficient bit length");
+    }
+    if (p.std == WifiStandard::Dot11be &&
+        (p.usig_coded.size() < 104 || p.ehtsig_coded.size() < p.extra_sig_syms * 52)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "U-SIG / EHT-SIG coded spans have insufficient bit length");
+    }
+    return {};
+}
 
 Result<std::vector<ComplexF>> build_he_lsig_symbol(
     std::span<const std::uint8_t> coded_48bits,
@@ -15,9 +46,6 @@ Result<std::vector<ComplexF>> build_he_lsig_symbol(
     int n_subbands,
     double csd_ns,
     dsp::IFftBackend& fft) {
-    // IEEE 802.11ax §27.3.11.5 / 802.11be §36.3.12.5: L-SIG & RL-SIG carry the 48 legacy coded
-    // tones + 4 pilots in [-26..+26], plus 4 known edge reference tones {-1, -1, -1, +1} at
-    // k20 = {-28, -27, +27, +28} for 52-tone HE-SIG-A / U-SIG channel estimation!
     static constexpr std::array<int, 4> kPilots = {-21, -7, 7, 21};
     static constexpr std::array<int, 4> kEdgeK = {-28, -27, 27, 28};
     static constexpr std::array<float, 4> kEdgeVal = {-1.0f, -1.0f, -1.0f, +1.0f};
@@ -29,7 +57,7 @@ Result<std::vector<ComplexF>> build_he_lsig_symbol(
         data48[di++] = k;
     }
 
-    const auto interleaved = bcc_interleave_symbol(coded_48bits, 48, 1, 0);
+    const auto interleaved = bcc_interleave_symbol(coded_48bits.subspan(0, 48), 48, 1, 0);
     std::vector<ComplexF> bins(n_fft, ComplexF{0.0f, 0.0f});
     for (int sb = 0; sb < n_subbands; ++sb) {
         const int ck = (2 * sb - (n_subbands - 1)) * 32;
@@ -107,8 +135,10 @@ Result<void> append_mimo_ltf_symbols(std::vector<ComplexF>& out,
     }
     const double pop_norm = static_cast<double>(std::max<std::size_t>(1, pop_count));
 
+    std::vector<ComplexF> bins(n_fft_ltf);
+    std::vector<ComplexF> td(n_fft_ltf);
     for (std::size_t m = 0; m < n_ltf; ++m) {
-        std::vector<ComplexF> bins(n_fft_ltf, ComplexF{0.0f, 0.0f});
+        std::fill(bins.begin(), bins.end(), ComplexF{0.0f, 0.0f});
         const float p_val = ieee_p_matrix(stream_idx, m);
         for (int k : layout.active_indices) {
             if ((k % tone_step) != 0) continue;
@@ -116,7 +146,6 @@ Result<void> append_mimo_ltf_symbols(std::vector<ComplexF>& out,
             bins[sc_to_fft_bin(k, n_fft_ltf)] =
                 apply_csd_tone(ComplexF(ref, 0.0f), k, csd_ns, tone_df_hz);
         }
-        std::vector<ComplexF> td(n_fft_ltf);
         if (auto r = fft.inverse(bins, td); !r) return std::unexpected(r.error());
         const auto sc =
             static_cast<float>(static_cast<double>(n_fft_ltf) / std::sqrt(std::max(1.0, pop_norm)));
@@ -160,157 +189,145 @@ Result<void> append_vht_sigb_symbol(std::vector<ComplexF>& out,
     return {};
 }
 
+Result<void> append_ht_preamble(std::vector<ComplexF>& out,
+                                const OfdmTxPreambleInput& p,
+                                std::size_t stream_idx,
+                                double csd_ns,
+                                dsp::IFftBackend& fft) {
+    auto s1 = build_legacy_sig_symbol(p.htsig_coded.subspan(0, 48), true, 1, p.n_fft, p.n_cp_long,
+                                      p.n_subbands, csd_ns, fft);
+    auto s2 = build_legacy_sig_symbol(p.htsig_coded.subspan(48, 48), true, 2, p.n_fft, p.n_cp_long,
+                                      p.n_subbands, csd_ns, fft);
+    auto xstf = build_xstf_symbol(false, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    if (!s1 || !s2 || !xstf) {
+        return make_error(ErrorCode::InternalError, "HT-SIG/STF build failed");
+    }
+    out.insert(out.end(), s1->begin(), s1->end());
+    out.insert(out.end(), s2->begin(), s2->end());
+    out.insert(out.end(), xstf->begin(), xstf->end());
+    return append_mimo_ltf_symbols(out, p.std, p.bw, *p.layout, stream_idx, p.n_ltf, p.n_fft,
+                                   p.n_cp_long, csd_ns, kSubcarrierSpacingHz, fft);
+}
+
+Result<void> append_vht_preamble(std::vector<ComplexF>& out,
+                                 const OfdmTxPreambleInput& p,
+                                 std::size_t stream_idx,
+                                 double csd_ns,
+                                 dsp::IFftBackend& fft) {
+    auto s1 = build_legacy_sig_symbol(p.vhtsiga_coded.subspan(0, 48), false, 1, p.n_fft,
+                                      p.n_cp_long, p.n_subbands, csd_ns, fft);
+    auto s2 = build_legacy_sig_symbol(p.vhtsiga_coded.subspan(48, 48), true, 2, p.n_fft,
+                                      p.n_cp_long, p.n_subbands, csd_ns, fft);
+    auto xstf = build_xstf_symbol(false, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    if (!s1 || !s2 || !xstf) {
+        return make_error(ErrorCode::InternalError, "VHT-SIG-A/STF build failed");
+    }
+    out.insert(out.end(), s1->begin(), s1->end());
+    out.insert(out.end(), s2->begin(), s2->end());
+    out.insert(out.end(), xstf->begin(), xstf->end());
+    if (auto r = append_mimo_ltf_symbols(out, p.std, p.bw, *p.layout, stream_idx, p.n_ltf, p.n_fft,
+                                         p.n_cp_long, csd_ns, kSubcarrierSpacingHz, fft);
+        !r) {
+        return r;
+    }
+    return append_vht_sigb_symbol(out, p.bw, *p.layout, p.vhtsigb_coded, p.n_fft, p.n_cp_long,
+                                  csd_ns, fft);
+}
+
+Result<void> append_he_preamble(std::vector<ComplexF>& out,
+                                const OfdmTxPreambleInput& p,
+                                std::size_t stream_idx,
+                                double csd_ns,
+                                dsp::IFftBackend& fft) {
+    auto rlsig = build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    auto s1 = build_sig52_symbol(p.hesiga_coded.subspan(0, 52), 1, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, csd_ns, fft);
+    auto s2 = build_sig52_symbol(p.hesiga_coded.subspan(52, 52), 2, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, csd_ns, fft);
+    auto xstf = build_xstf_symbol(true, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    if (!rlsig || !s1 || !s2 || !xstf) {
+        return make_error(ErrorCode::InternalError, "HE-SIG-A/STF build failed");
+    }
+    out.insert(out.end(), rlsig->begin(), rlsig->end());
+    out.insert(out.end(), s1->begin(), s1->end());
+    out.insert(out.end(), s2->begin(), s2->end());
+    if (p.is_he_mu) {
+        for (std::size_t m = 0; m < p.extra_sig_syms; ++m) {
+            auto sb = build_sig52_symbol(p.hesigb_coded.subspan(m * 52, 52), 3 + m, p.n_fft,
+                                         p.n_cp_long, p.n_subbands, csd_ns, fft);
+            if (!sb) return std::unexpected(sb.error());
+            out.insert(out.end(), sb->begin(), sb->end());
+        }
+    }
+    out.insert(out.end(), xstf->begin(), xstf->end());
+    if (p.is_he_tb) {
+        out.insert(out.end(), xstf->begin(), xstf->end());
+    }
+    return append_mimo_ltf_symbols(out, p.std, p.bw, *p.layout, stream_idx, p.n_ltf, p.n_fft_data,
+                                   p.n_cp_he_ltf, csd_ns, p.layout->subcarrier_spacing_hz, fft,
+                                   p.ltf_mult);
+}
+
+Result<void> append_eht_preamble(std::vector<ComplexF>& out,
+                                 const OfdmTxPreambleInput& p,
+                                 std::size_t stream_idx,
+                                 double csd_ns,
+                                 dsp::IFftBackend& fft) {
+    auto rlsig = build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    auto u1 = build_sig52_symbol(p.usig_coded.subspan(0, 52), 1, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, csd_ns, fft);
+    auto u2 = build_sig52_symbol(p.usig_coded.subspan(52, 52), 2, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, csd_ns, fft);
+    auto xstf = build_xstf_symbol(true, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
+    if (!rlsig || !u1 || !u2 || !xstf) {
+        return make_error(ErrorCode::InternalError, "U-SIG/STF build failed");
+    }
+    out.insert(out.end(), rlsig->begin(), rlsig->end());
+    out.insert(out.end(), u1->begin(), u1->end());
+    out.insert(out.end(), u2->begin(), u2->end());
+    for (std::size_t m = 0; m < p.extra_sig_syms; ++m) {
+        auto es = build_sig52_symbol(p.ehtsig_coded.subspan(m * 52, 52), 3 + m, p.n_fft,
+                                     p.n_cp_long, p.n_subbands, csd_ns, fft);
+        if (!es) return std::unexpected(es.error());
+        out.insert(out.end(), es->begin(), es->end());
+    }
+    out.insert(out.end(), xstf->begin(), xstf->end());
+    return append_mimo_ltf_symbols(out, p.std, p.bw, *p.layout, stream_idx, p.n_ltf, p.n_fft_data,
+                                   p.n_cp_he_ltf, csd_ns, p.layout->subcarrier_spacing_hz, fft,
+                                   p.ltf_mult);
+}
+
 } // namespace
 
 Result<void> append_ofdm_tx_preamble(std::vector<ComplexF>& out,
                                      const OfdmTxPreambleInput& p,
-                                     std::size_t s,
+                                     std::size_t stream_idx,
                                      double csd_ns,
                                      dsp::IFftBackend& fft) {
-    const auto std = p.std;
-    const auto bw = p.bw;
-    const auto& layout = *p.layout;
-    const bool is_he_eht = p.is_he_eht;
-    const bool is_he_mu = p.is_he_mu;
-    const bool is_he_tb = p.is_he_tb;
-    const std::size_t n_ltf = p.n_ltf;
-    const int ltf_mult = p.ltf_mult;
-    const std::size_t n_fft = p.n_fft;
-    const std::size_t n_fft_data = p.n_fft_data;
-    const std::size_t n_cp_long = p.n_cp_long;
-    const std::size_t n_cp_he_ltf = p.n_cp_he_ltf;
-    const int n_subbands = p.n_subbands;
-    const std::size_t extra_sig_syms = p.extra_sig_syms;
-    const auto& lsig_coded = p.lsig_coded;
-    const auto& htsig_coded = p.htsig_coded;
-    const auto& vhtsiga_coded = p.vhtsiga_coded;
-    const auto& vhtsigb_coded = p.vhtsigb_coded;
-    const auto& hesiga_coded = p.hesiga_coded;
-    const auto& hesigb_coded = p.hesigb_coded;
-    const auto& usig_coded = p.usig_coded;
-    const auto& ehtsig_coded = p.ehtsig_coded;
-
-    if (auto pre = append_lstf_and_lltf(out, n_fft, n_subbands, csd_ns, fft); !pre) {
-        return std::unexpected(pre.error());
+    if (auto v = validate_preamble_input(p); !v) return v;
+    if (auto pre = append_lstf_and_lltf(out, p.n_fft, p.n_subbands, csd_ns, fft); !pre) {
+        return pre;
     }
 
-    // L-SIG (with 4 edge tones for HE/EHT)
-    {
-        auto sym = is_he_eht ? build_he_lsig_symbol(lsig_coded, n_fft, n_cp_long, n_subbands,
-                                                    csd_ns, fft)
-                             : build_legacy_sig_symbol(lsig_coded, false, 0, n_fft, n_cp_long,
-                                                       n_subbands, csd_ns, fft);
-        if (!sym) return std::unexpected(sym.error());
-        out.insert(out.end(), sym->begin(), sym->end());
-    }
+    auto lsig_sym = p.is_he_eht
+                        ? build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands,
+                                               csd_ns, fft)
+                        : build_legacy_sig_symbol(p.lsig_coded.subspan(0, 48), false, 0, p.n_fft,
+                                                  p.n_cp_long, p.n_subbands, csd_ns, fft);
+    if (!lsig_sym) return std::unexpected(lsig_sym.error());
+    out.insert(out.end(), lsig_sym->begin(), lsig_sym->end());
 
-    if (std == WifiStandard::Dot11n) {
-        auto s1 = build_legacy_sig_symbol(std::span<const std::uint8_t>(htsig_coded.data(), 48),
-                                          true, 1, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        auto s2 = build_legacy_sig_symbol(
-            std::span<const std::uint8_t>(htsig_coded.data() + 48, 48), true, 2, n_fft,
-            n_cp_long, n_subbands, csd_ns, fft);
-        auto xstf = build_xstf_symbol(false, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        if (!s1 || !s2 || !xstf) {
-            return make_error(ErrorCode::InternalError, "HT-SIG/STF build failed");
-        }
-        out.insert(out.end(), s1->begin(), s1->end());
-        out.insert(out.end(), s2->begin(), s2->end());
-        out.insert(out.end(), xstf->begin(), xstf->end());
-        if (auto r = append_mimo_ltf_symbols(out, std, bw, layout, s, n_ltf, n_fft, n_cp_long,
-                                             csd_ns, kSubcarrierSpacingHz, fft);
-            !r) {
-            return std::unexpected(r.error());
-        }
-    } else if (std == WifiStandard::Dot11ac) {
-        auto s1 = build_legacy_sig_symbol(
-            std::span<const std::uint8_t>(vhtsiga_coded.data(), 48), false, 1, n_fft, n_cp_long,
-            n_subbands, csd_ns, fft);
-        auto s2 = build_legacy_sig_symbol(
-            std::span<const std::uint8_t>(vhtsiga_coded.data() + 48, 48), true, 2, n_fft,
-            n_cp_long, n_subbands, csd_ns, fft);
-        auto xstf = build_xstf_symbol(false, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        if (!s1 || !s2 || !xstf) {
-            return make_error(ErrorCode::InternalError, "VHT-SIG-A/STF build failed");
-        }
-        out.insert(out.end(), s1->begin(), s1->end());
-        out.insert(out.end(), s2->begin(), s2->end());
-        out.insert(out.end(), xstf->begin(), xstf->end());
-        if (auto r = append_mimo_ltf_symbols(out, std, bw, layout, s, n_ltf, n_fft, n_cp_long,
-                                             csd_ns, kSubcarrierSpacingHz, fft);
-            !r) {
-            return std::unexpected(r.error());
-        }
-        if (auto r = append_vht_sigb_symbol(out, bw, layout, vhtsigb_coded, n_fft, n_cp_long,
-                                            csd_ns, fft);
-            !r) {
-            return std::unexpected(r.error());
-        }
-    } else if (std == WifiStandard::Dot11ax) {
-        auto rlsig =
-            build_he_lsig_symbol(lsig_coded, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        auto s1 = build_sig52_symbol(
-            std::span<const std::uint8_t>(hesiga_coded.data(), 52), 1, n_fft, n_cp_long,
-            n_subbands, csd_ns, fft);
-        auto s2 = build_sig52_symbol(
-            std::span<const std::uint8_t>(hesiga_coded.data() + 52, 52), 2, n_fft, n_cp_long,
-            n_subbands, csd_ns, fft);
-        auto xstf = build_xstf_symbol(true, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        if (!rlsig || !s1 || !s2 || !xstf) {
-            return make_error(ErrorCode::InternalError, "HE-SIG-A/STF build failed");
-        }
-        out.insert(out.end(), rlsig->begin(), rlsig->end());
-        out.insert(out.end(), s1->begin(), s1->end());
-        out.insert(out.end(), s2->begin(), s2->end());
-        if (is_he_mu) {
-            for (std::size_t m = 0; m < extra_sig_syms; ++m) {
-                auto sb = build_sig52_symbol(
-                    std::span<const std::uint8_t>(hesigb_coded.data() + m * 52, 52), 3 + m,
-                    n_fft, n_cp_long, n_subbands, csd_ns, fft);
-                if (!sb) return std::unexpected(sb.error());
-                out.insert(out.end(), sb->begin(), sb->end());
-            }
-        }
-        out.insert(out.end(), xstf->begin(), xstf->end());
-        if (is_he_tb) {
-            out.insert(out.end(), xstf->begin(), xstf->end()); // 8.0 us periodic HE-STF
-        }
-        if (auto r = append_mimo_ltf_symbols(out, std, bw, layout, s, n_ltf, n_fft_data,
-                                             n_cp_he_ltf, csd_ns,
-                                             layout.subcarrier_spacing_hz, fft, ltf_mult);
-            !r) {
-            return std::unexpected(r.error());
-        }
-    } else if (std == WifiStandard::Dot11be) {
-        auto rlsig =
-            build_he_lsig_symbol(lsig_coded, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        auto u1 = build_sig52_symbol(
-            std::span<const std::uint8_t>(usig_coded.data(), 52), 1, n_fft, n_cp_long,
-            n_subbands, csd_ns, fft);
-        auto u2 = build_sig52_symbol(
-            std::span<const std::uint8_t>(usig_coded.data() + 52, 52), 2, n_fft, n_cp_long,
-            n_subbands, csd_ns, fft);
-        auto xstf = build_xstf_symbol(true, n_fft, n_cp_long, n_subbands, csd_ns, fft);
-        if (!rlsig || !u1 || !u2 || !xstf) {
-            return make_error(ErrorCode::InternalError, "U-SIG/STF build failed");
-        }
-        out.insert(out.end(), rlsig->begin(), rlsig->end());
-        out.insert(out.end(), u1->begin(), u1->end());
-        out.insert(out.end(), u2->begin(), u2->end());
-        for (std::size_t m = 0; m < extra_sig_syms; ++m) {
-            auto es = build_sig52_symbol(
-                std::span<const std::uint8_t>(ehtsig_coded.data() + m * 52, 52), 3 + m, n_fft,
-                n_cp_long, n_subbands, csd_ns, fft);
-            if (!es) return std::unexpected(es.error());
-            out.insert(out.end(), es->begin(), es->end());
-        }
-        out.insert(out.end(), xstf->begin(), xstf->end());
-        if (auto r = append_mimo_ltf_symbols(out, std, bw, layout, s, n_ltf, n_fft_data,
-                                             n_cp_he_ltf, csd_ns,
-                                             layout.subcarrier_spacing_hz, fft, ltf_mult);
-            !r) {
-            return std::unexpected(r.error());
-        }
+    if (p.std == WifiStandard::Dot11n) {
+        return append_ht_preamble(out, p, stream_idx, csd_ns, fft);
+    }
+    if (p.std == WifiStandard::Dot11ac) {
+        return append_vht_preamble(out, p, stream_idx, csd_ns, fft);
+    }
+    if (p.std == WifiStandard::Dot11ax) {
+        return append_he_preamble(out, p, stream_idx, csd_ns, fft);
+    }
+    if (p.std == WifiStandard::Dot11be) {
+        return append_eht_preamble(out, p, stream_idx, csd_ns, fft);
     }
     return {};
 }

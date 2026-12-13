@@ -23,7 +23,7 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
 
     template <typename Fn, typename... Args>
-    auto submit(Fn&& fn, Args&&... args)
+    [[nodiscard]] auto submit(Fn&& fn, Args&&... args)
         -> std::future<std::invoke_result_t<Fn, Args...>> {
         using R = std::invoke_result_t<Fn, Args...>;
         auto task = std::make_shared<std::packaged_task<R()>>(

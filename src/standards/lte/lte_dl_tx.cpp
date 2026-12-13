@@ -1,24 +1,68 @@
 #include "lte_internal.hpp"
 
-#include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <string>
+#include <vector>
 
 namespace astrolabe::standards::lte {
 
 namespace {
 
-void map_lte_pss_sss(threegpp::ResourceGrid& grid, std::uint16_t cell_id, std::size_t sf_idx) {
-    if ((sf_idx % 5) != 0 || grid.num_subcarriers < 72) return;
-    constexpr std::array<std::size_t, 3> kPssRoots{{25, 29, 34}};
-    const std::size_t start_62 = grid.num_subcarriers / 2 - 31;
+// 3GPP TS 36.211 §6.11.2.1 length-31 m-sequences mapped {0,1} -> {+1,-1}.
+[[nodiscard]] std::array<float, 62> generate_lte_sss_sequence(std::uint16_t cell_id,
+                                                              std::size_t sf_idx) noexcept {
+    const std::size_t nid2 = cell_id % 3;
+    const std::size_t nid1 = cell_id / 3;
+    const std::size_t q_prime = nid1 / 30;
+    const std::size_t q = (nid1 + (q_prime * (q_prime + 1)) / 2) / 30;
+    const std::size_t m_prime = nid1 + (q * (q + 1)) / 2;
+    const std::size_t m0 = m_prime % 31;
+    const std::size_t m1 = (m0 + (m_prime / 31) + 1) % 31;
 
-    auto row_pss = grid.symbol_row(6);
+    std::array<std::uint8_t, 31> xs{}, xc{}, xz{};
+    xs[4] = 1u;
+    xc[4] = 1u;
+    xz[4] = 1u;
+    for (std::size_t i = 0; i < 26; ++i) {
+        xs[i + 5] = static_cast<std::uint8_t>((xs[i + 2] ^ xs[i]) & 1u);
+        xc[i + 5] = static_cast<std::uint8_t>((xc[i + 3] ^ xc[i]) & 1u);
+        xz[i + 5] = static_cast<std::uint8_t>((xz[i + 4] ^ xz[i + 2] ^ xz[i + 1] ^ xz[i]) & 1u);
+    }
+    auto to_bpsk = [](std::uint8_t b) noexcept -> float { return b ? -1.0f : 1.0f; };
+
+    const bool is_sf5 = ((sf_idx % 10) == 5);
+    std::array<float, 62> d{};
+    for (std::size_t n = 0; n < 31; ++n) {
+        const float s0 = to_bpsk(xs[(n + m0) % 31]);
+        const float s1 = to_bpsk(xs[(n + m1) % 31]);
+        const float c0 = to_bpsk(xc[(n + nid2) % 31]);
+        const float c1 = to_bpsk(xc[(n + nid2 + 3) % 31]);
+        const float z0 = to_bpsk(xz[(n + (m0 % 8)) % 31]);
+        const float z1 = to_bpsk(xz[(n + (m1 % 8)) % 31]);
+        d[2 * n] = (is_sf5 ? s1 : s0) * c0;
+        d[2 * n + 1] = (is_sf5 ? s0 : s1) * c1 * (is_sf5 ? z1 : z0);
+    }
+    return d;
+}
+
+void write_pss_symbol(threegpp::ResourceGrid& grid,
+                      std::vector<std::vector<bool>>& occupied,
+                      std::size_t sym_idx,
+                      std::uint16_t cell_id) noexcept {
+    constexpr std::array<std::size_t, 3> kPssRoots{{25, 29, 34}};
+    const std::size_t c0 = grid.num_subcarriers / 2 - 36;
+    const std::size_t start_62 = grid.num_subcarriers / 2 - 31;
+    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx][sc] = true;
+
+    auto row_pss = grid.symbol_row(sym_idx);
     const double u = static_cast<double>(kPssRoots[cell_id % 3]);
     for (std::size_t n = 0; n < 62; ++n) {
         const double m = (n < 31) ? static_cast<double>(n) : static_cast<double>(n + 1);
@@ -26,13 +70,37 @@ void map_lte_pss_sss(threegpp::ResourceGrid& grid, std::uint16_t cell_id, std::s
         row_pss[start_62 + n] =
             ComplexF(static_cast<float>(std::cos(ang)), static_cast<float>(std::sin(ang)));
     }
+}
 
-    const auto sss_bits = threegpp::generate_gold_bits(
-        (static_cast<std::uint32_t>(cell_id) << 4u) | ((sf_idx == 5) ? 1u : 0u), 62);
-    auto row_sss = grid.symbol_row(5);
-    for (std::size_t n = 0; n < 62; ++n) {
-        row_sss[start_62 + n] = ComplexF(sss_bits[n] ? -1.0f : 1.0f, 0.0f);
+void write_sss_symbol(threegpp::ResourceGrid& grid,
+                      std::vector<std::vector<bool>>& occupied,
+                      std::size_t sym_idx,
+                      std::uint16_t cell_id,
+                      std::size_t sf_idx) noexcept {
+    const std::size_t c0 = grid.num_subcarriers / 2 - 36;
+    const std::size_t start_62 = grid.num_subcarriers / 2 - 31;
+    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx][sc] = true;
+
+    const auto sss = generate_lte_sss_sequence(cell_id, sf_idx);
+    auto row_sss = grid.symbol_row(sym_idx);
+    for (std::size_t n = 0; n < 62; ++n) row_sss[start_62 + n] = ComplexF{sss[n], 0.0f};
+}
+
+void map_lte_pss_sss(threegpp::ResourceGrid& grid,
+                     std::vector<std::vector<bool>>& occupied,
+                     const LteResolvedConfig& cfg,
+                     std::size_t sf_idx) noexcept {
+    if (grid.num_subcarriers < 72) return;
+    if (cfg.duplex == LteDuplex::Fdd) {
+        if ((sf_idx % 5) != 0) return;
+        write_sss_symbol(grid, occupied, 5, cfg.cell_id, sf_idx);
+        write_pss_symbol(grid, occupied, 6, cfg.cell_id);
+        return;
     }
+    // 3GPP TS 36.211 §6.11.1.2 / §6.11.2.2 Frame Structure Type 2 (TDD, Normal CP):
+    // SSS at symbol 13 of subframes 0 & 5; PSS at symbol 2 of subframes 1 & 6.
+    if ((sf_idx % 5) == 0) write_sss_symbol(grid, occupied, 13, cfg.cell_id, sf_idx);
+    if ((sf_idx % 5) == 1) write_pss_symbol(grid, occupied, 2, cfg.cell_id);
 }
 
 void map_lte_crs(threegpp::ResourceGrid& grid,
@@ -60,10 +128,10 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     }
 }
 
-Result<void> map_lte_pdcch(threegpp::ResourceGrid& grid,
-                           std::vector<std::vector<bool>>& occupied,
-                           const LteResolvedConfig& cfg,
-                           std::size_t sf_idx) {
+[[nodiscard]] Result<void> map_lte_pdcch(threegpp::ResourceGrid& grid,
+                                         std::vector<std::vector<bool>>& occupied,
+                                         const LteResolvedConfig& cfg,
+                                         std::size_t sf_idx) {
     std::size_t pdcch_res = 0;
     for (std::size_t sc = 0; sc < grid.num_subcarriers; ++sc) {
         if (!occupied[0][sc]) ++pdcch_res;
@@ -89,12 +157,19 @@ Result<void> map_lte_pdcch(threegpp::ResourceGrid& grid,
     return {};
 }
 
-Result<void> map_lte_pbch(threegpp::ResourceGrid& grid,
-                          std::vector<std::vector<bool>>& occupied,
-                          const LteResolvedConfig& cfg,
-                          std::size_t sf_idx) {
+[[nodiscard]] Result<void> map_lte_pbch(threegpp::ResourceGrid& grid,
+                                        std::vector<std::vector<bool>>& occupied,
+                                        const LteResolvedConfig& cfg,
+                                        std::size_t sf_idx) {
     if ((sf_idx % 10) != 0 || grid.num_subcarriers < 72) return {};
     const std::size_t c0 = grid.num_subcarriers / 2 - 36;
+    const std::size_t crs_mod3 = cfg.cell_id % 3;
+    // TS 36.211 §6.6.4: reserve 4-port CRS REs on slot-1 symbols l=7,8 unconditionally.
+    for (std::size_t l : {7u, 8u}) {
+        for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
+            if ((sc % 3) == crs_mod3) occupied[l][sc] = true;
+        }
+    }
     std::size_t pbch_res = 0;
     for (std::size_t l = 7; l <= 10; ++l) {
         for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
@@ -123,12 +198,35 @@ Result<void> map_lte_pbch(threegpp::ResourceGrid& grid,
     return {};
 }
 
-Result<void> fill_lte_pdsch_grid(threegpp::ResourceGrid& grid,
-                                 const std::vector<std::vector<bool>>& occupied,
-                                 const LteResolvedConfig& cfg,
-                                 std::size_t sf) {
+[[nodiscard]] std::vector<float> build_etm_rb_gains(const LteResolvedConfig& cfg,
+                                                    std::size_t rb_start,
+                                                    std::size_t rb_count) {
+    std::vector<float> gains(rb_count, 1.0f);
+    if (cfg.dl_profile != "ETM_1.2" && cfg.dl_profile != "ETM_3.2") return gains;
+    double pwr_sum = 0.0;
+    for (std::size_t i = 0; i < rb_count; ++i) {
+        const std::size_t rb = rb_start + i;
+        // TS 36.141 §6.1.1.2 E-TM1.2 (+3 dB boosted vs de-boosted) normalized to exact unit mean power.
+        const double p_lin =
+            (cfg.dl_profile == "ETM_1.2") ? (((rb % 5) < 2) ? 2.0 : (1.0 / 3.0))
+                                          : ((rb & 1u) ? 0.5 : 2.0);
+        gains[i] = static_cast<float>(std::sqrt(p_lin));
+        pwr_sum += p_lin;
+    }
+    const float norm =
+        (pwr_sum > 1e-12) ? static_cast<float>(std::sqrt(static_cast<double>(rb_count) / pwr_sum)) : 1.0f;
+    for (float& g : gains) g *= norm;
+    return gains;
+}
+
+[[nodiscard]] Result<void> fill_lte_pdsch_grid(threegpp::ResourceGrid& grid,
+                                               const std::vector<std::vector<bool>>& occupied,
+                                               const LteResolvedConfig& cfg,
+                                               std::size_t sf) {
+    // TS 36.141 §6.1.1.3: E-TM2 allocates a single 64-QAM PRB.
+    const std::size_t eff_rb_num = (cfg.dl_profile == "ETM_2") ? 1u : cfg.rb_num;
     const std::size_t sc_lo = 12 * cfg.rb_start;
-    const std::size_t sc_hi = sc_lo + 12 * cfg.rb_num;
+    const std::size_t sc_hi = std::min(grid.num_subcarriers, sc_lo + 12 * eff_rb_num);
     std::size_t pdsch_res = 0;
     for (std::size_t l = 1; l < 14; ++l) {
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
@@ -153,33 +251,27 @@ Result<void> fill_lte_pdsch_grid(threegpp::ResourceGrid& grid,
     auto pdsch_syms = threegpp::modulate_3gpp_bits(scr_bits, cfg.mod);
     if (!pdsch_syms) return std::unexpected(pdsch_syms.error());
 
-    const bool boost_alt = (cfg.dl_profile == "ETM_1.2" || cfg.dl_profile == "ETM_3.2");
+    const auto rb_gains = build_etm_rb_gains(cfg, cfg.rb_start, eff_rb_num);
     std::size_t idx = 0;
     for (std::size_t l = 1; l < 14; ++l) {
         auto row = grid.symbol_row(l);
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
             if (occupied[l][sc]) continue;
-            const float gain = boost_alt ? (((sc / 12) & 1u) ? 0.7079f : 1.4125f) : 1.0f;
-            row[sc] = (*pdsch_syms)[idx++] * gain;
+            const std::size_t rel_rb = (sc - sc_lo) / 12;
+            row[sc] = (*pdsch_syms)[idx++] * rb_gains[rel_rb];
         }
     }
     return {};
 }
 
-Result<std::vector<ComplexF>> synthesize_lte_dl_subframe(const threegpp::SlotGridSpec& grid_spec,
-                                                         const LteResolvedConfig& cfg,
-                                                         std::size_t sf,
-                                                         dsp::IFftBackend& fft) {
+[[nodiscard]] Result<std::vector<ComplexF>> synthesize_lte_dl_subframe(
+    const threegpp::SlotGridSpec& grid_spec,
+    const LteResolvedConfig& cfg,
+    std::size_t sf,
+    dsp::IFftBackend& fft) {
     threegpp::ResourceGrid grid(14, grid_spec.total_sc());
     std::vector<std::vector<bool>> occupied(14, std::vector<bool>(grid_spec.total_sc(), false));
-    if ((sf % 5) == 0 && grid_spec.total_sc() >= 72) {
-        const std::size_t c0 = grid_spec.total_sc() / 2 - 36;
-        for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
-            occupied[5][sc] = true;
-            occupied[6][sc] = true;
-        }
-        map_lte_pss_sss(grid, cfg.cell_id, sf);
-    }
+    map_lte_pss_sss(grid, occupied, cfg, sf);
     map_lte_crs(grid, occupied, cfg.cell_id, sf);
     if (auto r = map_lte_pdcch(grid, occupied, cfg, sf); !r) return std::unexpected(r.error());
     if (auto r = map_lte_pbch(grid, occupied, cfg, sf); !r) return std::unexpected(r.error());
@@ -206,19 +298,7 @@ Result<IdealBasebandWaveform> generate_lte_downlink(const LteResolvedConfig& cfg
         if (!sf_iq) return std::unexpected(sf_iq.error());
         wf.samples.insert(wf.samples.end(), sf_iq->begin(), sf_iq->end());
     }
-
-    wf.packet_samples = wf.samples.size();
-    const auto st = dsp::compute_power_stats_mw(wf.samples);
-    const float inv_rms =
-        (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
-    for (auto& s : wf.samples) s *= inv_rms;
-    const auto nst = dsp::compute_power_stats_mw(wf.samples);
-    wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
-    wf.idle_samples =
-        static_cast<std::size_t>(std::round(std::max(0.0, cfg.idle_us) * 1e-6 * wf.sample_rate_hz));
-    if (wf.idle_samples > 0) {
-        wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
-    }
+    finalize_lte_unit_rms_waveform(wf, 0, cfg.idle_us);
     return wf;
 }
 

@@ -11,12 +11,13 @@
 
 namespace astrolabe::standards::threegpp {
 
-struct DmrsSymbolpilot {
+struct DmrsSymbolPilot {
     std::size_t symbol_idx{0};
     std::size_t sc_offset{0};  // Subcarrier start offset inside allocation (0 or 1 for comb-2)
     std::size_t sc_stride{1};  // 1 = full-density, 2 = comb-2 (Type 1), etc.
     std::vector<ComplexF> ref_symbols;
 };
+using DmrsSymbolpilot = DmrsSymbolPilot;
 
 struct SlotSyncResult {
     std::size_t slot_start_sample{0};
@@ -36,7 +37,7 @@ struct SlotSyncResult {
     std::size_t slot_in_subframe,
     std::size_t alloc_sc_start,
     std::size_t alloc_sc_count,
-    std::span<const DmrsSymbolpilot> dmrs_pilots,
+    std::span<const DmrsSymbolPilot> dmrs_pilots,
     dsp::IFftBackend& fft);
 
 struct AnnexFEvmConfig {
@@ -45,7 +46,8 @@ struct AnnexFEvmConfig {
     std::size_t alloc_sc_count{12};
     ModScheme mod_scheme{ModScheme::Qpsk};
     bool transform_precoding{false};
-    std::vector<DmrsSymbolpilot> dmrs_pilots;
+    bool enable_ptrs_cpe{false};
+    std::vector<DmrsSymbolPilot> dmrs_pilots;
     std::vector<std::size_t> data_symbol_indices;
     // Optional per-data-symbol bitmask of subcarriers inside [0, alloc_sc_count) carrying data
     // (empty = all subcarriers in [0, alloc_sc_count) carry data).
@@ -61,9 +63,11 @@ struct AnnexFEvmResult {
     double evm_rms_db{-60.0};
     double evm_peak_db{-60.0};
     double dmrs_evm_rms_pct{0.0};
+    double dmrs_evm_peak_db{-60.0};
     double iq_origin_offset_dbc{-80.0};
     double spectral_flatness_db{0.0};
     double phase_error_rms_deg{0.0};
+    double phase_error_peak_deg{0.0};
     float post_eq_noise_var{1e-4f};
     std::vector<ComplexF> equalized_data_symbols;
     ResourceGrid center_raw_grid;

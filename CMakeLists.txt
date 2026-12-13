@@ -90,6 +90,7 @@ endif()
 add_library(astrolabe_core STATIC
     src/core/thread_pool.cpp
     src/core/async_logger.cpp
+    src/core/async_logger_rotation.cpp
 )
 target_include_directories(astrolabe_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -117,6 +118,7 @@ add_library(astrolabe_dsp STATIC
     src/dsp/fir_filter.cpp
     src/dsp/rational_resampler.cpp
     src/dsp/fft.cpp
+    src/dsp/fft_platform.cpp
     src/dsp/fft_freq_estimator.cpp
     src/dsp/spectrum_stitcher.cpp
 )
@@ -178,11 +180,15 @@ target_link_libraries(astrolabe_waveform PUBLIC
 # 6. astrolabe_engine — HostEngine orchestrator (zero concrete HAL or standard deps)
 add_library(astrolabe_engine STATIC
     src/engine/host_engine.cpp
+    src/engine/host_engine_guardrail.cpp
     src/engine/host_engine_cal.cpp
+    src/engine/host_engine_cal_vsg.cpp
     src/engine/host_engine_fixture.cpp
     src/engine/host_engine_vsa.cpp
+    src/engine/host_engine_vsa_spectrum.cpp
     src/engine/host_engine_vsg.cpp
     src/engine/host_engine_multidut.cpp
+    src/engine/host_engine_multidut_ddc.cpp
 )
 target_link_libraries(astrolabe_engine PUBLIC
     astrolabe_core
@@ -205,8 +211,11 @@ add_library(astrolabe_scpi STATIC
     src/scpi/scpi_vsa_commands.cpp
     src/scpi/scpi_vsg_commands.cpp
     src/scpi/scpi_std_fetch_commands.cpp
+    src/scpi/socket_io.cpp
     src/scpi/socket_listener.cpp
     src/scpi/tcp_scpi_server.cpp
+    src/scpi/hislip_wire.cpp
+    src/scpi/hislip_locks.cpp
     src/scpi/hislip_server.cpp
 )
 target_link_libraries(astrolabe_scpi PUBLIC
@@ -247,9 +256,11 @@ add_library(astrolabe_web STATIC
     src/web/json_codec.cpp
     src/web/trace_encoder.cpp
     src/web/web_api.cpp
+    src/web/web_api_serializers.cpp
     src/web/web_api_inst.cpp
     src/web/web_api_inst_patch.cpp
     src/web/web_api_cal_diag.cpp
+    src/web/web_api_fixtures_diag.cpp
     src/web/web_server.cpp
     "${ASTROLABE_EMBEDDED_WEB_CPP}"
 )
@@ -279,6 +290,7 @@ add_library(astrolabe_std_bt STATIC
     src/standards/bluetooth/bt_burst_dsp.cpp
     src/standards/bluetooth/bt_tx.cpp
     src/standards/bluetooth/bt_rx_gfsk.cpp
+    src/standards/bluetooth/bt_rx_gfsk_metrics.cpp
     src/standards/bluetooth/bt_rx_edr.cpp
     src/standards/bluetooth/bt_module.cpp
 )
@@ -298,7 +310,10 @@ add_library(astrolabe_std_wifi STATIC
     src/standards/wifi/wifi_ldpc_matrices.cpp
     src/standards/wifi/wifi_ldpc.cpp
     src/standards/wifi/wifi_ldpc_ratematch.cpp
-    src/standards/wifi/wifi_11b.cpp
+    src/standards/wifi/wifi_psdu_fcs.cpp
+    src/standards/wifi/wifi_11b_tx.cpp
+    src/standards/wifi/wifi_11b_rx_packet.cpp
+    src/standards/wifi/wifi_11b_rx.cpp
     src/standards/wifi/wifi_ofdm_symbols.cpp
     src/standards/wifi/wifi_sig_codec.cpp
     src/standards/wifi/wifi_ofdma_ru_plan.cpp
@@ -307,6 +322,7 @@ add_library(astrolabe_std_wifi STATIC
     src/standards/wifi/wifi_ofdm_sync.cpp
     src/standards/wifi/wifi_ofdm_eq.cpp
     src/standards/wifi/wifi_ofdm_tx_preamble.cpp
+    src/standards/wifi/wifi_ofdm_tx_config.cpp
     src/standards/wifi/wifi_ofdm_tx.cpp
     src/standards/wifi/wifi_ofdm_rx_sync.cpp
     src/standards/wifi/wifi_ofdm_rx_sig.cpp
@@ -325,8 +341,10 @@ add_library(astrolabe_std_3gpp_common STATIC
     src/standards/3gpp/modulation_llr.cpp
     src/standards/3gpp/ofdm_grid.cpp
     src/standards/3gpp/slot_sync.cpp
+    src/standards/3gpp/annex_f_evm_dc.cpp
     src/standards/3gpp/annex_f_evm.cpp
     src/standards/3gpp/rf_spectrum_time.cpp
+    src/standards/3gpp/rf_inband_and_time_mask.cpp
     src/standards/3gpp/ca_combiner.cpp
 )
 target_link_libraries(astrolabe_std_3gpp_common PUBLIC
@@ -336,6 +354,7 @@ target_link_libraries(astrolabe_std_3gpp_common PUBLIC
 
 add_library(astrolabe_std_lte STATIC
     src/standards/lte/lte_tables.cpp
+    src/standards/lte/lte_config.cpp
     src/standards/lte/lte_fec_tbcc.cpp
     src/standards/lte/lte_fec_turbo.cpp
     src/standards/lte/lte_ul_pusch.cpp
@@ -353,10 +372,12 @@ target_link_libraries(astrolabe_std_lte PUBLIC
 
 add_library(astrolabe_std_nr STATIC
     src/standards/nr/nr_tables.cpp
+    src/standards/nr/nr_config_parser.cpp
     src/standards/nr/nr_fec_polar.cpp
     src/standards/nr/nr_ldpc_tables.cpp
     src/standards/nr/nr_fec_ldpc.cpp
     src/standards/nr/nr_ul_pusch.cpp
+    src/standards/nr/nr_ul_pucch_f01.cpp
     src/standards/nr/nr_ul_pucch.cpp
     src/standards/nr/nr_ul_prach_srs.cpp
     src/standards/nr/nr_dl_tx.cpp
@@ -373,6 +394,7 @@ target_link_libraries(astrolabe_std_nr PUBLIC
 add_library(astrolabe_hal_virtual STATIC
     src/hal/virtual/virtual_calibrator.cpp
     src/hal/virtual/virtual_rf_device.cpp
+    src/hal/virtual/virtual_rf_loopback_dsp.cpp
     src/hal/virtual/virtual_rf_synth.cpp
     src/hal/virtual/virtual_rf_tx.cpp
 )
@@ -401,6 +423,7 @@ endif()
 
 # 10. Executables (astrolabe-host daemon + astrolabe-wavegen CLI)
 add_executable(astrolabe-host
+    src/app/astrolabe_host/host_cli_options.cpp
     src/app/astrolabe_host/main.cpp
 )
 target_link_libraries(astrolabe-host PRIVATE

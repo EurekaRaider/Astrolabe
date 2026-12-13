@@ -5,12 +5,18 @@
 #include <sqlite3.h>
 
 #include <cmath>
+#include <mutex>
+#include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace astrolabe {
 
 using cal_detail::bind_str;
 using cal_detail::col_text;
+using cal_detail::prepare_sql;
+using cal_detail::require_db_locked;
 using cal_detail::StmtGuard;
 using cal_detail::TransactionGuard;
 
@@ -31,9 +37,7 @@ namespace {
         "INSERT INTO fixture_path_loss (port_id, fixture_id, freq_hz, loss_db) "
         "VALUES (?1, ?2, ?3, ?4) "
         "ON CONFLICT(port_id, fixture_id, freq_hz) DO UPDATE SET loss_db = excluded.loss_db;";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
+    if (auto r = prepare_sql(db, q, sg); !r) return r;
     for (const auto& pt : pts) {
         sqlite3_reset(sg.stmt);
         sqlite3_clear_bindings(sg.stmt);
@@ -48,6 +52,22 @@ namespace {
     return {};
 }
 
+[[nodiscard]] Result<void> delete_fixture_points_locked(sqlite3* db,
+                                                        const std::string& port_id,
+                                                        const std::string& fixture_id) {
+    StmtGuard sg;
+    const char* q =
+        "DELETE FROM fixture_path_loss "
+        "WHERE (?1 = '' OR port_id = ?1) AND (?2 = '' OR fixture_id = ?2);";
+    if (auto r = prepare_sql(db, q, sg); !r) return r;
+    if (auto r = bind_str(db, sg.stmt, 1, port_id); !r) return r;
+    if (auto r = bind_str(db, sg.stmt, 2, fixture_id); !r) return r;
+    if (sqlite3_step(sg.stmt) != SQLITE_DONE) {
+        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
+    }
+    return {};
+}
+
 } // namespace
 
 Result<void> SqliteCalibrationStore::upsert_fixture_loss(const FixturePathLossPoint& pt) {
@@ -57,26 +77,16 @@ Result<void> SqliteCalibrationStore::upsert_fixture_loss(const FixturePathLossPo
 Result<void> SqliteCalibrationStore::upsert_fixture_losses(
     std::span<const FixturePathLossPoint> pts) {
     for (const auto& pt : pts) {
-        if (auto r = validate_fixture_point(pt); !r) {
-            return r;
-        }
+        if (auto r = validate_fixture_point(pt); !r) return r;
     }
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
-    if (pts.empty()) {
-        return {};
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    if (pts.empty()) return {};
 
-    TransactionGuard tx(db);
-    if (auto r = tx.begin(); !r) {
-        return r;
-    }
-    if (auto r = insert_fixture_points_locked(db, pts); !r) {
-        return r;
-    }
+    TransactionGuard tx(*db_res);
+    if (auto r = tx.begin(); !r) return r;
+    if (auto r = insert_fixture_points_locked(*db_res, pts); !r) return r;
     return tx.commit();
 }
 
@@ -85,9 +95,7 @@ Result<void> SqliteCalibrationStore::replace_fixture_losses(
     const std::string& fixture_id,
     std::span<const FixturePathLossPoint> pts) {
     for (const auto& pt : pts) {
-        if (auto r = validate_fixture_point(pt); !r) {
-            return r;
-        }
+        if (auto r = validate_fixture_point(pt); !r) return r;
         if ((!port_id.empty() && pt.port_id != port_id) ||
             (!fixture_id.empty() && pt.fixture_id != fixture_id)) {
             return make_error(ErrorCode::InvalidArgument,
@@ -95,78 +103,40 @@ Result<void> SqliteCalibrationStore::replace_fixture_losses(
         }
     }
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
 
-    TransactionGuard tx(db);
-    if (auto r = tx.begin(); !r) {
-        return r;
-    }
-
-    {
-        StmtGuard sg;
-        const char* del_q =
-            "DELETE FROM fixture_path_loss "
-            "WHERE (?1 = '' OR port_id = ?1) AND (?2 = '' OR fixture_id = ?2);";
-        if (sqlite3_prepare_v2(db, del_q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-            return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-        }
-        if (auto r = bind_str(db, sg.stmt, 1, port_id); !r) return r;
-        if (auto r = bind_str(db, sg.stmt, 2, fixture_id); !r) return r;
-        if (sqlite3_step(sg.stmt) != SQLITE_DONE) {
-            return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-        }
-    }
-
+    TransactionGuard tx(*db_res);
+    if (auto r = tx.begin(); !r) return r;
+    if (auto r = delete_fixture_points_locked(*db_res, port_id, fixture_id); !r) return r;
     if (!pts.empty()) {
-        if (auto r = insert_fixture_points_locked(db, pts); !r) {
-            return r;
-        }
+        if (auto r = insert_fixture_points_locked(*db_res, pts); !r) return r;
     }
-
     return tx.commit();
 }
 
 Result<void> SqliteCalibrationStore::clear_fixture_losses(const std::string& port_id,
                                                           const std::string& fixture_id) {
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
-    StmtGuard sg;
-    const char* q =
-        "DELETE FROM fixture_path_loss "
-        "WHERE (?1 = '' OR port_id = ?1) AND (?2 = '' OR fixture_id = ?2);";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
-    if (auto r = bind_str(db, sg.stmt, 1, port_id); !r) return r;
-    if (auto r = bind_str(db, sg.stmt, 2, fixture_id); !r) return r;
-    if (sqlite3_step(sg.stmt) != SQLITE_DONE) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
-    return {};
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    return delete_fixture_points_locked(*db_res, port_id, fixture_id);
 }
 
 Result<std::vector<FixturePathLossPoint>> SqliteCalibrationStore::load_fixture_losses(
     const std::string& port_id,
     const std::string& fixture_id) const {
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    sqlite3* db = *db_res;
+
     StmtGuard sg;
     const char* q =
         "SELECT port_id, fixture_id, freq_hz, loss_db FROM fixture_path_loss "
         "WHERE (?1 = '' OR port_id = ?1) AND (?2 = '' OR fixture_id = ?2) "
         "ORDER BY port_id ASC, freq_hz ASC;";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
+    if (auto r = prepare_sql(db, q, sg); !r) return std::unexpected(r.error());
     if (auto r = bind_str(db, sg.stmt, 1, port_id); !r) return std::unexpected(r.error());
     if (auto r = bind_str(db, sg.stmt, 2, fixture_id); !r) return std::unexpected(r.error());
 
@@ -191,15 +161,14 @@ Result<std::vector<FixturePathLossPoint>> SqliteCalibrationStore::load_fixture_l
 
 Result<std::vector<std::string>> SqliteCalibrationStore::list_fixtures() const {
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    sqlite3* db = *db_res;
+
     StmtGuard sg;
     const char* q = "SELECT DISTINCT fixture_id FROM fixture_path_loss ORDER BY fixture_id ASC;";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
+    if (auto r = prepare_sql(db, q, sg); !r) return std::unexpected(r.error());
+
     std::vector<std::string> out;
     while (true) {
         const int rc = sqlite3_step(sg.stmt);
@@ -216,17 +185,15 @@ Result<std::vector<std::string>> SqliteCalibrationStore::list_fixtures() const {
 
 Result<void> SqliteCalibrationStore::set_active_fixture(const std::string& fixture_id) {
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    sqlite3* db = *db_res;
+
     StmtGuard sg;
     const char* q =
         "INSERT INTO host_settings (key, value) VALUES ('active_fixture', ?1) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
+    if (auto r = prepare_sql(db, q, sg); !r) return r;
     if (auto r = bind_str(db, sg.stmt, 1, fixture_id); !r) return r;
     if (sqlite3_step(sg.stmt) != SQLITE_DONE) {
         return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
@@ -236,15 +203,14 @@ Result<void> SqliteCalibrationStore::set_active_fixture(const std::string& fixtu
 
 Result<std::string> SqliteCalibrationStore::get_active_fixture() const {
     std::lock_guard<std::mutex> lock(db_mu_);
-    auto* db = static_cast<sqlite3*>(db_handle_);
-    if (!db) {
-        return make_error(ErrorCode::StorageError, "Calibration store not initialized");
-    }
+    auto db_res = require_db_locked(db_handle_);
+    if (!db_res) return std::unexpected(db_res.error());
+    sqlite3* db = *db_res;
+
     StmtGuard sg;
     const char* q = "SELECT value FROM host_settings WHERE key = 'active_fixture' LIMIT 1;";
-    if (sqlite3_prepare_v2(db, q, -1, &sg.stmt, nullptr) != SQLITE_OK) {
-        return make_error(ErrorCode::StorageError, sqlite3_errmsg(db));
-    }
+    if (auto r = prepare_sql(db, q, sg); !r) return std::unexpected(r.error());
+
     const int rc = sqlite3_step(sg.stmt);
     if (rc == SQLITE_ROW) {
         const std::string val = col_text(sg.stmt, 0);

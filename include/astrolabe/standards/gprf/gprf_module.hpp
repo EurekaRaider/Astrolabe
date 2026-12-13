@@ -3,6 +3,7 @@
 #include <astrolabe/plugin/standard_module.hpp>
 
 #include <memory>
+#include <string>
 
 namespace astrolabe::standards {
 

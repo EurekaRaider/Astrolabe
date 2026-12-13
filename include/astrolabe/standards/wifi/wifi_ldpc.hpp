@@ -21,6 +21,7 @@ struct LdpcRateMatchParams {
     std::size_t n_shrt{0};
     std::size_t n_punc{0};
     std::size_t n_rep{0};
+    int pre_fec_factor_final{4};
     bool ldpc_extra_sym{false};
 };
 
@@ -43,6 +44,9 @@ struct LdpcRateMatchParams {
     std::size_t block_len = 648,
     std::size_t max_iters = 15);
 
+[[nodiscard]] std::size_t lookup_he_eht_ncbps_short(std::size_t n_sd,
+                                                    std::size_t n_bpsc,
+                                                    std::size_t n_sts) noexcept;
 [[nodiscard]] std::size_t compute_pre_fec_padded_bits(std::size_t raw_pld_bits,
                                                       std::size_t n_sd,
                                                       std::size_t n_bpsc,
@@ -62,7 +66,9 @@ struct LdpcRateMatchParams {
     std::size_t n_pld,
     std::size_t n_cbps,
     WifiCodeRate rate,
-    std::size_t force_n_sym_init = 0) noexcept;
+    std::size_t force_n_sym_init = 0,
+    int a_init = 4,
+    std::size_t n_cbps_short = 0) noexcept;
 [[nodiscard]] std::vector<std::uint8_t> ldpc_encode_rate_matched(
     std::span<const std::uint8_t> pld_bits,
     const LdpcRateMatchParams& rm,
@@ -79,5 +85,10 @@ struct LdpcRateMatchParams {
     std::size_t n_sd,
     std::size_t n_bpsc,
     bool inverse = false);
+void ldpc_tone_map_symbol_into(std::span<const std::uint8_t> sym_bits,
+                               std::size_t n_sd,
+                               std::size_t n_bpsc,
+                               bool inverse,
+                               std::vector<std::uint8_t>& out);
 
 } // namespace astrolabe::standards::wifi

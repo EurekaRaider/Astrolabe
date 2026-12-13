@@ -54,8 +54,14 @@ public:
         }
 
         [[nodiscard]] const T* get() const noexcept { return ptr_; }
-        [[nodiscard]] const T* operator->() const noexcept { return ptr_; }
-        [[nodiscard]] const T& operator*() const noexcept { return *ptr_; }
+        [[nodiscard]] const T* operator->() const noexcept {
+            assert(ptr_ != nullptr);
+            return ptr_;
+        }
+        [[nodiscard]] const T& operator*() const noexcept {
+            assert(ptr_ != nullptr);
+            return *ptr_;
+        }
         [[nodiscard]] explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
         void release() noexcept {

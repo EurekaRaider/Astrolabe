@@ -22,6 +22,11 @@
 
 namespace astrolabe {
 
+namespace engine_detail {
+struct StationPlan;
+struct ParallelSchedulePlan;
+} // namespace engine_detail
+
 struct StationBinding {
     std::string name;
     std::vector<std::size_t> channels;
@@ -95,6 +100,9 @@ public:
     [[nodiscard]] StandardRegistry& standards() noexcept { return standards_; }
     [[nodiscard]] const StandardRegistry& standards() const noexcept { return standards_; }
     [[nodiscard]] ICalibrationStore& calibration_store() noexcept { return *cal_store_; }
+    [[nodiscard]] const ICalibrationStore& calibration_store() const noexcept { return *cal_store_; }
+    [[nodiscard]] static const char* dsp_fft_backend_name() noexcept;
+    [[nodiscard]] static const char* dsp_simd_arch_name() noexcept;
 
     // VSA & VSG configuration (pure value-type atomic patchers; never invoke external callbacks under lock)
     [[nodiscard]] VsaConfig vsa_config() const;
@@ -291,11 +299,39 @@ private:
                                                                      bool raw_uncalibrated);
     [[nodiscard]] Result<CalibratedIqBurst> capture_calibrated_burst_arbitrated(
         const VsaConfig& cfg);
+    [[nodiscard]] Result<MeasurementResult> run_single_burst_measurement(
+        const VsaConfig& cfg,
+        const IStandardModule& mod,
+        const std::string& std_key,
+        const SignalCharacteristics& sig_char,
+        const ParameterMap& params);
+    [[nodiscard]] Result<MeasurementResult> run_multi_burst_measurement(
+        const VsaConfig& cfg,
+        const std::shared_ptr<IStandardModule>& mod,
+        const std::string& std_key,
+        const SignalCharacteristics& sig_char,
+        const ParameterMap& params,
+        std::size_t count);
+    [[nodiscard]] Result<SpectrumTrace> capture_stitched_spectrum_impl(
+        const VsaConfig& base_cfg,
+        double center_freq_hz,
+        double total_span_hz,
+        double rbw_hz,
+        const std::optional<double>& loss_override_db,
+        double* primary_hw_gain_db_out);
+    [[nodiscard]] std::vector<std::size_t> expand_target_tx_channels(
+        const IdealBasebandWaveform* wf,
+        const VsgConfig& cfg) const;
     [[nodiscard]] Result<void> launch_tx_waveform_checked(
         std::shared_ptr<const IdealBasebandWaveform> wf,
         const VsgConfig& cfg,
         bool update_global_playing,
         bool store_loaded_wf);
+    [[nodiscard]] Result<std::vector<std::pair<std::string, MeasurementResult>>>
+    run_parallel_wideband_stations(engine_detail::ParallelSchedulePlan& sched,
+                                   const VsaConfig& base_cfg);
+    [[nodiscard]] Result<std::vector<std::pair<std::string, MeasurementResult>>>
+    run_serialized_stations(std::span<engine_detail::StationPlan> plans);
 
     // Owned/shared runtime subsystems (thread-safe internally; lifetime outlives pool_).
     std::unique_ptr<IRfDevice> device_;

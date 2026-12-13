@@ -9,6 +9,7 @@
 #include <astrolabe/core/thread_pool.hpp>
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/fir_filter.hpp>
+#include <astrolabe/dsp/rational_resampler.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/dsp/spectrum_stitcher.hpp>
 #include <astrolabe/hal/linear_cal_codec.hpp>
@@ -672,6 +673,76 @@ TEST(CoreDspCalTest, Phase1CoreDspEdgeCases) {
             {"DEFAULT", "PORT2", 2.4e9, 1.0}};
         EXPECT_FALSE(store.replace_fixture_losses("DEFAULT", "PORT1", mismatch).has_value());
         std::filesystem::remove(db_path, ec);
+    }
+
+    // 6. Deep-audit regressions: AsyncLogger active-file retention safety, exact bin-center stitcher,
+    //    and 32x RationalResampler passband flatness.
+    {
+        namespace fs = std::filesystem;
+        const auto dir = astrolabe::test::unique_temp_path("astrolabe_audit_log_keep");
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        auto fixed_now = std::chrono::system_clock::time_point{std::chrono::hours(24 * 20000)};
+        astrolabe::AsyncLogger logger(
+            dir.string(), std::chrono::hours(24), 64, 2, [&]() { return fixed_now; });
+        for (int k = 0; k < 4; ++k) {
+            ASSERT_TRUE(logger.set_enabled(true).has_value());
+            logger.log(astrolabe::LogLevel::Info, "AUDIT", "toggle_" + std::to_string(k));
+            logger.flush();
+            const std::string active = logger.stats().active_file;
+            EXPECT_FALSE(active.empty());
+            EXPECT_TRUE(fs::exists(active, ec)) << "Active log file must never be pruned: " << active;
+            ASSERT_TRUE(logger.set_enabled(false).has_value());
+        }
+        std::size_t file_cnt = 0;
+        for (const auto& ent : fs::directory_iterator(dir, ec)) {
+            if (ent.is_regular_file()) ++file_cnt;
+        }
+        EXPECT_LE(file_cnt, 2u);
+        fs::remove_all(dir, ec);
+    }
+    {
+        auto fft = astrolabe::dsp::create_default_fft_backend();
+        constexpr double kFcHz = 5.18e9;
+        constexpr double kFsHz = 20.0e6;
+        constexpr std::size_t kN = 1024;
+        const double df_hz = kFsHz / static_cast<double>(kN);
+        const double tone_off_hz = 100.0 * df_hz;
+        std::vector<astrolabe::ComplexF> tone(kN);
+        for (std::size_t i = 0; i < kN; ++i) {
+            const double ph = 2.0 * std::numbers::pi * tone_off_hz * static_cast<double>(i) / kFsHz;
+            tone[i] = {static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph))};
+        }
+        auto plan = astrolabe::dsp::SegmentedSpectrumStitcher::plan_segments(
+            kFcHz, kFsHz, kFsHz, kFsHz, 1.5 * df_hz);
+        ASSERT_TRUE(plan.has_value());
+        ASSERT_EQ(plan->segments.size(), 1u);
+        auto psd = astrolabe::dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
+            tone, kFcHz, kFsHz, plan->fft_size, *fft);
+        ASSERT_TRUE(psd.has_value());
+        auto stitched = astrolabe::dsp::SegmentedSpectrumStitcher::stitch(*plan, {*psd});
+        ASSERT_TRUE(stitched.has_value());
+        auto max_it = std::max_element(stitched->power_dbm.begin(), stitched->power_dbm.end());
+        const auto pk_idx = static_cast<std::size_t>(max_it - stitched->power_dbm.begin());
+        const double pk_freq_hz =
+            stitched->start_freq_hz + static_cast<double>(pk_idx) * stitched->bin_spacing_hz;
+        EXPECT_NEAR(pk_freq_hz, kFcHz + tone_off_hz, 0.25 * stitched->bin_spacing_hz);
+    }
+    {
+        constexpr double kInFs = 61.44e6;
+        constexpr double kOutFs = 1.92e6; // 32x decimation
+        constexpr std::size_t kInN = 32768;
+        std::vector<astrolabe::ComplexF> in(kInN);
+        for (std::size_t i = 0; i < kInN; ++i) {
+            const double ph = 2.0 * std::numbers::pi * 300.0e3 * static_cast<double>(i) / kInFs;
+            in[i] = {static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph))};
+        }
+        auto out = astrolabe::dsp::resample_iq(in, kInFs, kOutFs);
+        ASSERT_TRUE(out.has_value());
+        ASSERT_GT(out->size(), 512u);
+        const auto mid = std::span<const astrolabe::ComplexF>(*out).subspan(128, out->size() - 256);
+        const double mean_db = 10.0 * std::log10(astrolabe::dsp::compute_power_stats_mw(mid).mean_mw);
+        EXPECT_NEAR(mean_db, 0.0, 0.10);
     }
 }
 

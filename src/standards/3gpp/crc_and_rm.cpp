@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <span>
+#include <vector>
 
 namespace astrolabe::standards::threegpp {
 
@@ -25,14 +29,15 @@ constexpr std::array<CrcSpec, 7> kCrcSpecs{{
     {CrcType::Crc24C, 24, 0xB2B117u},
 }};
 
-const CrcSpec& lookup_crc_spec(CrcType type) noexcept {
+[[nodiscard]] const CrcSpec& lookup_crc_spec(CrcType type) noexcept {
     for (const auto& s : kCrcSpecs) {
         if (s.type == type) return s;
     }
     return kCrcSpecs[4];
 }
 
-std::uint32_t compute_crc_reg(std::span<const std::uint8_t> bits, const CrcSpec& spec) noexcept {
+[[nodiscard]] std::uint32_t compute_crc_reg(std::span<const std::uint8_t> bits,
+                                            const CrcSpec& spec) noexcept {
     const std::uint32_t top_bit = 1u << (spec.width - 1);
     const std::uint32_t mask = (spec.width == 32) ? 0xFFFFFFFFu : ((1u << spec.width) - 1u);
     std::uint32_t reg = 0u;
@@ -66,7 +71,9 @@ constexpr std::array<std::array<std::uint8_t, 11>, 32> kRmMatrix{{
     {{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}}, {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
 }};
 
-std::uint8_t rm_base_bit(std::uint16_t word, std::size_t num_info, std::size_t row) noexcept {
+[[nodiscard]] std::uint8_t rm_base_bit(std::uint16_t word,
+                                       std::size_t num_info,
+                                       std::size_t row) noexcept {
     std::uint8_t acc = 0u;
     for (std::size_t n = 0; n < num_info; ++n) {
         if ((word >> n) & 1u) {
@@ -76,7 +83,7 @@ std::uint8_t rm_base_bit(std::uint16_t word, std::size_t num_info, std::size_t r
     return acc & 1u;
 }
 
-std::vector<std::uint8_t> decode_simplex_2bit(std::span<const float> coded_llrs) {
+[[nodiscard]] std::vector<std::uint8_t> decode_simplex_2bit(std::span<const float> coded_llrs) {
     std::array<double, 3> acc{{0.0, 0.0, 0.0}};
     for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
         acc[i % 3] += static_cast<double>(coded_llrs[i]);

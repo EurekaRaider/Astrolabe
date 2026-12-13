@@ -35,6 +35,21 @@
       : `SATURATED — Gain ${gStr} dB entered compression (skipped); max linear gain locked at ${ceilStr} dB. Band sweep complete — proceed to next item.`;
   }
 
+  function renderCalGainReport(repBox, kind, rep, linearText) {
+    const gainDb = Number(rep.gain_db ?? 0);
+    if (rep.gain_saturated) {
+      state.lastCalSatReport = { kind, gainDb, maxLinearGainDb: rep.max_linear_gain_db };
+      repBox.style.borderColor = 'var(--warn)';
+      repBox.style.color = 'var(--warn)';
+      repBox.textContent = formatCalSatMessage(state.lastCalSatReport);
+    } else {
+      state.lastCalSatReport = null;
+      repBox.style.borderColor = 'var(--hairline)';
+      repBox.style.color = 'var(--ink)';
+      repBox.textContent = linearText(gainDb);
+    }
+  }
+
   async function runCalibrationMeasureStep() {
     const v1 = parseRequiredNumber($('in-cal-v1').value, 'Reference Value');
     const ext = parseOptionalNumber($('in-cal-loss').value, 'External Loss (dB)');
@@ -45,38 +60,17 @@
       if (ext !== undefined) payload.ext_loss_db = ext;
       if (gval !== undefined) payload.gain_db = gval;
       const rep = await A.apiJson('POST', '/api/v1/cal/vsa/measure', payload, true);
-      const vsaGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
-      if (rep.gain_saturated) {
-        state.lastCalSatReport = { kind: 'vsa', gainDb: vsaGainDb, maxLinearGainDb: rep.max_linear_gain_db };
-        repBox.style.borderColor = 'var(--warn)';
-        repBox.style.color = 'var(--warn)';
-        repBox.textContent = formatCalSatMessage(state.lastCalSatReport);
-      } else {
-        state.lastCalSatReport = null;
-        repBox.style.borderColor = 'var(--hairline)';
-        repBox.style.color = 'var(--ink)';
-        repBox.textContent = `LINEAR · VSA Gain ${vsaGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Raw ${rep.raw_measured_dbm.toFixed(2)} dBm, PortRef ${rep.port_ref_dbm.toFixed(2)} dBm)`;
-      }
+      renderCalGainReport(repBox, 'vsa', rep, (g) =>
+        `LINEAR · VSA Gain ${g.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Raw ${rep.raw_measured_dbm.toFixed(2)} dBm, PortRef ${rep.port_ref_dbm.toFixed(2)} dBm)`);
     } else if (state.calTab === 'vsg') {
       const payload = { sa_measured_dbm: v1, inst_id: state.ctx };
       if (ext !== undefined) payload.ext_loss_db = ext;
       if (gval !== undefined) payload.gain_db = gval;
       const rep = await A.apiJson('POST', '/api/v1/cal/vsg/measure', payload, true);
-      const vsgGainDb = Number(rep.gain_db ?? rep.hw_gain_db ?? 0);
-      if (rep.gain_saturated) {
-        state.lastCalSatReport = { kind: 'vsg', gainDb: vsgGainDb, maxLinearGainDb: rep.max_linear_gain_db };
-        repBox.style.borderColor = 'var(--warn)';
-        repBox.style.color = 'var(--warn)';
-        repBox.textContent = formatCalSatMessage(state.lastCalSatReport);
-      } else {
-        state.lastCalSatReport = null;
-        repBox.style.borderColor = 'var(--hairline)';
-        repBox.style.color = 'var(--ink)';
-        repBox.textContent = `LINEAR · VSG Gain ${vsgGainDb.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Actual ${rep.port_actual_dbm.toFixed(2)} dBm, Target ${rep.target_power_dbm.toFixed(2)} dBm)`;
-      }
+      renderCalGainReport(repBox, 'vsg', rep, (g) =>
+        `LINEAR · VSG Gain ${g.toFixed(2)} dB → Offset ${rep.offset_db.toFixed(3)} dB (Actual ${rep.port_actual_dbm.toFixed(2)} dBm, Target ${rep.target_power_dbm.toFixed(2)} dBm)`);
     } else {
-      const rep = await A.apiJson('POST', '/api/v1/cal/freq/measure',
-        { expected_offset_hz: v1, inst_id: state.ctx }, true);
+      const rep = await A.apiJson('POST', '/api/v1/cal/freq/measure', { expected_offset_hz: v1, inst_id: state.ctx }, true);
       state.lastCalSatReport = null;
       repBox.style.borderColor = 'var(--hairline)';
       repBox.style.color = 'var(--ink)';
@@ -111,11 +105,9 @@
         await A.loadInstState();
       } catch (err) { toast(err.message, true); }
     });
-
     $('btn-cal-meas').addEventListener('click', async () => {
       try { await runCalibrationMeasureStep(); } catch (err) { toast(err.message, true); }
     });
-
     $('btn-cal-clear').addEventListener('click', async () => {
       try {
         await A.apiJson('POST', '/api/v1/cal/clear', {}, true);
@@ -127,7 +119,6 @@
         toast('Staged calibration cleared');
       } catch (err) { toast(err.message, true); }
     });
-
     $('btn-cal-commit').addEventListener('click', async () => {
       try {
         const res = await A.apiJson('POST', '/api/v1/cal/commit', {}, true);
@@ -137,8 +128,60 @@
     });
   }
 
+  async function handleCreateFixture() {
+    const id = $('in-new-fix').value.trim().toUpperCase();
+    if (!id) return;
+    const prevSelected = state.fixtureData.selected_fixture || 'DEFAULT';
+    const selFix = $('sel-fix');
+    // Update selected fixture & dropdown BEFORE awaiting POST so early SSE refreshes stay on id.
+    state.fixtureData.selected_fixture = id;
+    if (selFix) {
+      if (![...selFix.options].some((o) => o.value === id)) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = id;
+        selFix.appendChild(opt);
+      }
+      selFix.value = id;
+    }
+    try {
+      if (state.ctx !== 'GLOBAL') {
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/fixture`, { fixture_id: id }, true);
+        toast(`${state.ctx} fixture -> ${id}`);
+      } else {
+        await A.apiJson('POST', '/api/v1/fixtures/active', { fixture_id: id }, true);
+        toast(`Fixture ${id} active`);
+      }
+      $('in-new-fix').value = '';
+      await Promise.all([A.loadCalibrationAndFixtures(false, id), A.loadInfoAndStations(), A.loadInstState()]);
+    } catch (err) {
+      state.fixtureData.selected_fixture = prevSelected;
+      if (selFix && [...selFix.options].some((o) => o.value === prevSelected)) selFix.value = prevSelected;
+      toast(err.message, true);
+    }
+  }
+
+  function handleAddLossPoint() {
+    try {
+      const fMhz = parseRequiredNumber($('in-lf').value, 'Frequency (MHz)');
+      const l = parseRequiredNumber($('in-ld').value, 'Path Loss (dB)');
+      if (fMhz <= 0) throw new Error('Frequency (MHz) must be > 0');
+      const fHz = fMhz * 1e6;
+      const idx = state.lossDraft.findIndex((p) => Math.round(p.freq_hz) === Math.round(fHz));
+      if (idx >= 0) state.lossDraft[idx] = { freq_hz: fHz, loss_db: l };
+      else state.lossDraft.push({ freq_hz: fHz, loss_db: l });
+      state.lossDraftDirty = true;
+      A.renderFixtureTable();
+      A.drawLossCurve();
+    } catch (err) { toast(err.message, true); }
+  }
+
   function bindFixtureEvents() {
-    $('sel-fix').addEventListener('change', () => A.loadCalibrationAndFixtures());
+    $('sel-fix').addEventListener('change', () => {
+      const nextFix = $('sel-fix').value || 'DEFAULT';
+      state.fixtureData.selected_fixture = nextFix;
+      A.loadCalibrationAndFixtures(false, nextFix);
+    });
     $('sel-port').addEventListener('change', () => A.loadCalibrationAndFixtures());
     $('btn-set-active-fix').addEventListener('click', async () => {
       try {
@@ -150,34 +193,11 @@
           await A.apiJson('POST', '/api/v1/fixtures/active', { fixture_id: fid }, true);
           toast(`Active fixture -> ${fid}`);
         }
-        await Promise.all([A.loadCalibrationAndFixtures(), A.loadInfoAndStations(), A.loadInstState()]);
+        await Promise.all([A.loadCalibrationAndFixtures(false, fid), A.loadInfoAndStations(), A.loadInstState()]);
       } catch (err) { toast(err.message, true); }
     });
-    $('btn-new-fix').addEventListener('click', async () => {
-      const id = $('in-new-fix').value.trim().toUpperCase();
-      if (!id) return;
-      try {
-        await A.apiJson('POST', '/api/v1/fixtures/active', { fixture_id: id }, true);
-        $('in-new-fix').value = '';
-        state.fixtureData.selected_fixture = id;
-        await Promise.all([A.loadCalibrationAndFixtures(false, id), A.loadInfoAndStations()]);
-        toast(`Fixture ${id} active`);
-      } catch (err) { toast(err.message, true); }
-    });
-    $('btn-add-loss').addEventListener('click', () => {
-      try {
-        const fMhz = parseRequiredNumber($('in-lf').value, 'Frequency (MHz)');
-        const l = parseRequiredNumber($('in-ld').value, 'Path Loss (dB)');
-        if (fMhz <= 0) throw new Error('Frequency (MHz) must be > 0');
-        const fHz = fMhz * 1e6;
-        const idx = state.lossDraft.findIndex((p) => Math.round(p.freq_hz) === Math.round(fHz));
-        if (idx >= 0) state.lossDraft[idx] = { freq_hz: fHz, loss_db: l };
-        else state.lossDraft.push({ freq_hz: fHz, loss_db: l });
-        state.lossDraftDirty = true;
-        A.renderFixtureTable();
-        A.drawLossCurve();
-      } catch (err) { toast(err.message, true); }
-    });
+    $('btn-new-fix').addEventListener('click', handleCreateFixture);
+    $('btn-add-loss').addEventListener('click', handleAddLossPoint);
     $('btn-save-loss').addEventListener('click', async () => {
       try {
         await A.apiJson('PUT', '/api/v1/fixtures/losses', {
@@ -197,7 +217,7 @@
     bindFixtureEvents();
   }
 
-  function bindDiagnosticsAndScpiEvents() {
+  function bindLoggerEvents() {
     $('btn-log-toggle').addEventListener('click', async () => {
       try {
         const cur = state.info && state.info.logger && state.info.logger.enabled;
@@ -231,35 +251,37 @@
         await A.loadInstState();
       } catch (err) { toast(err.message, true); }
     });
+  }
 
-    function pushScpiLog(entry) {
-      state.scpiLog.push(entry);
-      if (state.scpiLog.length > 500) state.scpiLog.splice(0, state.scpiLog.length - 500);
+  function pushScpiLog(entry) {
+    state.scpiLog.push(entry);
+    if (state.scpiLog.length > 500) state.scpiLog.splice(0, state.scpiLog.length - 500);
+  }
+
+  async function sendScpiCommand(cmdText) {
+    const cmd = cmdText.trim();
+    if (!cmd) return;
+    state.scpiHistory.unshift(cmd);
+    if (state.scpiHistory.length > 500) state.scpiHistory.length = 500;
+    state.scpiHistIdx = -1;
+    pushScpiLog({ dir: 'tx', ctx: state.ctx, txt: cmd });
+    A.renderScpiLog();
+    try {
+      const res = await A.apiJson('POST', '/api/v1/scpi', { inst_id: state.ctx, command: cmd }, true);
+      pushScpiLog({ dir: 'rx', ctx: state.ctx, txt: res.response !== null ? res.response : '(ok)' });
+    } catch (err) {
+      pushScpiLog({ dir: 'rx', ctx: state.ctx, txt: `ERROR: ${err.message}` });
     }
+    A.renderScpiLog();
+  }
 
-    async function sendScpi(cmdText) {
-      const cmd = cmdText.trim();
-      if (!cmd) return;
-      state.scpiHistory.unshift(cmd);
-      if (state.scpiHistory.length > 500) state.scpiHistory.length = 500;
-      state.scpiHistIdx = -1;
-      pushScpiLog({ dir: 'tx', ctx: state.ctx, txt: cmd });
-      A.renderScpiLog();
-      try {
-        const res = await A.apiJson('POST', '/api/v1/scpi', { inst_id: state.ctx, command: cmd }, true);
-        pushScpiLog({ dir: 'rx', ctx: state.ctx, txt: res.response !== null ? res.response : '(ok)' });
-      } catch (err) {
-        pushScpiLog({ dir: 'rx', ctx: state.ctx, txt: `ERROR: ${err.message}` });
-      }
-      A.renderScpiLog();
-    }
-
+  function bindScpiTerminalEvents() {
     $('scpi-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const inp = $('scpi-in');
       const v = inp.value;
       inp.value = '';
-      sendScpi(v);
+      sendScpiCommand(v);
     });
     $('scpi-in').addEventListener('keydown', (e) => {
       if (e.key === 'ArrowUp' && state.scpiHistory.length) {
@@ -272,15 +294,15 @@
         $('scpi-in').value = state.scpiHistIdx >= 0 ? state.scpiHistory[state.scpiHistIdx] : '';
       }
     });
-    document.querySelectorAll('.scpi-chip').forEach((b) => b.addEventListener('click', () => sendScpi(b.textContent)));
+    document.querySelectorAll('.scpi-chip').forEach((b) => b.addEventListener('click', () => sendScpiCommand(b.textContent)));
+  }
 
+  function bindDiagnosticsAndScpiEvents() {
+    bindLoggerEvents();
+    bindScpiTerminalEvents();
     window.addEventListener('resize', () => requestAnimationFrame(A.drawVisibleCanvases));
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return;
-      A.loadInfoAndStations();
-      A.loadInstState();
-      if (state.view === 'results') A.loadResultsAndTraces();
-      else if (state.view === 'calibration') A.loadCalibrationAndFixtures(true);
+      if (!document.hidden) scheduleRefresh(state.queuedRefreshEv || { kind: 'visible' });
     });
   }
 
@@ -298,48 +320,55 @@
     return next || prev || {};
   }
 
+  async function executeScheduledRefresh() {
+    state.refreshPending = false;
+    if (document.hidden) return;
+    state.refreshInFlight = true;
+    const curEv = state.queuedRefreshEv;
+    state.queuedRefreshEv = null;
+    try {
+      await A.loadInfoAndStations();
+      await A.loadInstState();
+      if (state.view === 'results' && !state.historyId) {
+        if (curEv && curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
+          await A.selectContextAndStandard(state.ctx, curEv.standard, null);
+        }
+        await A.loadResultsAndTraces();
+      } else if (state.view === 'calibration') {
+        await A.loadCalibrationAndFixtures(true);
+      }
+    } finally {
+      state.refreshInFlight = false;
+      if (state.queuedRefreshEv && !document.hidden) {
+        const nextEv = state.queuedRefreshEv;
+        state.queuedRefreshEv = null;
+        scheduleRefresh(nextEv);
+      }
+    }
+  }
+
   function scheduleRefresh(ev) {
-    if (state.refreshInFlight || state.refreshPending) {
-      state.queuedRefreshEv = mergeRefreshEvent(state.queuedRefreshEv, ev);
+    state.queuedRefreshEv = mergeRefreshEvent(state.queuedRefreshEv, ev);
+    if (document.hidden || state.refreshInFlight || state.refreshPending) {
       return;
     }
     state.refreshPending = true;
-    state.queuedRefreshEv = ev || null;
-    requestAnimationFrame(async () => {
-      state.refreshPending = false;
-      if (document.hidden) return;
-      state.refreshInFlight = true;
-      const curEv = state.queuedRefreshEv;
-      state.queuedRefreshEv = null;
-      try {
-        await A.loadInfoAndStations();
-        await A.loadInstState();
-        if (state.view === 'results' && !state.historyId) {
-          if (curEv && curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
-            await A.selectContextAndStandard(state.ctx, curEv.standard, null);
-          }
-          await A.loadResultsAndTraces();
-        } else if (state.view === 'calibration') {
-          await A.loadCalibrationAndFixtures(true);
-        }
-      } finally {
-        state.refreshInFlight = false;
-        if (state.queuedRefreshEv) {
-          const nextEv = state.queuedRefreshEv;
-          state.queuedRefreshEv = null;
-          scheduleRefresh(nextEv);
-        }
-      }
-    });
+    setTimeout(executeScheduledRefresh, 16);
   }
 
   function connectSse() {
+    let hasConnectedOnce = false;
     const es = new EventSource('/api/v1/events');
     es.addEventListener('update', (e) => {
       $('sse-dot').style.background = 'var(--ok)';
       try {
         const ev = JSON.parse(e.data);
-        if (ev.kind !== 'connected') scheduleRefresh(ev);
+        if (ev.kind === 'connected') {
+          if (hasConnectedOnce) scheduleRefresh(ev);
+          hasConnectedOnce = true;
+        } else {
+          scheduleRefresh(ev);
+        }
       } catch (_) {}
     });
     es.onerror = () => { $('sse-dot').style.background = 'var(--warn)'; };

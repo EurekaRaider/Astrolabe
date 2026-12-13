@@ -123,6 +123,23 @@
     return m <= 4 ? 'QPSK' : (m <= 10 ? '16QAM' : (m <= 19 ? '64QAM' : '256QAM'));
   }
 
+  function lteModToMcs(modStr) {
+    const u = String(modStr || '').toUpperCase();
+    if (u === 'QPSK') return '4';
+    if (u === '16QAM') return '12';
+    if (u === '256QAM') return '26';
+    return '20';
+  }
+
+  function nrModToMcs(modStr) {
+    const u = String(modStr || '').toUpperCase();
+    if (u === 'PI2BPSK') return '2';
+    if (u === 'QPSK') return '4';
+    if (u === '16QAM') return '8';
+    if (u === '256QAM') return '25';
+    return '17';
+  }
+
   function stdPlaceholder(std, isTx) {
     const u = String(std || '').toUpperCase();
     if (u === 'LTE') return isTx ? 'preset=RMC_A5-7;duplex=FDD;bw=20;mod=64QAM' : 'ch=PUSCH;bw=20;mod=64QAM;rb_start=0;rb_num=100';
@@ -169,11 +186,34 @@
     return (hit && hit[2]) ? Object.assign({}, hit[2], pm) : Object.assign({}, pm);
   }
 
+  function sanitizeSavedMaskParams(rawSaved, ui) {
+    const cleaned = Object.assign({}, rawSaved || {});
+    const uiPreset = String(ui.preset || '').toUpperCase();
+    const has1ccPreset = Boolean(uiPreset && uiPreset !== 'NONE' && uiPreset !== 'CUSTOM');
+    const explicit1cc = ['1CC', 'OFF', '0', 'FALSE'].includes(String(ui.ca || '').toUpperCase());
+    if (has1ccPreset || explicit1cc) {
+      if (['2CC', 'ON', '2', '1', 'TRUE'].includes(String(cleaned.ca || '').toUpperCase())) {
+        delete cleaned.ca;
+      }
+      Object.keys(cleaned).forEach((k) => {
+        if (/^cc[0-7]\./i.test(k)) delete cleaned[k];
+      });
+    }
+    return { cleaned, has1ccPreset };
+  }
+
   function resolveMaskStitchPlan(std, uiParams, instState) {
     const u = String(std || '').toUpperCase();
-    const saved = (instState && instState.standard_params && instState.standard_params[u]) || {};
-    const merged = expandPresetFields(u, Object.assign({}, saved, uiParams || {}));
-    const params = Object.assign({}, uiParams || {});
+    const rawSaved = (instState && instState.standard_params && instState.standard_params[u]) || {};
+    const ui = Object.assign({}, uiParams || {});
+    const { cleaned: saved, has1ccPreset } = sanitizeSavedMaskParams(rawSaved, ui);
+    const merged = expandPresetFields(u, Object.assign({}, saved, ui));
+    const params = Object.assign({}, ui);
+    if (has1ccPreset && !params.ca &&
+        ['2CC', 'ON', '2', '1', 'TRUE'].includes(String(rawSaved.ca || '').toUpperCase())) {
+      params.ca = '1CC';
+    }
+
     const is2cc = ['2CC', 'ON', '2', '1', 'TRUE'].includes(String(merged.ca || '').toUpperCase());
     const effBwKey = merged.bw || merged['cc0.bw'];
     const effPreset = merged.preset || merged['cc0.preset'];
@@ -184,16 +224,13 @@
     if (wf && wf.occupied_bw_hz > 0 && String(wf.standard || '').toUpperCase().startsWith(u)) {
       hintMhz = wf.occupied_bw_hz / 0.92e6;
     }
-
     if (!is2cc && !effBwKey && (!effPreset || String(effPreset).toUpperCase() === 'NONE')) {
       params.bw = snapStandardBw(u, hintMhz, effScs);
     }
 
     let carrierBwMhz = Number(params.bw || effBwKey || 0);
     if (is2cc) {
-      const b0 = Number(merged['cc0.bw'] || merged.bw || 20);
-      const b1 = Number(merged['cc1.bw'] || merged.bw || 20);
-      carrierBwMhz = b0 + b1;
+      carrierBwMhz = Number(merged['cc0.bw'] || merged.bw || 20) + Number(merged['cc1.bw'] || merged.bw || 20);
     } else if (!(carrierBwMhz > 0)) {
       carrierBwMhz = Number(snapStandardBw(u, hintMhz, effScs));
     }
@@ -230,7 +267,7 @@
   Object.assign(A, {
     LTE_BWS, NR_FR1_GRIDS, LTE_UL_PRESETS, LTE_DL_PRESETS, NR_UL_PRESETS, NR_DL_PRESETS,
     parseKvString, serializeKvMap, lteMaxRb, nrGridInfo, lteMcsToMod, nrMcsToMod,
-    stdPlaceholder, stdSupportsMaskStitch, expandPresetFields, resolveMaskStitchPlan,
-    recommendedVsaSettings
+    lteModToMcs, nrModToMcs, stdPlaceholder, stdSupportsMaskStitch, expandPresetFields,
+    resolveMaskStitchPlan, recommendedVsaSettings
   });
 })();

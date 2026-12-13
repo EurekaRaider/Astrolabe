@@ -6,13 +6,12 @@
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/core/string_utils.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace astrolabe::web::detail {
@@ -182,5 +181,13 @@ void write_logger_stats(JsonWriter& jw, const LoggerStats& st);
                                                           const WebServerOptions& opts,
                                                           const HttpRequest& req,
                                                           const std::vector<std::string>& segs);
+[[nodiscard]] HttpResponse handle_fixtures_routes(scpi::ScpiRouter& router,
+                                                  const WebServerOptions& opts,
+                                                  const HttpRequest& req,
+                                                  const std::vector<std::string>& segs);
+[[nodiscard]] HttpResponse handle_diagnostics_routes(scpi::ScpiRouter& router,
+                                                     const WebServerOptions& opts,
+                                                     const HttpRequest& req,
+                                                     const std::vector<std::string>& segs);
 
 } // namespace astrolabe::web::detail

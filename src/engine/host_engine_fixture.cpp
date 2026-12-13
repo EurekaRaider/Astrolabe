@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace astrolabe {

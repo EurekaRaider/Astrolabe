@@ -27,12 +27,22 @@ inline constexpr double kSubcarrierSpacingHz = 312.5e3; // 20 MHz / 64
                                          std::size_t n_pilots,
                                          std::size_t data_sym_idx,
                                          std::size_t pilot_idx,
-                                         std::size_t pilot_sym_offset) noexcept;
+                                         std::size_t pilot_sym_offset,
+                                         std::size_t n_sts = 1,
+                                         std::size_t stream_idx = 0) noexcept;
 [[nodiscard]] ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept;
 [[nodiscard]] ComplexF apply_csd_tone(ComplexF tone,
                                       int k,
                                       double csd_ns,
                                       double df_hz = kSubcarrierSpacingHz) noexcept;
+
+[[nodiscard]] Result<void> append_ofdm_symbol_from_bins(
+    std::span<const ComplexF> freq_bins,
+    std::size_t n_cp,
+    double active_count_norm,
+    std::vector<ComplexF>& td_scratch,
+    std::vector<ComplexF>& out,
+    dsp::IFftBackend& fft);
 
 [[nodiscard]] Result<std::vector<ComplexF>> build_ofdm_symbol(
     std::span<const ComplexF> freq_bins,
@@ -157,6 +167,7 @@ struct DecodedHeSigA {
     WifiBandwidth bw{WifiBandwidth::Bw20};
     int mcs{0};
     std::size_t n_sts{1};
+    std::size_t n_ltf{1};
     int gi_code{1};
     int ltf_mult{2};
     bool ldpc{true};
@@ -215,6 +226,7 @@ struct DecodedEhtSig {
     bool valid{false};
     int mcs{0};
     std::size_t n_sts{1};
+    std::size_t n_ltf{1};
     int gi_code{1};
     int ltf_mult{2};
     bool ldpc{true};
@@ -266,11 +278,19 @@ struct MimoChannelEstimate {
     const std::vector<std::vector<ComplexF>>& h_leg,
     dsp::IFftBackend& fft);
 
+[[nodiscard]] std::array<ComplexF, 4> equalize_subcarrier(
+    int k,
+    std::size_t n_fft_data,
+    std::size_t n_rx,
+    std::size_t n_sts,
+    const std::vector<std::array<std::array<ComplexF, 4>, 4>>& eq_w,
+    const std::vector<std::vector<ComplexF>>& y_sym) noexcept;
+
 // ---- Packet Bounds, FFT-Accelerated L-LTF Sync & 4x4 MIMO Linear Solver ----
 
 [[nodiscard]] std::pair<std::size_t, std::size_t> detect_ofdm_packet_bounds(
     std::span<const ComplexF> iq,
-    double fs);
+    double fs_hz);
 
 [[nodiscard]] std::size_t find_lltf_start_fft_xcorr(std::span<const ComplexF> v0_pre,
                                                     std::span<const ComplexF> lltf_ref,

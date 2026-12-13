@@ -1,5 +1,9 @@
 #include "wifi_ldpc_internal.hpp"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
 namespace astrolabe::standards::wifi::detail {
 
 namespace {
@@ -133,17 +137,9 @@ constexpr int kHb1944R56[4][20] = {
     {16, 29, 36, 41, 44, 56, 59, 37, 50, 24, -1, 65,  4, 65, 52, -1,  4, -1, 73, 52},
 };
 
-} // namespace
-
-LdpcSpec get_ldpc_spec(WifiCodeRate rate, std::size_t block_len) noexcept {
+constexpr LdpcSpec make_ldpc_spec_constexpr(WifiCodeRate rate, std::size_t block_len) noexcept {
     LdpcSpec s;
-    if (block_len >= 1944) {
-        s.z = 81;
-    } else if (block_len >= 1296) {
-        s.z = 54;
-    } else {
-        s.z = 27;
-    }
+    s.z = (block_len >= 1944) ? 81 : ((block_len >= 1296) ? 54 : 27);
     if (rate == WifiCodeRate::R2_3) {
         s.m_b = 8;
         s.k_b = 16;
@@ -164,10 +160,11 @@ LdpcSpec get_ldpc_spec(WifiCodeRate rate, std::size_t block_len) noexcept {
     return s;
 }
 
-int lookup_hb_shift(const LdpcSpec& spec, WifiCodeRate rate, std::size_t r, std::size_t c) noexcept {
-    if (r >= spec.m_b || c >= 24) {
-        return -1;
-    }
+constexpr int lookup_hb_shift_constexpr(const LdpcSpec& spec,
+                                        WifiCodeRate rate,
+                                        std::size_t r,
+                                        std::size_t c) noexcept {
+    if (r >= spec.m_b || c >= 24) return -1;
     if (c < spec.k_b) {
         if (spec.z == 81) {
             switch (rate) {
@@ -193,7 +190,6 @@ int lookup_hb_shift(const LdpcSpec& spec, WifiCodeRate rate, std::size_t r, std:
         }
         return -1;
     }
-
     // Dual-diagonal IEEE 802.11 Annex F parity submatrix H_p (columns k_b .. 23):
     const std::size_t p_col = c - spec.k_b;
     if (p_col == 0) {
@@ -201,10 +197,64 @@ int lookup_hb_shift(const LdpcSpec& spec, WifiCodeRate rate, std::size_t r, std:
         if (r == spec.r_mid) return 0;
         return -1;
     }
-    if (r + 1 == p_col || r == p_col) {
-        return 0;
+    return (r + 1 == p_col || r == p_col) ? 0 : -1;
+}
+
+constexpr CachedLdpcMatrix build_cached_matrix(WifiCodeRate rate,
+                                               std::size_t block_len) noexcept {
+    CachedLdpcMatrix mat;
+    mat.spec = make_ldpc_spec_constexpr(rate, block_len);
+    for (std::size_t r = 0; r < mat.spec.m_b; ++r) {
+        std::uint8_t deg = 0;
+        for (std::size_t c = 0; c < 24; ++c) {
+            const int sh = lookup_hb_shift_constexpr(mat.spec, rate, r, c);
+            if (sh >= 0) {
+                mat.rows[r][deg++] =
+                    LdpcRowEntry{static_cast<std::uint8_t>(c), static_cast<std::uint8_t>(sh)};
+            }
+        }
+        mat.row_deg[r] = deg;
     }
-    return -1;
+    return mat;
+}
+
+constexpr std::array<std::array<CachedLdpcMatrix, 4>, 3> build_all_cached_matrices() noexcept {
+    constexpr std::array<std::size_t, 3> kBlockLens{{648, 1296, 1944}};
+    constexpr std::array<WifiCodeRate, 4> kRates{{
+        WifiCodeRate::R1_2, WifiCodeRate::R2_3, WifiCodeRate::R3_4, WifiCodeRate::R5_6
+    }};
+    std::array<std::array<CachedLdpcMatrix, 4>, 3> all{};
+    for (std::size_t b = 0; b < 3; ++b) {
+        for (std::size_t r = 0; r < 4; ++r) {
+            all[b][r] = build_cached_matrix(kRates[r], kBlockLens[b]);
+        }
+    }
+    return all;
+}
+
+constexpr auto kAllCachedMatrices = build_all_cached_matrices();
+
+} // namespace
+
+LdpcSpec get_ldpc_spec(WifiCodeRate rate, std::size_t block_len) noexcept {
+    return make_ldpc_spec_constexpr(rate, block_len);
+}
+
+int lookup_hb_shift(const LdpcSpec& spec, WifiCodeRate rate, std::size_t r, std::size_t c) noexcept {
+    return lookup_hb_shift_constexpr(spec, rate, r, c);
+}
+
+const CachedLdpcMatrix& get_cached_ldpc_matrix(WifiCodeRate rate,
+                                               std::size_t block_len) noexcept {
+    const std::size_t b_idx = (block_len >= 1944) ? 2 : ((block_len >= 1296) ? 1 : 0);
+    std::size_t r_idx = 0;
+    switch (rate) {
+    case WifiCodeRate::R1_2: r_idx = 0; break;
+    case WifiCodeRate::R2_3: r_idx = 1; break;
+    case WifiCodeRate::R3_4: r_idx = 2; break;
+    case WifiCodeRate::R5_6: r_idx = 3; break;
+    }
+    return kAllCachedMatrices[b_idx][r_idx];
 }
 
 } // namespace astrolabe::standards::wifi::detail

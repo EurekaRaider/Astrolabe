@@ -6,7 +6,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <iomanip>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
 #include <sstream>
 #include <vector>
 
@@ -14,9 +20,10 @@ namespace astrolabe::hal {
 
 namespace {
 
-Result<void> validate_tx_waveform_and_config(const HardwareCapabilities& caps,
-                                             const std::shared_ptr<const IdealBasebandWaveform>& wf,
-                                             const VsgConfig& cfg) {
+[[nodiscard]] Result<void> validate_tx_waveform_and_config(
+    const HardwareCapabilities& caps,
+    const std::shared_ptr<const IdealBasebandWaveform>& wf,
+    const VsgConfig& cfg) {
     if (!wf || wf->samples.empty() || wf->num_channels == 0 || wf->num_channels > 16 ||
         (wf->samples.size() % wf->num_channels != 0)) {
         return make_error(ErrorCode::InvalidArgument, "Null, empty, or misaligned TX waveform");
@@ -59,13 +66,59 @@ Result<void> validate_tx_waveform_and_config(const HardwareCapabilities& caps,
     return {};
 }
 
-Result<void> check_tx_dynamic_range(const HardwareCapabilities& caps,
-                                    const VirtualCalibrationSnapshot* vcal,
-                                    const VsgConfig& cfg,
-                                    const std::vector<std::size_t>& target_chs) {
+[[nodiscard]] Error make_virtual_tx_overload_error(const HardwareCapabilities& caps,
+                                                   const VsgConfig& cfg,
+                                                   std::size_t phys_ch,
+                                                   double target_gain_db,
+                                                   double eff_max_gain_db,
+                                                   double tx_loss_db,
+                                                   double tx_cal_db) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2)
+        << "Signal overdriven (dynamic range overload / VSG TX saturation): ";
+    if (cfg.hw_gain_override_db) {
+        oss << "requested VSG hardware gain " << target_gain_db
+            << " dB exceeds calibrated linear ceiling " << eff_max_gain_db
+            << " dB on channel " << phys_ch << ". How to fix: lower VSG:GAIN to <= "
+            << eff_max_gain_db << " dB (or set VSG:GAIN AUTO), or add an external linear PA.";
+    } else {
+        const double max_pow_dbm =
+            eff_max_gain_db - caps.tx_zero_dbm_gain_db - tx_loss_db - tx_cal_db;
+        oss << "requested VSG power " << cfg.power_dbm << " dBm (+ path loss "
+            << tx_loss_db << " dB + cal " << tx_cal_db << " dB) requires TX gain "
+            << target_gain_db << " dB, exceeding linear ceiling " << eff_max_gain_db
+            << " dB. How to fix: lower VSG:POW to <= " << max_pow_dbm
+            << " dBm, reduce external fixture/splitter loss, or add an external linear PA.";
+    }
+    return Error{ErrorCode::DynamicRangeOverload, oss.str()};
+}
+
+[[nodiscard]] Error make_virtual_tx_underload_error(const HardwareCapabilities& caps,
+                                                    const VsgConfig& cfg,
+                                                    double target_gain_db,
+                                                    double tx_loss_db,
+                                                    double tx_cal_db) {
+    const double min_pow_dbm =
+        (caps.tx_min_gain_db - 30.0) - caps.tx_zero_dbm_gain_db - tx_loss_db - tx_cal_db;
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2)
+        << "Signal underdriven (dynamic range underload / VSG DAC floor): requested "
+        << "VSG power " << cfg.power_dbm << " dBm requires "
+        << (caps.tx_min_gain_db - target_gain_db)
+        << " dB of digital DAC backoff below minimum TX gain (" << caps.tx_min_gain_db
+        << " dB), degrading SNR/EVM via DAC quantization & LO leakage. How to fix: "
+        << "insert an external RF attenuator (e.g. 20-40 dB), configure it in "
+        << "ROUT:VSG:LOSS, and raise VSG:POW to >= " << min_pow_dbm << " dBm.";
+    return Error{ErrorCode::DynamicRangeUnderload, oss.str()};
+}
+
+[[nodiscard]] Result<void> check_tx_dynamic_range(const HardwareCapabilities& caps,
+                                                  const VirtualCalibrationSnapshot* vcal,
+                                                  const VsgConfig& cfg,
+                                                  const std::vector<std::size_t>& target_chs) {
     for (std::size_t i = 0; i < target_chs.size(); ++i) {
         const std::size_t phys_ch = target_chs[i];
-        const double tx_loss_db = resolve_channel_loss_db(cfg, i, phys_ch, [&](std::size_t p) {
+        const double tx_loss_db = resolve_channel_loss_db(cfg, i, phys_ch, [&](std::size_t p) noexcept {
             return vcal ? vcal->lookup_fixture_loss_db(cfg.center_freq_hz, p, RfDirection::Tx,
                                                        cfg.fixture_id)
                         : 0.0;
@@ -78,48 +131,65 @@ Result<void> check_tx_dynamic_range(const HardwareCapabilities& caps,
                 ? vcal->resolve_tx_offset_db(cfg.center_freq_hz, base_gain_db, caps.tx_min_gain_db,
                                              caps.tx_max_gain_db, phys_ch)
                 : 0.0;
-        const double target_gain = base_gain_db + tx_cal_db;
+        const double target_gain_db = base_gain_db + tx_cal_db;
         const auto cal_ceil =
             vcal ? vcal->tx_ceiling_index.lookup(cfg.center_freq_hz, phys_ch) : std::nullopt;
-        const double eff_max_gain =
+        const double eff_max_gain_db =
             cal_ceil ? std::min(caps.tx_max_gain_db, *cal_ceil) : (caps.tx_max_gain_db + 1.2);
 
-        if (target_gain > eff_max_gain + 1e-3) {
-            std::ostringstream oss;
-            oss << std::fixed << std::setprecision(2)
-                << "Signal overdriven (dynamic range overload / VSG TX saturation): ";
-            if (cfg.hw_gain_override_db) {
-                oss << "requested VSG hardware gain " << target_gain
-                    << " dB exceeds calibrated linear ceiling " << eff_max_gain
-                    << " dB on channel " << phys_ch << ". How to fix: lower VSG:GAIN to <= "
-                    << eff_max_gain << " dB (or set VSG:GAIN AUTO), or add an external linear PA.";
-            } else {
-                const double max_pow_dbm =
-                    eff_max_gain - caps.tx_zero_dbm_gain_db - tx_loss_db - tx_cal_db;
-                oss << "requested VSG power " << cfg.power_dbm << " dBm (+ path loss "
-                    << tx_loss_db << " dB + cal " << tx_cal_db << " dB) requires TX gain "
-                    << target_gain << " dB, exceeding linear ceiling " << eff_max_gain
-                    << " dB. How to fix: lower VSG:POW to <= " << max_pow_dbm
-                    << " dBm, reduce external fixture/splitter loss, or add an external linear PA.";
-            }
-            return make_error(ErrorCode::DynamicRangeOverload, oss.str());
+        if (target_gain_db > eff_max_gain_db + 1e-3) {
+            return std::unexpected(make_virtual_tx_overload_error(
+                caps, cfg, phys_ch, target_gain_db, eff_max_gain_db, tx_loss_db, tx_cal_db));
         }
-        if (target_gain < caps.tx_min_gain_db - 30.0) {
-            const double min_pow_dbm =
-                (caps.tx_min_gain_db - 30.0) - caps.tx_zero_dbm_gain_db - tx_loss_db - tx_cal_db;
-            std::ostringstream oss;
-            oss << std::fixed << std::setprecision(2)
-                << "Signal underdriven (dynamic range underload / VSG DAC floor): requested "
-                << "VSG power " << cfg.power_dbm << " dBm requires "
-                << (caps.tx_min_gain_db - target_gain)
-                << " dB of digital DAC backoff below minimum TX gain (" << caps.tx_min_gain_db
-                << " dB), degrading SNR/EVM via DAC quantization & LO leakage. How to fix: "
-                << "insert an external RF attenuator (e.g. 20-40 dB), configure it in "
-                << "ROUT:VSG:LOSS, and raise VSG:POW to >= " << min_pow_dbm << " dBm.";
-            return make_error(ErrorCode::DynamicRangeUnderload, oss.str());
+        if (target_gain_db < caps.tx_min_gain_db - 30.0) {
+            return std::unexpected(
+                make_virtual_tx_underload_error(caps, cfg, target_gain_db, tx_loss_db, tx_cal_db));
         }
     }
     return {};
+}
+
+[[nodiscard]] std::vector<std::size_t> resolve_virtual_tx_channels(
+    const HardwareCapabilities& caps,
+    const VsgConfig& cfg,
+    std::size_t wf_ch) {
+    std::vector<std::size_t> target_chs;
+    if (cfg.channels.empty()) {
+        const std::size_t cnt = std::min(wf_ch, caps.num_tx_channels);
+        for (std::size_t i = 0; i < cnt; ++i) {
+            target_chs.push_back(i);
+        }
+    } else if (!cfg.channels_explicit && cfg.channels.size() == 1 && wf_ch > 1) {
+        const std::size_t base = cfg.channels[0];
+        const std::size_t cnt = std::min(wf_ch, caps.num_tx_channels - base);
+        for (std::size_t i = 0; i < cnt; ++i) {
+            target_chs.push_back(base + i);
+        }
+    } else {
+        target_chs = cfg.channels;
+    }
+    return target_chs;
+}
+
+[[nodiscard]] std::chrono::steady_clock::time_point compute_tx_end_deadline(
+    std::size_t samps_per_ch,
+    double sample_rate_hz,
+    std::uint64_t repeat_count) noexcept {
+    if (repeat_count == 0) {
+        return std::chrono::steady_clock::time_point::max();
+    }
+    const double tx_fs_hz =
+        (std::isfinite(sample_rate_hz) && sample_rate_hz > 0.0) ? sample_rate_hz : 1e6;
+    // Clamp finite duration in double BEFORE duration_cast to prevent signed int64 overflow UB.
+    constexpr double kMaxFiniteTxSeconds = 3.15e9;
+    const double total_s =
+        (static_cast<double>(samps_per_ch) * static_cast<double>(repeat_count)) / tx_fs_hz;
+    if (!std::isfinite(total_s) || total_s < 0.0 || total_s >= kMaxFiniteTxSeconds) {
+        return std::chrono::steady_clock::time_point::max();
+    }
+    return std::chrono::steady_clock::now() +
+           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+               std::chrono::duration<double>(total_s));
 }
 
 } // namespace
@@ -155,33 +225,9 @@ Result<void> VirtualRfDevice::start_tx_waveform_shared(
 
     const std::size_t wf_ch = std::max<std::size_t>(1, waveform->num_channels);
     const std::size_t samps_per_ch = waveform->samples.size() / wf_ch;
-    const double tx_fs = (std::isfinite(waveform->sample_rate_hz) && waveform->sample_rate_hz > 0.0)
-                             ? waveform->sample_rate_hz
-                             : 1e6;
-    const auto now = std::chrono::steady_clock::now();
-    // Clamp finite duration in double BEFORE duration_cast to prevent signed int64 overflow UB.
-    constexpr double kMaxFiniteTxSeconds = 3.15e9;
-    auto deadline = std::chrono::steady_clock::time_point::max();
-    if (cfg.repeat_count > 0) {
-        const double total_s =
-            (static_cast<double>(samps_per_ch) * static_cast<double>(cfg.repeat_count)) / tx_fs;
-        if (std::isfinite(total_s) && total_s >= 0.0 && total_s < kMaxFiniteTxSeconds) {
-            deadline = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                 std::chrono::duration<double>(total_s));
-        }
-    }
-
-    std::vector<std::size_t> target_chs;
-    if (cfg.channels.empty()) {
-        const std::size_t cnt = std::min(wf_ch, caps_.num_tx_channels);
-        for (std::size_t i = 0; i < cnt; ++i) target_chs.push_back(i);
-    } else if (cfg.channels.size() == 1 && wf_ch > 1) {
-        const std::size_t base = cfg.channels[0];
-        const std::size_t cnt = std::min(wf_ch, caps_.num_tx_channels - base);
-        for (std::size_t i = 0; i < cnt; ++i) target_chs.push_back(base + i);
-    } else {
-        target_chs = cfg.channels;
-    }
+    const auto deadline =
+        compute_tx_end_deadline(samps_per_ch, waveform->sample_rate_hz, cfg.repeat_count);
+    const auto target_chs = resolve_virtual_tx_channels(caps_, cfg, wf_ch);
 
     if (!cfg.raw_uncalibrated) {
         auto cal_g = active_cal_.acquire();

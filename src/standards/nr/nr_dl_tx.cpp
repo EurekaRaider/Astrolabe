@@ -1,45 +1,88 @@
 #include "nr_internal.hpp"
 
-#include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace astrolabe::standards::nr {
 
 namespace {
 
-std::array<float, 127> build_nr_pss_127(std::uint16_t cell_id) noexcept {
+[[nodiscard]] std::array<float, 127> build_nr_pss_127(std::uint16_t cell_id) noexcept {
+    // 3GPP TS 38.211 §7.4.2.2.1 length-127 m-sequence PSS.
     std::array<std::uint8_t, 127> x{};
     x[0] = 0; x[1] = 1; x[2] = 1; x[3] = 0; x[4] = 1; x[5] = 1; x[6] = 1;
     for (std::size_t i = 0; i + 7 < 127; ++i) {
         x[i + 7] = static_cast<std::uint8_t>((x[i + 4] ^ x[i]) & 1u);
     }
-    const std::size_t m_shift = 43 * (cell_id % 3);
+    const std::size_t m_shift = 43u * (static_cast<std::size_t>(cell_id) % 3u);
     std::array<float, 127> d{};
     for (std::size_t n = 0; n < 127; ++n) {
-        d[n] = (x[(n + m_shift) % 127] != 0u) ? -1.0f : 1.0f;
+        d[n] = (x[(n + m_shift) % 127u] != 0u) ? -1.0f : 1.0f;
     }
     return d;
 }
 
-Result<void> map_nr_ssb(threegpp::ResourceGrid& grid,
-                        std::vector<std::vector<bool>>& occupied,
-                        const NrResolvedConfig& cfg) {
-    if (grid.num_subcarriers < 240) return {};
+[[nodiscard]] std::array<float, 127> build_nr_sss_127(std::uint16_t cell_id) noexcept {
+    // 3GPP TS 38.211 §7.4.2.3.1 length-127 Gold/m-sequence SSS.
+    std::array<std::uint8_t, 127> x0{};
+    std::array<std::uint8_t, 127> x1{};
+    x0[0] = 1u;
+    x1[0] = 1u;
+    for (std::size_t i = 0; i + 7 < 127; ++i) {
+        x0[i + 7] = static_cast<std::uint8_t>((x0[i + 4] ^ x0[i]) & 1u);
+        x1[i + 7] = static_cast<std::uint8_t>((x1[i + 1] ^ x1[i]) & 1u);
+    }
+    const std::size_t nid1 = static_cast<std::size_t>(cell_id) / 3u;
+    const std::size_t nid2 = static_cast<std::size_t>(cell_id) % 3u;
+    const std::size_t m0 = 15u * (nid1 / 112u) + 5u * nid2;
+    const std::size_t m1 = nid1 % 112u;
+    std::array<float, 127> d{};
+    for (std::size_t n = 0; n < 127; ++n) {
+        const std::uint8_t bit =
+            static_cast<std::uint8_t>((x0[(n + m0) % 127u] ^ x1[(n + m1) % 127u]) & 1u);
+        d[n] = (bit != 0u) ? -1.0f : 1.0f;
+    }
+    return d;
+}
+
+// 3GPP TS 38.213 §4.1 FR1 SS/PBCH candidate starting OFDM symbols per slot:
+//   - FDD (paired spectrum, Case A / Case C): primary SSB at l0=2 in slot 0.
+//   - TDD 30 kHz (unpaired Case B): {4, 8} in slot 0, {2, 6} in slot 1.
+//   - TDD 15/60 kHz (unpaired Case A): {2, 8} in slot 0.
+[[nodiscard]] std::vector<std::size_t> nr_ssb_candidate_starts(const NrResolvedConfig& cfg,
+                                                               std::size_t slot_in_frame) {
+    if (cfg.duplex == NrDuplex::Fdd) {
+        return (slot_in_frame == 0) ? std::vector<std::size_t>{2} : std::vector<std::size_t>{};
+    }
+    if (cfg.grid.scs_khz == 30) {
+        if (slot_in_frame == 0) return {4, 8};
+        if (slot_in_frame == 1) return {2, 6};
+        return {};
+    }
+    return (slot_in_frame == 0) ? std::vector<std::size_t>{2, 8} : std::vector<std::size_t>{};
+}
+
+[[nodiscard]] Result<void> map_single_nr_ssb(threegpp::ResourceGrid& grid,
+                                             std::vector<std::vector<bool>>& occupied,
+                                             const NrResolvedConfig& cfg,
+                                             std::size_t l0) {
+    if (grid.num_subcarriers < 240 || l0 + 4 > grid.num_symbols) return {};
     const std::size_t ssb_sc0 = (grid.num_subcarriers - 240) / 2;
-    constexpr std::size_t kL0 = 2;
-    for (std::size_t l = kL0; l < kL0 + 4; ++l) {
+    for (std::size_t l = l0; l < l0 + 4; ++l) {
         for (std::size_t k = 0; k < 240; ++k) occupied[l][ssb_sc0 + k] = true;
     }
 
     const auto pss = build_nr_pss_127(cfg.cell_id);
-    const auto sss_bits = threegpp::generate_gold_bits(0x55500u + cfg.cell_id, 127);
+    const auto sss = build_nr_sss_127(cfg.cell_id);
     for (std::size_t n = 0; n < 127; ++n) {
-        grid.symbol_row(kL0)[ssb_sc0 + 56 + n] = ComplexF(pss[n], 0.0f);
-        grid.symbol_row(kL0 + 2)[ssb_sc0 + 56 + n] = ComplexF(sss_bits[n] ? -1.0f : 1.0f, 0.0f);
+        grid.symbol_row(l0)[ssb_sc0 + 56 + n] = ComplexF(pss[n], 0.0f);
+        grid.symbol_row(l0 + 2)[ssb_sc0 + 56 + n] = ComplexF(sss[n], 0.0f);
     }
 
     const std::size_t v_off = cfg.cell_id % 4;
@@ -51,9 +94,10 @@ Result<void> map_nr_ssb(threegpp::ResourceGrid& grid,
     auto pbch_qpsk = threegpp::modulate_3gpp_bits(pbch_scr, threegpp::ModScheme::Qpsk);
     if (!pbch_qpsk) return std::unexpected(pbch_qpsk.error());
 
-    std::size_t p_idx = 0, d_idx = 0;
+    std::size_t p_idx = 0;
+    std::size_t d_idx = 0;
     for (std::size_t sym_rel : {1u, 2u, 3u}) {
-        auto row = grid.symbol_row(kL0 + sym_rel);
+        auto row = grid.symbol_row(l0 + sym_rel);
         for (std::size_t k = 0; k < 240; ++k) {
             if (sym_rel == 2 && k >= 48 && k < 192) continue;
             if ((k % 4) == v_off) row[ssb_sc0 + k] = pbch_dmrs[p_idx++ % pbch_dmrs.size()];
@@ -63,10 +107,22 @@ Result<void> map_nr_ssb(threegpp::ResourceGrid& grid,
     return {};
 }
 
-Result<void> map_nr_coreset0_pdcch(threegpp::ResourceGrid& grid,
-                                   std::vector<std::vector<bool>>& occupied,
-                                   const NrResolvedConfig& cfg,
-                                   std::size_t slot_idx) {
+[[nodiscard]] Result<void> map_nr_ssb_candidates(threegpp::ResourceGrid& grid,
+                                                 std::vector<std::vector<bool>>& occupied,
+                                                 const NrResolvedConfig& cfg,
+                                                 std::size_t slot_in_frame) {
+    for (std::size_t l0 : nr_ssb_candidate_starts(cfg, slot_in_frame)) {
+        if (auto r = map_single_nr_ssb(grid, occupied, cfg, l0); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] Result<void> map_nr_coreset0_pdcch(threegpp::ResourceGrid& grid,
+                                                 std::vector<std::vector<bool>>& occupied,
+                                                 const NrResolvedConfig& cfg,
+                                                 std::size_t slot_idx) {
     const std::size_t pdcch_sc = std::min<std::size_t>(grid.num_subcarriers, 288);
     std::size_t data_re = 0;
     for (std::size_t k = 0; k < pdcch_sc; ++k) {
@@ -84,7 +140,8 @@ Result<void> map_nr_coreset0_pdcch(threegpp::ResourceGrid& grid,
         0xC000u + static_cast<std::uint32_t>(slot_idx) + cfg.cell_id, pdcch_sc / 4 + 2);
 
     auto row0 = grid.symbol_row(0);
-    std::size_t d_i = 0, p_i = 0;
+    std::size_t d_i = 0;
+    std::size_t p_i = 0;
     for (std::size_t k = 0; k < pdcch_sc; ++k) {
         occupied[0][k] = true;
         row0[k] = ((k % 4) == 1) ? dmrs_qpsk[p_i++] : (*dci_qpsk)[d_i++];
@@ -107,15 +164,15 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
             if (occupied[l][sc]) continue;
             occupied[l][sc] = true;
-            if (((sc - sc_lo) & 1u) == 0) row[sc] = dmrs_q[p_i++] * 1.41421356f;
+            if (((sc - sc_lo) & 1u) == 0u) row[sc] = dmrs_q[p_i++] * 1.41421356f;
         }
     }
 }
 
-Result<void> fill_nr_pdsch_grid(threegpp::ResourceGrid& grid,
-                                const std::vector<std::vector<bool>>& occupied,
-                                const NrResolvedConfig& cfg,
-                                std::size_t slot_idx) {
+[[nodiscard]] Result<void> fill_nr_pdsch_grid(threegpp::ResourceGrid& grid,
+                                              const std::vector<std::vector<bool>>& occupied,
+                                              const NrResolvedConfig& cfg,
+                                              std::size_t slot_idx) {
     const std::size_t sc_lo = 12 * cfg.rb_start;
     const std::size_t sc_hi = sc_lo + 12 * cfg.rb_num;
     std::size_t pdsch_res = 0;
@@ -127,8 +184,9 @@ Result<void> fill_nr_pdsch_grid(threegpp::ResourceGrid& grid,
     if (pdsch_res == 0) return {};
 
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
-    const std::uint32_t c_init = (static_cast<std::uint32_t>(cfg.rnti) << 15u) +
-                                 (static_cast<std::uint32_t>(slot_idx & 0x1Fu) << 10u) + cfg.cell_id;
+    // 3GPP TS 38.211 §7.3.1.1 (q = 0): c_init = n_RNTI * 2^15 + N_ID^cell.
+    const std::uint32_t c_init =
+        (static_cast<std::uint32_t>(cfg.rnti) << 15u) + static_cast<std::uint32_t>(cfg.cell_id);
     std::vector<std::uint8_t> scr_bits;
     if (cfg.dl_profile.rfind("NR-FR1-TM", 0) == 0) {
         scr_bits = threegpp::generate_gold_bits(c_init, pdsch_res * qm);
@@ -150,30 +208,33 @@ Result<void> fill_nr_pdsch_grid(threegpp::ResourceGrid& grid,
         auto row = grid.symbol_row(l);
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
             if (occupied[l][sc]) continue;
-            const float gain = boost_alt ? (((sc / 12) & 1u) ? 0.7079f : 1.4125f) : 1.0f;
+            const float gain = boost_alt ? ((((sc / 12) & 1u) != 0u) ? 0.7079f : 1.4125f) : 1.0f;
             row[sc] = (*pdsch_syms)[idx++] * gain;
         }
     }
     return {};
 }
 
-Result<std::vector<ComplexF>> synthesize_nr_dl_slot(const threegpp::SlotGridSpec& grid_spec,
-                                                    const NrResolvedConfig& cfg,
-                                                    std::size_t s,
-                                                    dsp::IFftBackend& fft) {
+[[nodiscard]] Result<std::vector<ComplexF>> synthesize_nr_dl_slot(
+    const threegpp::SlotGridSpec& grid_spec,
+    const NrResolvedConfig& cfg,
+    std::size_t slot_offset,
+    dsp::IFftBackend& fft) {
+    const std::size_t slot_abs = cfg.slot_idx + slot_offset;
     threegpp::ResourceGrid grid(14, grid_spec.total_sc());
     std::vector<std::vector<bool>> occupied(14, std::vector<bool>(grid_spec.total_sc(), false));
-    if (s == 0) {
-        if (auto r = map_nr_ssb(grid, occupied, cfg); !r) return std::unexpected(r.error());
-    }
-    if (auto r = map_nr_coreset0_pdcch(grid, occupied, cfg, s); !r) {
+    if (auto r = map_nr_ssb_candidates(grid, occupied, cfg, slot_abs); !r) {
         return std::unexpected(r.error());
     }
-    map_nr_pdsch_dmrs(grid, occupied, cfg, s, 12 * cfg.rb_start, 12 * (cfg.rb_start + cfg.rb_num));
-    if (auto r = fill_nr_pdsch_grid(grid, occupied, cfg, s); !r) {
+    if (auto r = map_nr_coreset0_pdcch(grid, occupied, cfg, slot_abs); !r) {
         return std::unexpected(r.error());
     }
-    return threegpp::modulate_slot_grid(grid_spec, grid, cfg.slot_idx + s, fft);
+    map_nr_pdsch_dmrs(grid, occupied, cfg, slot_abs, 12 * cfg.rb_start,
+                      12 * (cfg.rb_start + cfg.rb_num));
+    if (auto r = fill_nr_pdsch_grid(grid, occupied, cfg, slot_abs); !r) {
+        return std::unexpected(r.error());
+    }
+    return threegpp::modulate_slot_grid(grid_spec, grid, slot_abs, fft);
 }
 
 } // namespace
@@ -195,17 +256,7 @@ Result<IdealBasebandWaveform> generate_nr_downlink(const NrResolvedConfig& cfg,
         if (!slot_iq) return std::unexpected(slot_iq.error());
         wf.samples.insert(wf.samples.end(), slot_iq->begin(), slot_iq->end());
     }
-
-    wf.packet_samples = wf.samples.size();
-    const auto st = dsp::compute_power_stats_mw(wf.samples);
-    const float inv_rms =
-        (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
-    for (auto& x : wf.samples) x *= inv_rms;
-    const auto nst = dsp::compute_power_stats_mw(wf.samples);
-    wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
-    wf.idle_samples =
-        static_cast<std::size_t>(std::round(std::max(0.0, cfg.idle_us) * 1e-6 * wf.sample_rate_hz));
-    if (wf.idle_samples > 0) wf.samples.insert(wf.samples.end(), wf.idle_samples, {0.0f, 0.0f});
+    finalize_nr_waveform_unit_rms(wf, 0, cfg.idle_us);
     return wf;
 }
 

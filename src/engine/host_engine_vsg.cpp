@@ -4,7 +4,16 @@
 #include <astrolabe/engine/host_engine.hpp>
 #include <astrolabe/waveform/sigmf.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace astrolabe {
 
@@ -67,14 +76,46 @@ Result<void> HostEngine::load_waveform_file(const std::string& path_or_stem) {
     return {};
 }
 
+std::vector<std::size_t> HostEngine::expand_target_tx_channels(
+    const IdealBasebandWaveform* wf,
+    const VsgConfig& cfg) const {
+    const std::size_t wf_ch = wf ? std::max<std::size_t>(1, wf->num_channels) : 1;
+    const std::size_t num_tx = device_->capabilities().num_tx_channels;
+
+    std::vector<std::size_t> target_chs;
+    if (cfg.channels.empty()) {
+        const std::size_t cnt = (num_tx > 0) ? std::min(wf_ch, num_tx) : 1;
+        target_chs.reserve(cnt);
+        for (std::size_t i = 0; i < cnt; ++i) {
+            target_chs.push_back(i);
+        }
+        return target_chs;
+    }
+    if (cfg.channels.size() == 1 && !cfg.channels_explicit && wf_ch > 1) {
+        const std::size_t base = cfg.channels[0];
+        if (base < num_tx) {
+            const std::size_t cnt = std::min(wf_ch, num_tx - base);
+            target_chs.reserve(cnt);
+            for (std::size_t i = 0; i < cnt; ++i) {
+                target_chs.push_back(base + i);
+            }
+            return target_chs;
+        }
+    }
+    return cfg.channels;
+}
+
 Result<void> HostEngine::launch_tx_waveform_checked(
     std::shared_ptr<const IdealBasebandWaveform> wf,
     const VsgConfig& cfg,
     bool update_global_playing,
     bool store_loaded_wf) {
     std::lock_guard<std::mutex> tx_lock(tx_op_mu_);
-    const std::vector<std::size_t> target_chs =
-        cfg.channels.empty() ? std::vector<std::size_t>{0} : cfg.channels;
+    const std::vector<std::size_t> target_chs = expand_target_tx_channels(wf.get(), cfg);
+    VsgConfig norm_cfg = cfg;
+    norm_cfg.channels = target_chs;
+    norm_cfg.channels_explicit = true;
+
     std::uint64_t start_global_ep = 0;
     std::vector<std::uint64_t> start_ch_eps(target_chs.size(), 0);
     {
@@ -87,7 +128,7 @@ Result<void> HostEngine::launch_tx_waveform_checked(
         }
     }
 
-    auto res = device_->start_tx_waveform_shared(wf, cfg);
+    auto res = device_->start_tx_waveform_shared(wf, norm_cfg);
     const bool fallback_active = res.has_value() ? true : device_->is_tx_active();
 
     bool global_stopped = false;
@@ -144,6 +185,7 @@ Result<void> HostEngine::start_tx_with_config(
         !ov) {
         return ov;
     }
+    engine_detail::apply_fixture_override_from_params(play_params, cfg.fixture_id);
     cfg.playing = true;
     return launch_tx_waveform_checked(std::move(waveform), cfg, false, false);
 }
@@ -166,6 +208,7 @@ Result<void> HostEngine::play_loaded_waveform(const ParameterMap& play_params) {
         !ov) {
         return ov;
     }
+    engine_detail::apply_fixture_override_from_params(play_params, cfg.fixture_id);
     return launch_tx_waveform_checked(std::move(wf), cfg, true, false);
 }
 
@@ -206,6 +249,7 @@ Result<std::shared_ptr<const IdealBasebandWaveform>> HostEngine::generate_and_pl
         !ov) {
         return std::unexpected(ov.error());
     }
+    engine_detail::apply_fixture_override_from_params(gen_params, cfg.fixture_id);
     auto wf_res = gen->generate(gen_params);
     if (!wf_res) {
         return std::unexpected(wf_res.error());
@@ -236,6 +280,7 @@ Result<void> HostEngine::generate_and_play(const std::string& standard_prefix,
         !ov) {
         return ov;
     }
+    engine_detail::apply_fixture_override_from_params(gen_params, cfg.fixture_id);
     auto wf_res = gen->generate(gen_params);
     if (!wf_res) {
         return std::unexpected(wf_res.error());

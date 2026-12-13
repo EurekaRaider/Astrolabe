@@ -14,8 +14,8 @@ enum class BtMode {
     Edr3,        // Classic Bluetooth EDR 3 Mbps 8DPSK (RRC alpha=0.4)
     Ble1M,       // Bluetooth Low Energy 1M PHY GFSK (BT=0.5, h=0.50)
     Ble2M,       // Bluetooth Low Energy 2M PHY GFSK (BT=0.5, h=0.50)
-    BleCodedS2,  // Reserved extension hook for BLE Coded S=2 (500 kbps)
-    BleCodedS8,  // Reserved extension hook for BLE Coded S=8 (125 kbps)
+    BleCodedS2,  // Bluetooth 5 LE Coded PHY S=2 (500 kbps, 1 MSym/s GFSK, FEC K=4)
+    BleCodedS8,  // Bluetooth 5 LE Coded PHY S=8 (125 kbps, 1 MSym/s GFSK, FEC K=4 + 4x mapper)
 };
 
 enum class BtPayloadPattern {
@@ -29,11 +29,12 @@ enum class BtPayloadPattern {
 
 // Pure-baseband Bluetooth SIG RF-PHY standard module (zero hardware/calibration coupling).
 // Implements from scratch in C++23:
-//   - TX compliant waveform generation: BR, EDR2, EDR3, BLE 1M, BLE 2M (with valid access
-//     address, CRC-24/CRC-16, optional whitening, BT=0.5 Gaussian / RRC alpha=0.4 shaping,
-//     and configurable idle slot gap).
-//   - RX RF-PHY demodulation: Avg/Peak Power, Power Density, 20 dB BW, ACP / In-Band Emissions,
-//     Delta f1/f2 & f2/f1 ratio, ICFT, Carrier Frequency Drift & Drift Rate, EDR Relative Power,
+//   - TX compliant waveform generation: BR, EDR2, EDR3, BLE 1M, BLE 2M, and BLE Coded S=2/S=8
+//     (with valid access address, CRC-24/CRC-16, Core v5.4 whitening, BT=0.5 Gaussian / RRC
+//     alpha=0.4 shaping, and configurable idle slot gap).
+//   - RX RF-PHY demodulation: Avg/Peak Power, Power Density (dBm/100kHz), 20 dB BW, ACP / In-Band
+//     Emissions, Delta f1/f2 & f2/f1 ratio, ICFT, Carrier Frequency Drift & Drift Rate, LE Coded
+//     FEC Block 1 CI Viterbi decode, EDR Relative Power, sync-locked RF.TS §4.6.2 50-symbol block
 //     omega_i / omega_0 / omega_i+omega_0, RMS / Peak / 99% DEVM, and differential constellation.
 class BluetoothModule final : public IStandardModule {
 public:

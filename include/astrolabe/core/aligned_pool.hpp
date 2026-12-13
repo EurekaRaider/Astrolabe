@@ -3,10 +3,12 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace astrolabe {
@@ -16,6 +18,8 @@ inline constexpr std::size_t kCacheLineAlignment = 64;
 // 64-byte cache-line aligned heap allocation helper (portable C++23).
 // Restricted at compile time to trivially copyable sample/POD types so raw
 // aligned slabs never violate non-trivial object lifetime rules.
+// Backed by a reference-counted ControlBlock shared between the pool and all
+// active Leases so a Lease outliving AlignedSlabPool never causes use-after-free.
 template <typename T>
 class AlignedSlabPool {
     static_assert(std::is_trivially_copyable_v<T>,
@@ -23,12 +27,66 @@ class AlignedSlabPool {
     static_assert(alignof(T) <= kCacheLineAlignment,
                   "AlignedSlabPool<T> cannot satisfy alignment stricter than kCacheLineAlignment");
 
+    struct ControlBlock {
+        std::size_t slab_count_{0};
+        std::size_t slab_elements_{0};
+        std::size_t stride_bytes_{0};
+        std::size_t total_bytes_{0};
+        std::byte* raw_memory_{nullptr};
+        mutable std::mutex mu_; // Guards free_list_ across concurrent acquire()/return_slab().
+        std::vector<T*> free_list_;
+
+        ControlBlock(std::size_t slab_count, std::size_t slab_elements)
+            : slab_count_(slab_count), slab_elements_(slab_elements) {
+            if (slab_count == 0 || slab_elements == 0) {
+                return;
+            }
+            if (slab_elements >
+                (std::numeric_limits<std::size_t>::max() - kCacheLineAlignment) / sizeof(T)) {
+                throw std::bad_array_new_length{};
+            }
+            const std::size_t bytes_per_slab =
+                ((slab_elements * sizeof(T) + kCacheLineAlignment - 1) / kCacheLineAlignment) *
+                kCacheLineAlignment;
+            if (slab_count > std::numeric_limits<std::size_t>::max() / bytes_per_slab) {
+                throw std::bad_array_new_length{};
+            }
+            stride_bytes_ = bytes_per_slab;
+            total_bytes_ = slab_count * stride_bytes_;
+            // Reserve free_list_ before ::operator new so std::bad_alloc never leaks raw_memory_.
+            free_list_.reserve(slab_count);
+            raw_memory_ = static_cast<std::byte*>(
+                ::operator new(total_bytes_, std::align_val_t{kCacheLineAlignment}));
+
+            for (std::size_t i = 0; i < slab_count; ++i) {
+                auto* ptr = reinterpret_cast<T*>(raw_memory_ + i * stride_bytes_);
+                free_list_.push_back(ptr);
+            }
+        }
+
+        ~ControlBlock() {
+            assert((!raw_memory_ || free_list_.size() == slab_count_) &&
+                   "AlignedSlabPool ControlBlock destroyed while a slab is unaccounted for");
+            if (raw_memory_) {
+                ::operator delete(raw_memory_, std::align_val_t{kCacheLineAlignment});
+            }
+        }
+
+        ControlBlock(const ControlBlock&) = delete;
+        ControlBlock& operator=(const ControlBlock&) = delete;
+
+        void return_slab(T* ptr) noexcept {
+            std::lock_guard<std::mutex> lock(mu_);
+            free_list_.push_back(ptr);
+        }
+    };
+
 public:
     class Lease {
     public:
         Lease() = default;
         Lease(AlignedSlabPool* pool, T* ptr, std::size_t capacity) noexcept
-            : pool_(pool), ptr_(ptr), capacity_(capacity) {}
+            : control_(pool ? pool->control_ : nullptr), ptr_(ptr), capacity_(capacity) {}
 
         ~Lease() { release(); }
 
@@ -36,8 +94,9 @@ public:
         Lease& operator=(const Lease&) = delete;
 
         Lease(Lease&& other) noexcept
-            : pool_(other.pool_), ptr_(other.ptr_), capacity_(other.capacity_) {
-            other.pool_ = nullptr;
+            : control_(std::move(other.control_)),
+              ptr_(other.ptr_),
+              capacity_(other.capacity_) {
             other.ptr_ = nullptr;
             other.capacity_ = 0;
         }
@@ -45,10 +104,9 @@ public:
         Lease& operator=(Lease&& other) noexcept {
             if (this != &other) {
                 release();
-                pool_ = other.pool_;
+                control_ = std::move(other.control_);
                 ptr_ = other.ptr_;
                 capacity_ = other.capacity_;
-                other.pool_ = nullptr;
                 other.ptr_ = nullptr;
                 other.capacity_ = 0;
             }
@@ -69,91 +127,56 @@ public:
         }
 
         void release() noexcept {
-            if (pool_ && ptr_) {
-                pool_->return_slab(ptr_);
-                pool_ = nullptr;
-                ptr_ = nullptr;
-                capacity_ = 0;
+            if (control_ && ptr_) {
+                control_->return_slab(ptr_);
             }
+            ptr_ = nullptr;
+            capacity_ = 0;
+            control_.reset();
         }
 
     private:
-        AlignedSlabPool* pool_{nullptr};
+        friend class AlignedSlabPool;
+
+        Lease(std::shared_ptr<ControlBlock> control, T* ptr, std::size_t capacity) noexcept
+            : control_(std::move(control)), ptr_(ptr), capacity_(capacity) {}
+
+        std::shared_ptr<ControlBlock> control_;
         T* ptr_{nullptr};
         std::size_t capacity_{0};
     };
 
     AlignedSlabPool(std::size_t slab_count, std::size_t elements_per_slab)
-        : slab_count_(slab_count), elements_per_slab_(elements_per_slab) {
-        if (slab_count == 0 || elements_per_slab == 0) {
-            return;
-        }
-        if (elements_per_slab > (std::numeric_limits<std::size_t>::max() - kCacheLineAlignment) / sizeof(T)) {
-            throw std::bad_array_new_length{};
-        }
-        const std::size_t bytes_per_slab =
-            ((elements_per_slab * sizeof(T) + kCacheLineAlignment - 1) / kCacheLineAlignment) *
-            kCacheLineAlignment;
-        if (slab_count > std::numeric_limits<std::size_t>::max() / bytes_per_slab) {
-            throw std::bad_array_new_length{};
-        }
-        stride_bytes_ = bytes_per_slab;
-        total_bytes_ = slab_count * stride_bytes_;
-        // Reserve free_list_ before ::operator new so std::bad_alloc never leaks raw_memory_.
-        free_list_.reserve(slab_count);
-        raw_memory_ = static_cast<std::byte*>(
-            ::operator new(total_bytes_, std::align_val_t{kCacheLineAlignment}));
+        : control_(std::make_shared<ControlBlock>(slab_count, elements_per_slab)) {}
 
-        for (std::size_t i = 0; i < slab_count; ++i) {
-            auto* ptr = reinterpret_cast<T*>(raw_memory_ + i * stride_bytes_);
-            free_list_.push_back(ptr);
-        }
-    }
-
-    ~AlignedSlabPool() {
-#ifndef NDEBUG
-        assert((!raw_memory_ || free_list_.size() == slab_count_) &&
-               "AlignedSlabPool destroyed while a Lease is still active");
-#endif
-        if (raw_memory_) {
-            ::operator delete(raw_memory_, std::align_val_t{kCacheLineAlignment});
-        }
-    }
+    ~AlignedSlabPool() = default;
 
     AlignedSlabPool(const AlignedSlabPool&) = delete;
     AlignedSlabPool& operator=(const AlignedSlabPool&) = delete;
 
     [[nodiscard]] Lease acquire() {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (free_list_.empty()) {
-            return {};
+        T* ptr = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(control_->mu_);
+            if (control_->free_list_.empty()) {
+                return {};
+            }
+            ptr = control_->free_list_.back();
+            control_->free_list_.pop_back();
         }
-        T* ptr = free_list_.back();
-        free_list_.pop_back();
-        return Lease(this, ptr, elements_per_slab_);
+        return Lease(control_, ptr, control_->slab_elements_);
     }
 
     [[nodiscard]] std::size_t available() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return free_list_.size();
+        std::lock_guard<std::mutex> lock(control_->mu_);
+        return control_->free_list_.size();
     }
 
-    [[nodiscard]] std::size_t slab_capacity() const noexcept { return elements_per_slab_; }
-    [[nodiscard]] std::size_t total_slabs() const noexcept { return slab_count_; }
+    [[nodiscard]] std::size_t slab_capacity() const noexcept { return control_->slab_elements_; }
+    [[nodiscard]] std::size_t total_slabs() const noexcept { return control_->slab_count_; }
 
 private:
-    void return_slab(T* ptr) noexcept {
-        std::lock_guard<std::mutex> lock(mu_);
-        free_list_.push_back(ptr);
-    }
-
-    std::size_t slab_count_{0};
-    std::size_t elements_per_slab_{0};
-    std::size_t stride_bytes_{0};
-    std::size_t total_bytes_{0};
-    std::byte* raw_memory_{nullptr};
-    mutable std::mutex mu_; // Guards free_list_ across concurrent acquire()/return_slab() calls.
-    std::vector<T*> free_list_;
+    std::shared_ptr<ControlBlock> control_;
 };
 
 } // namespace astrolabe

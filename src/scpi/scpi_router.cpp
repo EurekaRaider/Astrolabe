@@ -2,18 +2,46 @@
 
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/core/string_utils.hpp>
-#include <astrolabe/dsp/fft.hpp>
-#include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace astrolabe::scpi {
 
-using detail::fmt_double;
-using detail::format_channels_plus;
-using detail::match;
+namespace {
+
+thread_local bool g_suppress_error_queue_push = false;
+thread_local std::string g_line_last_pushed_error;
+
+struct ScopedLineErrorDeduper {
+    ScopedLineErrorDeduper() noexcept { g_line_last_pushed_error.clear(); }
+    ~ScopedLineErrorDeduper() noexcept { g_line_last_pushed_error.clear(); }
+};
+
+struct ScopedErrorQueueSuppressor {
+    bool prev;
+    ScopedErrorQueueSuppressor() noexcept : prev(g_suppress_error_queue_push) {
+        g_suppress_error_queue_push = true;
+    }
+    ~ScopedErrorQueueSuppressor() noexcept { g_suppress_error_queue_push = prev; }
+};
+
+[[nodiscard]] std::uint8_t scpi_error_to_esr_bit(int scpi_code) noexcept {
+    if (scpi_code <= -100 && scpi_code > -200) return 0x20u; // CME
+    if (scpi_code <= -200 && scpi_code > -300) return 0x10u; // EXE
+    if (scpi_code <= -300 && scpi_code > -400) return 0x08u; // DDE
+    if (scpi_code <= -400 && scpi_code > -500) return 0x04u; // QYE
+    return 0x00u;
+}
+
+} // namespace
 
 ScpiRouter::ScpiRouter(HostEngine& engine) : engine_(engine) {
     global_ctx_ = std::make_shared<InstContext>();
@@ -27,12 +55,9 @@ Result<void> ScpiRouter::register_inst(const InstEndpointConfig& cfg) {
     if (norm_id.empty()) {
         return make_error(ErrorCode::InvalidArgument, "INST endpoint ID cannot be empty");
     }
-
     const auto& caps = engine_.device().capabilities();
     if (!cfg.physical_channels.empty()) {
-        const std::size_t max_ch =
-            (caps.num_tx_channels > 0) ? std::min(caps.num_rx_channels, caps.num_tx_channels)
-                                       : caps.num_rx_channels;
+        const std::size_t max_ch = std::max(caps.num_rx_channels, caps.num_tx_channels);
         std::vector<bool> seen(max_ch, false);
         for (std::size_t ch : cfg.physical_channels) {
             if (ch >= max_ch || seen[ch]) {
@@ -44,37 +69,41 @@ Result<void> ScpiRouter::register_inst(const InstEndpointConfig& cfg) {
         }
     }
 
-    std::lock_guard<std::mutex> lock(contexts_mu_);
-    auto it = contexts_.find(norm_id);
     std::shared_ptr<InstContext> ctx;
-    if (it != contexts_.end()) {
-        ctx = it->second;
-    } else {
-        ctx = std::make_shared<InstContext>();
-        ctx->inst_id = norm_id;
-        ctx->is_global = (norm_id == "GLOBAL");
-        contexts_[norm_id] = ctx;
-    }
-
     {
+        std::lock_guard<std::mutex> lock(contexts_mu_);
+        auto it = contexts_.find(norm_id);
+        if (it == contexts_.end()) {
+            ctx = std::make_shared<InstContext>();
+            ctx->inst_id = norm_id;
+            ctx->is_global = (norm_id == "GLOBAL");
+            contexts_[norm_id] = ctx;
+        } else {
+            ctx = it->second;
+        }
         std::lock_guard<std::mutex> st_lock(ctx->state_mu);
         ctx->physical_channels = cfg.physical_channels;
-        if (cfg.bound_port != 0) {
-            ctx->bound_port = cfg.bound_port;
-        }
+        if (cfg.bound_port != 0) ctx->bound_port = cfg.bound_port;
+        ctx->vsg_cfg.channels_explicit = !cfg.physical_channels.empty();
         if (!ctx->is_global && !cfg.physical_channels.empty()) {
             ctx->vsa_cfg.channels = cfg.physical_channels;
             ctx->vsg_cfg.channels = cfg.physical_channels;
         }
+    }
+    if (ctx->is_global && !cfg.physical_channels.empty()) {
+        VsgConfigPatch p;
+        p.channels = cfg.physical_channels;
+        p.channels_explicit = true;
+        engine_.patch_vsg_config(p);
     }
     return {};
 }
 
 bool ScpiRouter::has_inst(std::string_view inst_id) const {
     const std::string norm_id = to_upper(trim(inst_id));
-    if (norm_id.empty()) return true;
+    if (norm_id.empty()) return false;
     std::lock_guard<std::mutex> lock(contexts_mu_);
-    return contexts_.find(norm_id) != contexts_.end();
+    return contexts_.contains(norm_id);
 }
 
 std::vector<InstEndpointConfig> ScpiRouter::list_inst_endpoints() const {
@@ -90,22 +119,17 @@ std::vector<InstEndpointConfig> ScpiRouter::list_inst_endpoints() const {
 
 std::shared_ptr<ScpiRouter::InstContext> ScpiRouter::resolve_context(
     std::string_view inst_id) const {
+    if (inst_id.empty()) return global_ctx_;
     const std::string norm_id = to_upper(trim(inst_id));
-    if (norm_id.empty() || norm_id == "GLOBAL") {
-        return global_ctx_;
-    }
+    if (norm_id == "GLOBAL") return global_ctx_;
+    if (norm_id.empty()) return nullptr;
     std::lock_guard<std::mutex> lock(contexts_mu_);
-    auto it = contexts_.find(norm_id);
-    if (it != contexts_.end()) {
-        return it->second;
-    }
-    return global_ctx_;
+    const auto it = contexts_.find(norm_id);
+    return (it != contexts_.end()) ? it->second : nullptr;
 }
 
 VsaConfig ScpiRouter::get_vsa_config(const InstContext& ctx) const {
-    if (ctx.is_global) {
-        return engine_.vsa_config();
-    }
+    if (ctx.is_global) return engine_.vsa_config();
     std::lock_guard<std::mutex> lock(ctx.state_mu);
     return ctx.vsa_cfg;
 }
@@ -121,9 +145,7 @@ void ScpiRouter::patch_vsa_config(InstContext& ctx, const VsaConfigPatch& patch)
 }
 
 VsgConfig ScpiRouter::get_vsg_config(const InstContext& ctx) const {
-    if (ctx.is_global) {
-        return engine_.vsg_config();
-    }
+    if (ctx.is_global) return engine_.vsg_config();
     std::lock_guard<std::mutex> lock(ctx.state_mu);
     return ctx.vsg_cfg;
 }
@@ -140,11 +162,25 @@ void ScpiRouter::patch_vsg_config(InstContext& ctx, const VsgConfigPatch& patch)
 std::string ScpiRouter::effective_fixture(const InstContext& ctx) const {
     if (!ctx.is_global) {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
-        if (!ctx.fixture_id.empty()) {
-            return ctx.fixture_id;
-        }
+        if (!ctx.fixture_id.empty()) return ctx.fixture_id;
     }
     return engine_.active_fixture();
+}
+
+std::string ScpiRouter::format_inst_summary(const InstContext& ctx) const {
+    std::vector<std::size_t> chs;
+    std::uint16_t port = 0;
+    if (ctx.is_global) {
+        chs = engine_.vsa_config().channels;
+        std::lock_guard<std::mutex> lock(ctx.state_mu);
+        port = ctx.bound_port;
+    } else {
+        std::lock_guard<std::mutex> lock(ctx.state_mu);
+        chs = ctx.physical_channels;
+        port = ctx.bound_port;
+    }
+    return ctx.inst_id + ",ch=" + detail::format_channels_plus(chs) + ",port=" +
+           std::to_string(port) + ",fixture=" + effective_fixture(ctx);
 }
 
 Result<std::vector<std::size_t>> ScpiRouter::resolve_inst_channels(
@@ -162,7 +198,6 @@ Result<std::vector<std::size_t>> ScpiRouter::resolve_inst_channels(
         std::lock_guard<std::mutex> lock(ctx.state_mu);
         allowed = ctx.physical_channels;
     }
-
     if (ctx.is_global || allowed.empty()) {
         for (std::size_t ch : requested) {
             if (ch >= hw_max) {
@@ -200,59 +235,111 @@ Result<std::vector<std::size_t>> ScpiRouter::resolve_inst_channels(
     return mapped;
 }
 
+bool ScpiRouter::resolve_cal_channel_arg(InstContext& ctx,
+                                         std::string_view raw_arg,
+                                         bool is_tx,
+                                         const char* cmd_label,
+                                         std::size_t& ch_out) {
+    const auto parsed = parse_int(raw_arg);
+    if (!parsed) {
+        push_error(ctx, -104, std::string("Invalid channel index in ") + cmd_label);
+        return false;
+    }
+    if (*parsed < 0) {
+        push_error(ctx, -222, std::string("Channel index out of range in ") + cmd_label);
+        return false;
+    }
+    auto mapped = resolve_inst_channels(ctx, {static_cast<std::size_t>(*parsed)}, is_tx);
+    if (!mapped) {
+        push_error(ctx, -222, mapped.error().message);
+        return false;
+    }
+    ch_out = (*mapped)[0];
+    return true;
+}
+
 std::shared_ptr<const MeasurementResult> ScpiRouter::get_last_result_ptr(
     const InstContext& ctx,
     const std::string& std_prefix) const {
-    if (ctx.is_global) {
-        return engine_.last_result_ptr(std_prefix);
-    }
+    if (ctx.is_global) return engine_.last_result_ptr(std_prefix);
     const std::string key = to_upper(std_prefix);
     std::lock_guard<std::mutex> lock(ctx.state_mu);
-    auto it = ctx.last_results.find(key);
-    if (it != ctx.last_results.end()) {
-        return it->second;
-    }
-    return nullptr;
+    const auto it = ctx.last_results.find(key);
+    return (it != ctx.last_results.end()) ? it->second : nullptr;
 }
 
-namespace {
-
-thread_local bool g_suppress_error_queue_push = false;
-
-struct ScopedErrorQueueSuppressor {
-    bool prev;
-    ScopedErrorQueueSuppressor() noexcept : prev(g_suppress_error_queue_push) {
-        g_suppress_error_queue_push = true;
-    }
-    ~ScopedErrorQueueSuppressor() noexcept { g_suppress_error_queue_push = prev; }
-};
-
-} // namespace
-
 void ScpiRouter::push_error(InstContext& ctx, int scpi_code, const std::string& msg) {
-    if (g_suppress_error_queue_push) {
-        return;
-    }
+    if (g_suppress_error_queue_push) return;
     AsyncLogger::global().log(LogLevel::Warn, "SCPI_ERR",
                               "[" + ctx.inst_id + "] " + std::to_string(scpi_code) + ": " + msg);
     std::string clean = msg;
     for (char& c : clean) {
         if (c == '"') c = '\'';
     }
+    std::string entry = std::to_string(scpi_code) + ",\"" + clean + "\"";
+    if (!g_line_last_pushed_error.empty() && g_line_last_pushed_error == entry) {
+        return;
+    }
+    g_line_last_pushed_error = entry;
     std::lock_guard<std::mutex> lock(ctx.err_mu);
+    ctx.esr = static_cast<std::uint8_t>(ctx.esr | scpi_error_to_esr_bit(scpi_code));
     if (ctx.error_queue.size() < 64) {
-        ctx.error_queue.push_back(std::to_string(scpi_code) + ",\"" + clean + "\"");
+        ctx.error_queue.push_back(std::move(entry));
     }
 }
 
 std::string ScpiRouter::pop_error(InstContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.err_mu);
-    if (ctx.error_queue.empty()) {
-        return "0,\"No error\"";
-    }
+    if (ctx.error_queue.empty()) return "0,\"No error\"";
     std::string front = std::move(ctx.error_queue.front());
     ctx.error_queue.pop_front();
     return front;
+}
+
+Result<void> ScpiRouter::clear_inst_errors(std::string_view inst_id) {
+    auto ctx = resolve_context(inst_id);
+    if (!ctx) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Unknown INST context: " + std::string(inst_id));
+    }
+    {
+        std::lock_guard<std::mutex> lock(ctx->err_mu);
+        ctx->error_queue.clear();
+    }
+    notify_change("errors", ctx->inst_id);
+    return {};
+}
+
+Result<void> ScpiRouter::reset_inst(std::string_view inst_id) {
+    if (!resolve_context(inst_id)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Unknown INST context: " + std::string(inst_id));
+    }
+    (void)execute_line("*RST", inst_id);
+    return {};
+}
+
+Result<void> ScpiRouter::emergency_stop_all_rf() {
+    std::vector<std::shared_ptr<InstContext>> all_ctxs;
+    {
+        std::lock_guard<std::mutex> lock(contexts_mu_);
+        all_ctxs.reserve(contexts_.size());
+        for (const auto& [_, c] : contexts_) all_ctxs.push_back(c);
+    }
+    for (auto& c : all_ctxs) {
+        std::lock_guard<std::mutex> st(c->state_mu);
+        ++c->tx_stop_seq;
+        c->vsg_cfg.playing = false;
+        c->cal_vsg_cw_active = false;
+        c->cal_vsg_cw_tone_offset_hz = 0.0;
+        c->cal_vsg_cw_gain_override_db.reset();
+        c->active_tx_channels.clear();
+        c->active_tx_standard.clear();
+        c->active_tx_params.clear();
+    }
+    auto r = engine_.stop_tx();
+    notify_change("rf_emergency_stop", "GLOBAL");
+    return r;
 }
 
 std::optional<std::string> ScpiRouter::execute_line(std::string_view line) {
@@ -261,76 +348,65 @@ std::optional<std::string> ScpiRouter::execute_line(std::string_view line) {
 
 std::optional<std::string> ScpiRouter::execute_read_only_line(std::string_view line,
                                                               std::string_view inst_id) {
-    if (!is_read_only_line(line)) {
-        return std::nullopt;
-    }
+    if (!is_read_only_line(line)) return std::nullopt;
     ScopedErrorQueueSuppressor guard;
     return execute_line(line, inst_id);
+}
+
+void ScpiRouter::dispatch_resolved_command(InstContext& ctx,
+                                           const ScpiCommand& resolved,
+                                           std::vector<std::string>& responses,
+                                           bool& mutated) {
+    if (resolved.syntax_error) {
+        push_error(ctx, -102,
+                   resolved.error_detail.empty() ? "SCPI syntax error" : resolved.error_detail);
+        if (resolved.is_query) responses.emplace_back("ERROR");
+        return;
+    }
+    if (!resolved.is_query) mutated = true;
+    try {
+        std::optional<std::string> out;
+        const bool handled =
+            handle_system_and_hw(ctx, resolved, out) || handle_route(ctx, resolved, out) ||
+            handle_calibration(ctx, resolved, out) || handle_vsa(ctx, resolved, out) ||
+            handle_vsg(ctx, resolved, out) || handle_standard(ctx, resolved, out) ||
+            handle_fetch(ctx, resolved, out);
+        if (handled) {
+            if (resolved.is_query && !out) {
+                push_error(ctx, -113, "Command is not a query: " + resolved.header_nodes[0]);
+                responses.emplace_back("ERROR");
+            } else if (out) {
+                responses.push_back(std::move(*out));
+            }
+        } else {
+            push_error(ctx, -113, "Undefined SCPI header: " + resolved.header_nodes[0]);
+            if (resolved.is_query) responses.emplace_back("ERROR");
+        }
+    } catch (const std::exception& ex) {
+        push_error(ctx, -200, std::string("Execution error: ") + ex.what());
+        if (resolved.is_query) responses.emplace_back("ERROR");
+    }
 }
 
 std::optional<std::string> ScpiRouter::execute_line(std::string_view line,
                                                     std::string_view inst_id) {
     auto ctx = resolve_context(inst_id);
+    if (!ctx) return std::nullopt;
     if (!g_suppress_error_queue_push) {
         AsyncLogger::global().log(LogLevel::Info, "SCPI_RX",
                                   "[" + ctx->inst_id + "] " + std::string(line));
     }
     const auto cmds = ScpiParser::resolve_compound_commands(ScpiParser::parse_line(line));
-    if (cmds.empty()) {
-        return std::nullopt;
-    }
+    if (cmds.empty()) return std::nullopt;
 
-    auto try_dispatch = [&](const ScpiCommand& c, std::optional<std::string>& out) -> bool {
-        return handle_system_and_hw(*ctx, c, out) || handle_route(*ctx, c, out) ||
-               handle_calibration(*ctx, c, out) || handle_vsa(*ctx, c, out) ||
-               handle_vsg(*ctx, c, out) || handle_standard(*ctx, c, out) ||
-               handle_fetch(*ctx, c, out);
-    };
-
+    ScopedLineErrorDeduper dedup_guard;
     std::vector<std::string> responses;
     bool mutated = false;
     for (const auto& resolved : cmds) {
-        if (resolved.syntax_error) {
-            push_error(*ctx, -102,
-                       resolved.error_detail.empty() ? "SCPI syntax error" : resolved.error_detail);
-            if (resolved.is_query) {
-                responses.emplace_back("ERROR");
-            }
-            continue;
-        }
-        if (!resolved.is_query) {
-            mutated = true;
-        }
-        try {
-            std::optional<std::string> out;
-            if (try_dispatch(resolved, out)) {
-                if (resolved.is_query && !out) {
-                    push_error(*ctx, -113,
-                               "Command is not a query: " + resolved.header_nodes[0]);
-                    responses.emplace_back("ERROR");
-                } else if (out) {
-                    responses.push_back(std::move(*out));
-                }
-            } else {
-                push_error(*ctx, -113, "Undefined SCPI header: " + resolved.header_nodes[0]);
-                if (resolved.is_query) {
-                    responses.emplace_back("ERROR");
-                }
-            }
-        } catch (const std::exception& ex) {
-            push_error(*ctx, -200, std::string("Execution error: ") + ex.what());
-            if (resolved.is_query) {
-                responses.emplace_back("ERROR");
-            }
-        }
+        dispatch_resolved_command(*ctx, resolved, responses, mutated);
     }
-    if (mutated && !g_suppress_error_queue_push) {
-        notify_change("state", ctx->inst_id);
-    }
-
-    if (responses.empty()) {
-        return std::nullopt;
-    }
+    if (mutated && !g_suppress_error_queue_push) notify_change("state", ctx->inst_id);
+    if (responses.empty()) return std::nullopt;
     std::ostringstream oss;
     for (std::size_t i = 0; i < responses.size(); ++i) {
         if (i > 0) oss << ';';
@@ -338,6 +414,5 @@ std::optional<std::string> ScpiRouter::execute_line(std::string_view line,
     }
     return oss.str();
 }
-
 
 } // namespace astrolabe::scpi

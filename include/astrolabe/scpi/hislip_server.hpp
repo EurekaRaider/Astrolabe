@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace astrolabe::scpi {
@@ -33,16 +34,55 @@ public:
     void set_handshake_timeout_ms(int timeout_ms) noexcept;
 
 private:
+    enum class ChannelRole : std::uint8_t {
+        Uninitialized,
+        Sync,
+        Async,
+    };
+
     struct SessionState;
 
     void handle_client(std::intptr_t client_fd, const std::atomic<bool>& running);
+    void release_bound_session(ChannelRole& role,
+                               std::uint16_t& bound_sid,
+                               std::shared_ptr<SessionState>& sess) noexcept;
     void release_session_locks_locked(std::uint16_t sid) noexcept;
+    [[nodiscard]] bool has_lock_access_locked(std::uint16_t sid) const noexcept;
+    [[nodiscard]] bool wait_for_lock_access(std::uint16_t sid,
+                                            const SessionState& sess,
+                                            const std::atomic<bool>& running);
     [[nodiscard]] std::uint8_t handle_lock_request(std::uint16_t sid,
                                                    std::uint8_t ctrl,
                                                    std::uint32_t timeout_ms,
                                                    const std::string& key,
                                                    const SessionState& sess,
                                                    const std::atomic<bool>& running);
+
+    [[nodiscard]] bool handle_initialize_msg(std::intptr_t client_fd,
+                                             std::string_view payload,
+                                             ChannelRole& role,
+                                             std::uint16_t& bound_sid,
+                                             std::shared_ptr<SessionState>& sess);
+    [[nodiscard]] bool handle_async_initialize_msg(std::intptr_t client_fd,
+                                                   std::uint32_t param,
+                                                   ChannelRole& role,
+                                                   std::uint16_t& bound_sid,
+                                                   std::shared_ptr<SessionState>& sess);
+    [[nodiscard]] bool handle_async_control_msg(std::intptr_t client_fd,
+                                                std::uint8_t msg_type,
+                                                std::uint8_t ctrl,
+                                                std::uint32_t param,
+                                                const std::string& payload,
+                                                std::uint16_t bound_sid,
+                                                SessionState& sess,
+                                                const std::atomic<bool>& running);
+    [[nodiscard]] bool handle_sync_data_msg(std::intptr_t client_fd,
+                                            std::uint8_t msg_type,
+                                            std::uint32_t param,
+                                            const std::string& payload,
+                                            std::uint16_t bound_sid,
+                                            SessionState& sess,
+                                            const std::atomic<bool>& running);
 
     ScpiRouter& router_;
     std::atomic<std::uint16_t> next_session_id_{1}; // Relaxed atomic session ID generator.
