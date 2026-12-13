@@ -78,13 +78,12 @@ struct SemEvalResult {
                                               double channel_bw_hz,
                                               std::span<const SemLimitSegment> segments) noexcept;
 
-// Build display-ready SEM limit segments normalized to `trace.rbw_hz` across lower shoulder,
-// in-band reference cap, and upper shoulder for direct PSD overlay in UI/reports.
+// Build display-ready out-of-band SEM limit segments normalized to `trace.rbw_hz` across lower
+// and upper shoulders for direct PSD overlay in UI/reports (in-band span left open per 3GPP).
 [[nodiscard]] std::vector<SpectrumMaskSegment> build_3gpp_sem_mask_overlay(
     const SpectrumTrace& trace,
     double center_freq_hz,
     double channel_bw_hz,
-    double ref_power_dbm,
     std::span<const SemLimitSegment> segments);
 
 // Compute per-RB relative power (dBc relative to mean allocated RB power) and allocation flags.

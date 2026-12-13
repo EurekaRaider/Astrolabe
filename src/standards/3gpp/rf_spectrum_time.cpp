@@ -85,29 +85,6 @@ void eval_sem_single_side(const SpectrumTrace& trace,
     }
 }
 
-[[nodiscard]] double compute_inband_mask_cap_dbm(const SpectrumTrace& trace,
-                                                 double lower_edge_hz,
-                                                 double upper_edge_hz,
-                                                 double channel_bw_hz,
-                                                 double safe_ref_dbm,
-                                                 double eff_rbw_hz) noexcept {
-    double inband_peak_dbm =
-        safe_ref_dbm + 10.0 * std::log10(eff_rbw_hz / std::max(1.0, 0.9 * channel_bw_hz));
-    if (!trace.power_dbm.empty() && std::isfinite(trace.start_freq_hz) &&
-        std::isfinite(trace.bin_spacing_hz) && trace.bin_spacing_hz > 0.0) {
-        for (std::size_t i = 0; i < trace.power_dbm.size(); ++i) {
-            const double f_hz =
-                trace.start_freq_hz + static_cast<double>(i) * trace.bin_spacing_hz;
-            if (f_hz >= lower_edge_hz && f_hz <= upper_edge_hz &&
-                std::isfinite(trace.power_dbm[i])) {
-                inband_peak_dbm =
-                    std::max(inband_peak_dbm, static_cast<double>(trace.power_dbm[i]));
-            }
-        }
-    }
-    return inband_peak_dbm + 3.0;
-}
-
 } // namespace
 
 Result<SpectrumTrace> build_burst_spectrum_trace(std::span<const ComplexF> iq,
@@ -289,7 +266,6 @@ std::vector<SpectrumMaskSegment> build_3gpp_sem_mask_overlay(
     const SpectrumTrace& trace,
     double center_freq_hz,
     double channel_bw_hz,
-    double ref_power_dbm,
     std::span<const SemLimitSegment> segments) {
     if (segments.empty() || !std::isfinite(center_freq_hz) || !std::isfinite(channel_bw_hz) ||
         !(channel_bw_hz > 0.0)) {
@@ -303,12 +279,11 @@ std::vector<SpectrumMaskSegment> build_3gpp_sem_mask_overlay(
                    : 100e3);
     const double lower_edge_hz = center_freq_hz - 0.5 * channel_bw_hz;
     const double upper_edge_hz = center_freq_hz + 0.5 * channel_bw_hz;
-    const double safe_ref_dbm = std::isfinite(ref_power_dbm) ? ref_power_dbm : -30.0;
-    const double inband_cap_dbm = compute_inband_mask_cap_dbm(
-        trace, lower_edge_hz, upper_edge_hz, channel_bw_hz, safe_ref_dbm, eff_rbw_hz);
 
+    // 3GPP TS 36.521-1 / TS 38.521-1 SEM defines absolute out-of-band limits only; leaving the
+    // in-band span open avoids drawing an inverted "U" cap below the shoulders at low TX power.
     std::vector<SpectrumMaskSegment> out;
-    out.reserve(segments.size() * 2 + 1);
+    out.reserve(segments.size() * 2);
     for (std::size_t k = segments.size(); k > 0; --k) {
         const auto& seg = segments[k - 1];
         const double corr_db = 10.0 * std::log10(eff_rbw_hz / std::max(1.0, seg.meas_bw_hz));
@@ -317,7 +292,6 @@ std::vector<SpectrumMaskSegment> build_3gpp_sem_mask_overlay(
                                           seg.stop_limit_dbm + corr_db,
                                           seg.start_limit_dbm + corr_db});
     }
-    out.push_back(SpectrumMaskSegment{lower_edge_hz, upper_edge_hz, inband_cap_dbm, inband_cap_dbm});
     for (const auto& seg : segments) {
         const double corr_db = 10.0 * std::log10(eff_rbw_hz / std::max(1.0, seg.meas_bw_hz));
         out.push_back(SpectrumMaskSegment{upper_edge_hz + seg.start_offset_hz,

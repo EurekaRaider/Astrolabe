@@ -289,7 +289,7 @@ struct NrPuschRfSummary {
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
     res.hw_gain_db = meta.hw_gain_db;
     spec_tr.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
-        spec_tr, meta.center_freq_hz, cfg.grid.bw_hz(), rf.sem.reference_power_dbm, rf.sem_segs);
+        spec_tr, meta.center_freq_hz, cfg.grid.bw_hz(), rf.sem_segs);
     res.spectrum = std::move(spec_tr);
     res.constellation = std::move(evm.equalized_data_symbols);
     res.rb_profile = threegpp::build_rb_power_profile(

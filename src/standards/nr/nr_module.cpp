@@ -405,7 +405,7 @@ Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& 
     res.spectrum = trace;
     if (eval.evaluated_points > 0) {
         res.spectrum.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
-            res.spectrum, center_freq_hz, spec->bw_mhz * 1e6, eval.reference_power_dbm, segs);
+            res.spectrum, center_freq_hz, spec->bw_mhz * 1e6, segs);
     }
     res.metrics = {
         MetricEntry{"MASK_PASS", eval.pass ? 1.0 : 0.0, ""},

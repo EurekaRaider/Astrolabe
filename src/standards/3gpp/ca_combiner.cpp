@@ -306,8 +306,7 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
         sem.worst_margin_db = -999.0;
     }
     tr_res->mask_segments = build_3gpp_sem_mask_overlay(
-        *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, sem.reference_power_dbm,
-        agg_sem_segments);
+        *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, agg_sem_segments);
 
     const bool aclr_ok = !aclr.available || (aclr.worst_adj_dbc <= aclr_limit_dbc);
     const double p0_dbm = metric_or_default(cc0, "POWER_RMS", p_rms_dbm - 3.0);

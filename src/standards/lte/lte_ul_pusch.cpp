@@ -197,7 +197,7 @@ struct PuschRfEval {
         rf.sem.worst_margin_db = -999.0;
     }
     spec_tr.mask_segments = threegpp::build_3gpp_sem_mask_overlay(
-        spec_tr, meta.center_freq_hz, cfg.bw.bw_hz(), rf.sem.reference_power_dbm, sem_segs);
+        spec_tr, meta.center_freq_hz, cfg.bw.bw_hz(), sem_segs);
     rf.inband = threegpp::evaluate_inband_emissions(raw_grid, cfg.rb_start, cfg.rb_num);
     if (cfg.duplex == LteDuplex::Tdd) {
         rf.tdd_mask = threegpp::evaluate_tdd_on_off_mask(spec_iq, spec_fs_hz, -50.0);

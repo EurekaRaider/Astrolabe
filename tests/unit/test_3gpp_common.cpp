@@ -273,18 +273,29 @@ TEST(ThreeGppCommonTest, SemFailClosedNanAndExtremeBounds) {
     const auto aclr_nan = evaluate_3gpp_aclr(aclr_nan_spec, 1950e6, aclr_spec);
     EXPECT_TRUE(aclr_nan.available && aclr_nan.worst_adj_dbc > 0.0);
 
-    // 5. SEM overlay segments finite and symmetric
+    // 5. SEM overlay segments finite, symmetric, and strictly out-of-band (no synthetic in-band cap)
     SpectrumTrace ref_spec;
     ref_spec.start_freq_hz = 3400e6;
     ref_spec.bin_spacing_hz = 100e3;
     ref_spec.rbw_hz = 100e3;
     ref_spec.power_dbm.assign(2000, -60.0f);
-    const auto mask_segs = build_3gpp_sem_mask_overlay(ref_spec, 3500e6, 100.0e6, -10.0, segs);
-    EXPECT_GE(mask_segs.size(), 6u);
-    for (const auto& s : mask_segs) {
+    const auto mask_segs = build_3gpp_sem_mask_overlay(ref_spec, 3500e6, 100.0e6, segs);
+    ASSERT_EQ(mask_segs.size(), 6u);
+    const double lo_edge_hz = 3450e6;
+    const double hi_edge_hz = 3550e6;
+    for (std::size_t i = 0; i < mask_segs.size(); ++i) {
+        const auto& s = mask_segs[i];
         EXPECT_TRUE(std::isfinite(s.start_freq_hz) && std::isfinite(s.stop_freq_hz));
         EXPECT_TRUE(std::isfinite(s.start_limit_dbm) && std::isfinite(s.stop_limit_dbm));
+        EXPECT_LT(s.start_freq_hz, s.stop_freq_hz);
+        // Must never span into the in-band carrier interior (lo_edge_hz, hi_edge_hz)
+        EXPECT_TRUE(s.stop_freq_hz <= lo_edge_hz + 1.0 || s.start_freq_hz >= hi_edge_hz - 1.0);
     }
+    EXPECT_DOUBLE_EQ(mask_segs[2].stop_freq_hz, lo_edge_hz);
+    EXPECT_DOUBLE_EQ(mask_segs[3].start_freq_hz, hi_edge_hz);
+    // Outward limits on upper shoulder must be monotonically non-increasing
+    EXPECT_GE(mask_segs[3].start_limit_dbm, mask_segs[4].start_limit_dbm);
+    EXPECT_GE(mask_segs[4].start_limit_dbm, mask_segs[5].start_limit_dbm);
 }
 
 TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {

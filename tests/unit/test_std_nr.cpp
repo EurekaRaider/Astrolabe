@@ -318,6 +318,30 @@ TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrier
         EXPECT_TRUE(ca_res->pass);
         EXPECT_LT(ASTROLABE_EXPECT_METRIC(ca_res, "EVM_RMS_PCT"), 1.5);
     }
+
+    // 4. 100 MHz PUSCH SEM overlay must omit the in-band span and step monotonically down outward
+    {
+        ParameterMap nr100{{"preset", "UL_CP_256QAM"}};
+        auto wf100 = gen->generate(nr100);
+        ASSERT_TRUE(wf100.has_value()) << wf100.error().message;
+        auto r100 = demod->analyze(make_burst(*wf100, -13.0), nr100);
+        ASSERT_TRUE(r100.has_value()) << r100.error().message;
+        const auto& segs = r100->spectrum.mask_segments;
+        ASSERT_EQ(segs.size(), 8u);
+        const double fc_hz = r100->center_freq_hz;
+        const double lo_edge_hz = fc_hz - 50.0e6;
+        const double hi_edge_hz = fc_hz + 50.0e6;
+        for (const auto& s : segs) {
+            EXPECT_TRUE(s.stop_freq_hz <= lo_edge_hz + 1.0 || s.start_freq_hz >= hi_edge_hz - 1.0);
+        }
+        // Lower shoulder rises toward carrier edge; upper shoulder falls away from carrier edge
+        for (std::size_t i = 0; i < 3; ++i) {
+            EXPECT_LE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm + 1e-6);
+        }
+        for (std::size_t i = 4; i < 7; ++i) {
+            EXPECT_GE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm - 1e-6);
+        }
+    }
 }
 
 } // namespace

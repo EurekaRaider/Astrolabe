@@ -269,8 +269,19 @@
     const tr = (res && res.traces) || {};
     const segs = Array.isArray(tr.mask_segments) ? tr.mask_segments : [];
     const fc = Number(res && res.center_freq_hz);
-    const cap = segs.find((s) => Number.isFinite(fc) && s.f0 < fc && s.f1 > fc && Math.abs(s.l0 - s.l1) < 1e-3);
-    if (cap && cap.f1 > cap.f0) return cap.f1 - cap.f0;
+    if (Number.isFinite(fc) && segs.length > 0) {
+      const cap = segs.find((s) => s.f0 < fc && s.f1 > fc && Math.abs(s.l0 - s.l1) < 1e-3);
+      if (cap && cap.f1 > cap.f0) return cap.f1 - cap.f0;
+      let loEdge = -Infinity;
+      let hiEdge = Infinity;
+      for (const s of segs) {
+        if (Number.isFinite(s.f1) && s.f1 <= fc && s.f1 > loEdge) loEdge = s.f1;
+        if (Number.isFinite(s.f0) && s.f0 >= fc && s.f0 < hiEdge) hiEdge = s.f0;
+      }
+      if (Number.isFinite(loEdge) && Number.isFinite(hiEdge) && hiEdge > loEdge) {
+        return hiEdge - loEdge;
+      }
+    }
     const rbp = tr.rb_profile;
     if (rbp && rbp.total_rb > 0 && rbp.scs_khz > 0) return (rbp.total_rb * 12 * rbp.scs_khz * 1e3) / 0.92;
     return metricVal(res, 'OBW_HZ') || 20e6;
