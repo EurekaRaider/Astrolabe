@@ -5,17 +5,44 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Astrolabe System Architecture</title>
   <style>
-    :root { color-scheme: light dark; }
+    :root { color-scheme: light dark; --page: #eef1f5; --ink: #344054; --btn: #ffffff; --btn-border: #d5dce8; }
+    :root[data-theme="dark"] { --page: #05070b; --ink: #c3ccd8; --btn: #151b23; --btn-border: #2f3845; }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 32px 16px; background: #e8ebf0; }
-    @media (prefers-color-scheme: dark) { body { background: #05070b; } }
-    main { max-width: 1480px; margin: 0 auto; overflow-x: auto; }
+    body { margin: 0; padding: 24px 16px 40px; background: var(--page); color: var(--ink);
+           font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    main { max-width: 1280px; margin: 0 auto; overflow-x: auto; }
+    nav { display: flex; gap: 8px; justify-content: flex-end; margin-bottom: 12px; }
+    button, a.btn { border: 1px solid var(--btn-border); background: var(--btn); color: inherit; font: inherit;
+                    padding: 6px 12px; border-radius: 999px; cursor: pointer; text-decoration: none; }
+    button[aria-pressed="true"] { border-color: #c9a64a; }
     img { display: block; width: 100%; min-width: 960px; height: auto; }
   </style>
 </head>
 <body>
   <main>
-    <img src="astrolabe-architecture.svg" alt="Astrolabe System Architecture" width="1480" height="1080">
+    <nav aria-label="Diagram theme">
+      <button type="button" data-theme="light">Light</button>
+      <button type="button" data-theme="dark">Dark</button>
+      <a class="btn" id="open-svg" href="astrolabe-architecture.svg">Open SVG</a>
+    </nav>
+    <img id="diagram" src="astrolabe-architecture.svg" alt="Astrolabe system architecture" width="1280" height="1100">
   </main>
+  <script>
+    // Follows the OS theme until the reader picks one explicitly.
+    const files = { light: 'astrolabe-architecture.svg', dark: 'astrolabe-architecture-dark.svg' };
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    function apply(theme) {
+      document.documentElement.dataset.theme = theme;
+      document.getElementById('diagram').src = files[theme];
+      document.getElementById('open-svg').href = files[theme];
+      document.querySelectorAll('button[data-theme]').forEach((b) =>
+        b.setAttribute('aria-pressed', String(b.dataset.theme === theme)));
+    }
+    let picked = null;
+    document.querySelectorAll('button[data-theme]').forEach((b) =>
+      b.addEventListener('click', () => { picked = b.dataset.theme; apply(picked); }));
+    media.addEventListener('change', () => { if (!picked) apply(media.matches ? 'dark' : 'light'); });
+    apply(media.matches ? 'dark' : 'light');
+  </script>
 </body>
 </html>

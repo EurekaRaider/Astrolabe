@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="424" viewBox="0 0 880 424" role="img" aria-labelledby="t d">
+<title id="t">Astrolabe demodulation latency</title>
+<desc id="d">Single-capture loopback demodulation latency on Apple Silicon, from under 0.1 ms (GPRF) to 10.79 ms (5G NR 100 MHz 256-QAM).</desc>
+<style>.h{font:600 17px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6edf3}.s{font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#9198a1}.l{font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6edf3}.v{font:600 13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#e6edf3}.g{stroke:#8c959f;stroke-opacity:.25}</style>
+<defs><linearGradient id="bar" x1="0" x2="1"><stop offset="0" stop-color="#c9a64a"/><stop offset="1" stop-color="#e0734f"/></linearGradient></defs>
+<text class="h" x="0" y="24">Measured demodulation latency</text>
+<text class="s" x="0" y="44">Apple Silicon · ARM64 NEON + FFTW3 / vDSP · single-capture loopback · lower is better</text>
+<line class="g" x1="250.0" y1="58" x2="250.0" y2="384"/>
+<text class="s" x="250.0" y="402" text-anchor="middle">0 ms</text>
+<line class="g" x1="333.3" y1="58" x2="333.3" y2="384"/>
+<text class="s" x="333.3" y="402" text-anchor="middle">2 ms</text>
+<line class="g" x1="416.7" y1="58" x2="416.7" y2="384"/>
+<text class="s" x="416.7" y="402" text-anchor="middle">4 ms</text>
+<line class="g" x1="500.0" y1="58" x2="500.0" y2="384"/>
+<text class="s" x="500.0" y="402" text-anchor="middle">6 ms</text>
+<line class="g" x1="583.3" y1="58" x2="583.3" y2="384"/>
+<text class="s" x="583.3" y="402" text-anchor="middle">8 ms</text>
+<line class="g" x1="666.7" y1="58" x2="666.7" y2="384"/>
+<text class="s" x="666.7" y="402" text-anchor="middle">10 ms</text>
+<line class="g" x1="750.0" y1="58" x2="750.0" y2="384"/>
+<text class="s" x="750.0" y="402" text-anchor="middle">12 ms</text>
+<text class="l" x="0" y="80">GPRF</text>
+<text class="s" x="0" y="95">CW / multi-tone power</text>
+<rect x="250" y="72" width="4.2" height="18" rx="4" fill="url(#bar)" fill-opacity=".55"/>
+<text class="v" x="262.2" y="86">&lt; 0.1 ms</text>
+<text class="l" x="0" y="120">Zigbee</text>
+<text class="s" x="0" y="135">O-QPSK · C-ABI plugin</text>
+<rect x="250" y="112" width="8.3" height="18" rx="4" fill="url(#bar)" fill-opacity=".55"/>
+<text class="v" x="266.3" y="126">&lt; 0.2 ms</text>
+<text class="l" x="0" y="160">Wi-Fi 6</text>
+<text class="s" x="0" y="175">11ax · 20 MHz</text>
+<rect x="250" y="152" width="10.4" height="18" rx="4" fill="url(#bar)"/>
+<text class="v" x="268.4" y="166">0.25 ms</text>
+<text class="l" x="0" y="200">Bluetooth</text>
+<text class="s" x="0" y="215">BR / EDR / BLE</text>
+<rect x="250" y="192" width="20.8" height="18" rx="4" fill="url(#bar)" fill-opacity=".55"/>
+<text class="v" x="278.8" y="206">&lt; 0.5 ms</text>
+<text class="l" x="0" y="240">5G NR FR1</text>
+<text class="s" x="0" y="255">20 MHz PUSCH</text>
+<rect x="250" y="232" width="81.7" height="18" rx="4" fill="url(#bar)"/>
+<text class="v" x="339.7" y="246">1.96 ms</text>
+<text class="l" x="0" y="280">Wi-Fi 7</text>
+<text class="s" x="0" y="295">11be · 320 MHz · 4096-QAM</text>
+<rect x="250" y="272" width="112.9" height="18" rx="4" fill="url(#bar)"/>
+<text class="v" x="370.9" y="286">2.71 ms</text>
+<text class="l" x="0" y="320">LTE</text>
+<text class="s" x="0" y="335">20 MHz · 256-QAM</text>
+<rect x="250" y="312" width="158.3" height="18" rx="4" fill="url(#bar)"/>
+<text class="v" x="416.3" y="326">3.80 ms</text>
+<text class="l" x="0" y="360">5G NR FR1</text>
+<text class="s" x="0" y="375">100 MHz · 256-QAM</text>
+<rect x="250" y="352" width="449.6" height="18" rx="4" fill="url(#bar)"/>
+<text class="v" x="707.6" y="366">10.79 ms</text>
+</svg>

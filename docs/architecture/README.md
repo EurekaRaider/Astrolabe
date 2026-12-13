@@ -4,7 +4,12 @@
 
 `astrolabe-host` runs the full manufacturing RF test stack inside a single low-latency C++23 process (released under **GNU GPLv3**), controlled externally over **SCPI-1999** via Raw TCP Socket (`:5025`), **IVI-6.1 HiSLIP 1.1** (`:4880`), or the embedded offline **Web Console** (`:8080`, REST + SSE + binary traces). All built-in communication standards and external C-ABI standard plugins (`plugin_abi.h`) operate strictly above a calibrated baseband contract (`CalibratedIqBurst` in $\sqrt{\text{mW}}$ and unit-RMS `IdealBasebandWaveform`), keeping hardware drivers and hardware-specific calibration math completely decoupled from software DSP.
 
-![Astrolabe architecture](astrolabe-architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="astrolabe-architecture-dark.svg" />
+  <img src="astrolabe-architecture.svg" alt="Astrolabe architecture: clients connect over SCPI-1999, HiSLIP 1.1 and HTTP/SSE to astrolabe-host (Control & Web, Host Engine, Pure Standards, Hardware HAL), with a gold baseband gate between standards and hardware, station storage on the side, and astrolabe-wavegen for offline SigMF synthesis." />
+</picture>
+
+The diagram is generated: edit and re-run [`gen_architecture_svg.py`](gen_architecture_svg.py) to update both the light and dark variants.
 
 [Diagram viewer](astrolabe-architecture.html) · [Detailed design (English)](architecture_en.md) · [Detailed design (中文设计文档)](architecture_zh.md) · [Wireless Demodulation Theory (EN)](../theory/demodulation_theory_en.html) · [解调第一性原理 (中文)](../theory/demodulation_theory_zh.html) · [SCPI User Manual (EN)](../user-guide/scpi_manual_en.html) · [SCPI 指令手册 (中文)](../user-guide/scpi_manual_zh.html)
 
@@ -49,4 +54,4 @@
 - **Acyclic CMake DAG.** Pure standards (`astrolabe_std_*`) link **only** `astrolabe_core`, `astrolabe_plugin`, and `astrolabe_dsp`; they never include any HAL or calibration headers. Adding a new SDR front-end or a completely new calibration math model requires zero edits to any demodulator or generator.
 - **GNU GPLv3 + FFTW3 & optional UHD.** Released under `GPL-3.0-or-later`, Astrolabe links `libfftw3f` by default for SIMD FFTs across macOS, Linux, and Windows, while keeping Ettus `libuhd` optional (`-DASTROLABE_ENABLE_UHD=OFF` by default) so offline CI and development never require UHD drivers installed.
 - **Versioned pure-C plugin boundary.** External shared libraries loaded via `--plugins-dir` sit in Layer 03 (`Pure Standards`) and depend only on [`plugin_abi.h`](../../include/astrolabe/plugin/plugin_abi.h), keeping external cellular, IoT, or proprietary standards independent of C++ compiler ABI and host rebuilds.
-- **Sanitizers & deterministic lifecycle.** Every socket session, worker pool, logger thread, and VSG loop-playback thread is deterministically joined and verified across 12 CTest suites under `--preset tsan`, `--preset asan-ubsan`, and `--preset fallback-fft`, ensuring urgent `VSG:PLAY:STAT OFF` and HiSLIP `AsyncDeviceClear` commands stop RF output immediately without hangs or data races.
+- **Sanitizers & deterministic lifecycle.** Every socket session, worker pool, logger thread, and VSG loop-playback thread is deterministically joined and verified across 20 CTest suites (18 GoogleTest unit/loopback + 2 live Python E2E) under `--preset tsan`, `--preset asan-ubsan`, and `--preset fallback-fft`, ensuring urgent `VSG:PLAY:STAT OFF` and HiSLIP `AsyncDeviceClear` commands stop RF output immediately without hangs or data races.

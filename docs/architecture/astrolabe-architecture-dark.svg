@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1100" width="1280" height="1100" role="img" aria-labelledby="arch-title arch-desc">
+<title id="arch-title">Astrolabe system architecture</title>
+<desc id="arch-desc">ATE/VISA clients and a web browser connect over SCPI-1999, HiSLIP 1.1 and HTTP/SSE to astrolabe-host, a single process with four layers: Control and Web, Host Engine, Pure Standards (GPRF, Bluetooth, Wi-Fi 4-7, LTE, 5G NR FR1, C-ABI plugins), and Hardware HAL (Virtual USRP, Ettus UHD, hot calibration). A gold baseband gate between standards and hardware carries calibrated sqrt(mW) RX bursts and unit-RMS TX waveforms. Station storage holds SigMF waveforms, logs, plugins and the SQLite calibration database; astrolabe-wavegen synthesizes SigMF waveforms offline.</desc>
+<defs>
+<marker id="a-e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#6e7b8f"/></marker>
+<marker id="a-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 L0 5 L10 10 z" fill="#6e7b8f"/></marker>
+<marker id="a-gold-e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#d4b35a"/></marker>
+<marker id="a-gold-s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 L0 5 L10 10 z" fill="#d4b35a"/></marker>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#1b222c"/></pattern>
+</defs>
+<rect x="0.5" y="0.5" width="1279" height="1099" rx="20" fill="#0d1117" stroke="#232a35" stroke-width="1.0"/>
+<rect x="0.5" y="0.5" width="1279" height="1099" rx="20" fill="url(#dots)"/>
+<g transform="translate(40 26) scale(0.36)"><circle cx="64" cy="14" r="6" fill="none" stroke="#c9a64a" stroke-width="4"/><circle cx="64" cy="70" r="46" fill="#10213f" stroke="#c9a64a" stroke-width="5"/><circle cx="64" cy="70" r="34" fill="none" stroke="#c9a64a" stroke-width="2.5" stroke-opacity="0.7"/><circle cx="64" cy="59" r="20" fill="none" stroke="#c9a64a" stroke-width="3.5"/><g transform="rotate(-38 64 70)"><path fill="#c9a64a" d="M26 70 L36 65 L92 65 L102 70 L92 75 L36 75 Z"/></g><circle cx="64" cy="70" r="7" fill="#10213f" stroke="#c9a64a" stroke-width="3"/></g>
+<text x="96" y="60" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#e6edf3" text-anchor="start">Astrolabe</text>
+<line x1="238" y1="40" x2="238" y2="66" stroke="#232a35" stroke-width="1.5"/>
+<text x="254" y="59" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#8b949e" text-anchor="start">System architecture</text>
+<rect x="1098.88" y="38" width="141.12" height="26" rx="13" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="1169.44" y="55.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="middle">GPL-3.0-or-later</text>
+<rect x="962.4000000000001" y="38" width="126.48" height="26" rx="13" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="1025.64" y="55.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="middle">Zero GNU Radio</text>
+<rect x="891.8000000000001" y="38" width="60.6" height="26" rx="13" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="922.1" y="55.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="middle">C++23</text>
+<line x1="40" y1="88" x2="1240" y2="88" stroke="#232a35" stroke-width="1"/>
+<rect x="40" y="250" width="820" height="684" rx="16" fill="#10151d" stroke="#2c3646" stroke-width="1.0"/>
+<rect x="64" y="263" width="74" height="24" rx="6" fill="#26324c"/>
+<text x="101" y="279.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#f1d68b" text-anchor="middle">PROC 01</text>
+<text x="150" y="281" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#e6edf3" text-anchor="start">astrolabe-host</text>
+<text x="636.0" y="280" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#8b949e" text-anchor="middle">one low-latency process</text>
+<rect x="64" y="306" width="772" height="78" rx="12" fill="#161c25" stroke="#2a3340" stroke-width="1.0"/>
+<rect x="64" y="320" width="4" height="50" rx="2" fill="#6d95ff"/>
+<rect x="84" y="322" width="30" height="22" rx="6" fill="#6d95ff"/>
+<text x="99" y="337.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">01</text>
+<text x="124" y="338" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">Control &amp; Web</text>
+<text x="84" y="364" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">astrolabe_scpi · web</text>
+<rect x="260" y="322" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272" y="341" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Raw TCP</text>
+<text x="272" y="358" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">:5025 · INST&lt;n&gt;</text>
+<rect x="452" y="322" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="464" y="341" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">HiSLIP 1.1</text>
+<text x="464" y="358" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">:4880 · IVI-6.1</text>
+<rect x="644" y="322" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="656" y="341" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Web Console</text>
+<text x="656" y="358" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">:8080 · REST · SSE</text>
+<line x1="540.0" y1="384" x2="540.0" y2="402" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="64" y="402" width="772" height="190" rx="12" fill="#161c25" stroke="#2a3340" stroke-width="1.0"/>
+<rect x="64" y="416" width="4" height="162" rx="2" fill="#5a6b8c"/>
+<rect x="84" y="418" width="30" height="22" rx="6" fill="#5a6b8c"/>
+<text x="99" y="433.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">02</text>
+<text x="124" y="434" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">Host Engine</text>
+<text x="84" y="460" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">astrolabe_engine</text>
+<text x="84" y="477" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">core · dsp · cal</text>
+<text x="84" y="494" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">waveform</text>
+<rect x="260.0" y="418" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272.0" y="437" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">VSA / VSG orchestration</text>
+<text x="272.0" y="454" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">trigger · SPSC multi-burst</text>
+<rect x="548.0" y="418" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="560.0" y="437" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Multi-DUT arbiter</text>
+<text x="560.0" y="454" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">shared LO · polyphase DDC</text>
+<rect x="260.0" y="474" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272.0" y="493" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Dynamic range guard</text>
+<text x="272.0" y="510" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">PAPR · BW · EVM → -222</text>
+<rect x="548.0" y="474" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="560.0" y="493" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Spectrum stitcher</text>
+<text x="560.0" y="510" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">N-segment masks ≤ 960 MHz</text>
+<rect x="260.0" y="530" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272.0" y="549" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">SIMD DSP</text>
+<text x="272.0" y="566" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">NEON · AVX2 · FFTW3 / vDSP</text>
+<rect x="548.0" y="530" width="272.0" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="560.0" y="549" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Zero-copy runtime</text>
+<text x="560.0" y="566" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">slab pools · SPSC · RCU</text>
+<line x1="540.0" y1="592" x2="540.0" y2="610" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="64" y="610" width="772" height="134" rx="12" fill="#161c25" stroke="#2a3340" stroke-width="1.0"/>
+<rect x="64" y="624" width="4" height="106" rx="2" fill="#f08a65"/>
+<rect x="84" y="626" width="30" height="22" rx="6" fill="#f08a65"/>
+<text x="99" y="641.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">03</text>
+<text x="124" y="642" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">Pure Standards</text>
+<text x="84" y="668" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">astrolabe_std_*</text>
+<text x="84" y="685" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">plugin_abi.h v1</text>
+<rect x="260" y="626" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272" y="645" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">GPRF</text>
+<text x="272" y="662" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">CW · multi-tone · PAPR</text>
+<rect x="452" y="626" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="464" y="645" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Bluetooth</text>
+<text x="464" y="662" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">BR · EDR · BLE Coded</text>
+<rect x="644" y="626" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="656" y="645" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Wi-Fi 4 – 7</text>
+<text x="656" y="662" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">11b–11be · 4096-QAM</text>
+<rect x="260" y="682" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272" y="701" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">3GPP LTE</text>
+<text x="272" y="718" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">1.4–20 MHz · 2CC CA</text>
+<rect x="452" y="682" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="464" y="701" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">5G NR FR1</text>
+<text x="464" y="718" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">5–100 MHz · 2CC CA</text>
+<rect x="644" y="682" width="176" height="46" rx="8" fill="#11201a" stroke="#3fb950" stroke-width="1.0" stroke-dasharray="5 4"/>
+<text x="656" y="701" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#3fb950" text-anchor="start">C-ABI plugins</text>
+<text x="656" y="718" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">pure C11 · Zigbee</text>
+<rect x="64" y="762" width="772" height="56" rx="12" fill="#221e12" stroke="#d4b35a" stroke-width="1.6"/>
+<rect x="80" y="778" width="126" height="24" rx="6" fill="#d4b35a"/>
+<text x="143" y="794.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#1a1405" text-anchor="middle">BASEBAND GATE</text>
+<text x="224" y="786" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#ecca6a" text-anchor="start">↑ RX  CalibratedIqBurst · √mW, fully calibrated</text>
+<text x="224" y="805" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#ecca6a" text-anchor="start">↓ TX  IdealBasebandWaveform · unit RMS</text>
+<text x="818" y="786" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#8b949e" text-anchor="end">Standards never touch</text>
+<text x="818" y="804" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#8b949e" text-anchor="end">hardware or calibration</text>
+<line x1="444.0" y1="836" x2="444.0" y2="818" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<line x1="444.0" y1="762" x2="444.0" y2="744" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<line x1="636.0" y1="744" x2="636.0" y2="762" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<line x1="636.0" y1="818" x2="636.0" y2="836" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<rect x="64" y="836" width="772" height="78" rx="12" fill="#161c25" stroke="#2a3340" stroke-width="1.0"/>
+<rect x="64" y="850" width="4" height="50" rx="2" fill="#3fb950"/>
+<rect x="84" y="852" width="30" height="22" rx="6" fill="#3fb950"/>
+<text x="99" y="867.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">04</text>
+<text x="124" y="868" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">Hardware HAL</text>
+<text x="84" y="894" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="400" fill="#8b949e" text-anchor="start">astrolabe_hal_*</text>
+<rect x="260.0" y="852" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="272.0" y="871" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Virtual USRP</text>
+<text x="272.0" y="888" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">B200 · X410 · loopback</text>
+<rect x="452.0" y="852" width="176" height="46" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="464.0" y="871" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Ettus UHD</text>
+<text x="464.0" y="888" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">libuhd 4.0+ · opt-in</text>
+<rect x="644.0" y="852" width="176" height="46" rx="8" fill="#221e12" stroke="#d4b35a" stroke-width="1.0"/>
+<text x="656.0" y="871" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Hot calibration</text>
+<text x="656.0" y="888" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">CAL:COMMIT → RCU swap</text>
+<line x1="644.0" y1="875" x2="629.0" y2="875" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<rect x="40" y="110" width="560" height="76" rx="12" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="62" y="138" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="700" fill="#9db7ff" text-anchor="start" letter-spacing="1">EXTERNAL CONTROLLERS</text>
+<text x="62" y="164" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">ATE test sequencers &amp; VISA clients</text>
+<text x="580" y="164" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#8b949e" text-anchor="end">PyVISA · NI-VISA · Keysight IO</text>
+<rect x="620" y="110" width="240" height="76" rx="12" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="642" y="138" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="700" fill="#9db7ff" text-anchor="start" letter-spacing="1">OPERATOR CONSOLE</text>
+<text x="642" y="164" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="16" font-weight="650" fill="#e6edf3" text-anchor="start">Web browser</text>
+<text x="840" y="138" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#8b949e" text-anchor="end">offline UI</text>
+<line x1="348.0" y1="186" x2="348.0" y2="320" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="304.06" y="206" width="87.88" height="24" rx="12" fill="#141d33" stroke="#6d95ff" stroke-width="1.0"/>
+<text x="348.0" y="222.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="600" fill="#9db7ff" text-anchor="middle">SCPI-1999</text>
+<line x1="540.0" y1="186" x2="540.0" y2="320" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="477.76" y="206" width="124.48" height="24" rx="12" fill="#141d33" stroke="#6d95ff" stroke-width="1.0"/>
+<text x="540.0" y="222.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="600" fill="#9db7ff" text-anchor="middle">IVI-6.1 HiSLIP</text>
+<line x1="732.0" y1="186" x2="732.0" y2="320" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="684.4" y="206" width="95.2" height="24" rx="12" fill="#141d33" stroke="#6d95ff" stroke-width="1.0"/>
+<text x="732.0" y="222.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="600" fill="#9db7ff" text-anchor="middle">HTTP · SSE</text>
+<rect x="960" y="110" width="280" height="140" rx="12" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<rect x="978" y="124" width="74" height="24" rx="6" fill="#26324c"/>
+<text x="1015" y="140.5" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="12" font-weight="700" fill="#f1d68b" text-anchor="middle">PROC 02</text>
+<text x="1064" y="142" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="15.5" font-weight="700" fill="#e6edf3" text-anchor="start">astrolabe-wavegen</text>
+<text x="978" y="178" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">Offline waveform synthesis</text>
+<text x="978" y="196" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">reuses standards + DSP</text>
+<text x="978" y="222" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#e6edf3" text-anchor="start">SigMF v1.2 codec</text>
+<text x="978" y="240" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">cf32_le · ci16_le · inspect</text>
+<rect x="960" y="370" width="280" height="564" rx="16" fill="none" stroke="#2c3646" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="980" y="402" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="700" fill="#8b949e" text-anchor="start" letter-spacing="1">STATION STORAGE</text>
+<line x1="1200" y1="250" x2="1200" y2="414" stroke="#6e7b8f" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a-e)"/>
+<rect x="1172.225" y="258" width="55.55" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="1200" y="274.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">write</text>
+<rect x="976" y="414" width="248" height="54" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="990" y="437" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="13" font-weight="600" fill="#e6edf3" text-anchor="start">waveforms/*.sigmf-*</text>
+<text x="990" y="456" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">SigMF v1.2 TX IQ files</text>
+<line x1="836" y1="441" x2="976" y2="441" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)"/>
+<rect x="885.58" y="429" width="48.84" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="910" y="445.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">load</text>
+<rect x="976" y="526" width="248" height="54" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="990" y="549" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="13" font-weight="600" fill="#e6edf3" text-anchor="start">logs/astrolabe_*.log</text>
+<text x="990" y="568" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">opt-in · 24h rotation</text>
+<line x1="836" y1="553" x2="976" y2="553" stroke="#6e7b8f" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a-e)"/>
+<rect x="888.935" y="541" width="42.129999999999995" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="910" y="557.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">log</text>
+<rect x="976" y="678" width="248" height="54" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="990" y="701" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="13" font-weight="600" fill="#e6edf3" text-anchor="start">plugins/*.so · .dylib</text>
+<text x="990" y="720" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">.dll · plugin_abi.h v1</text>
+<line x1="836" y1="705" x2="976" y2="705" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)"/>
+<rect x="878.87" y="693" width="62.26" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="910" y="709.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">dlopen</text>
+<rect x="976" y="848" width="248" height="54" rx="8" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<text x="990" y="871" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="13" font-weight="600" fill="#e6edf3" text-anchor="start">astrolabe_cal.db</text>
+<text x="990" y="890" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#8b949e" text-anchor="start">SQLite WAL · per serial</text>
+<line x1="836" y1="875" x2="976" y2="875" stroke="#d4b35a" stroke-width="1.6" marker-start="url(#a-gold-s)" marker-end="url(#a-gold-e)"/>
+<rect x="888.935" y="863" width="42.129999999999995" height="24" rx="12" fill="#151b23" stroke="#d4b35a" stroke-width="1.0"/>
+<text x="910" y="879.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#ecca6a" text-anchor="middle">WAL</text>
+<line x1="348.0" y1="898" x2="348.0" y2="984" stroke="#6e7b8f" stroke-width="1.6" stroke-dasharray="5 4" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<line x1="540.0" y1="898" x2="540.0" y2="984" stroke="#6e7b8f" stroke-width="1.6" marker-start="url(#a-s)" marker-end="url(#a-e)"/>
+<rect x="306.805" y="947" width="82.39" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="348.0" y="963.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">simulated</text>
+<rect x="508.87" y="947" width="62.26" height="24" rx="12" fill="#151b23" stroke="#2f3845" stroke-width="1.0"/>
+<text x="540.0" y="963.2" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#c3ccd8" text-anchor="middle">RF I/O</text>
+<rect x="40" y="984" width="820" height="76" rx="12" fill="#151b23" stroke="#2c3646" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="62" y="1012" font-family="ui-monospace,SFMono-Regular,&quot;SF Mono&quot;,Menlo,Consolas,monospace" font-size="11.5" font-weight="700" fill="#56d364" text-anchor="start" letter-spacing="1">RF HARDWARE &amp; DUT FIXTURES</text>
+<text x="62" y="1038" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="15" font-weight="650" fill="#e6edf3" text-anchor="start">USRP B200 (56 MHz) · USRP X410 + ZBX (400 MHz, 4×4) · fixtures</text>
+<text x="840" y="1012" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#8b949e" text-anchor="end">per-serial cal: DC · IQ · gain · PPM · loss</text>
+<rect x="960" y="984" width="280" height="76" rx="12" fill="#151b23" stroke="#2a323e" stroke-width="1.0"/>
+<line x1="978" y1="1004" x2="1012" y2="1004" stroke="#6e7b8f" stroke-width="1.6" marker-end="url(#a-e)"/>
+<text x="1024" y="1008.5" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="start">Control / data</text>
+<line x1="978" y1="1023" x2="1012" y2="1023" stroke="#6e7b8f" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a-e)"/>
+<text x="1024" y="1027.5" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="start">Async · disk · simulated</text>
+<line x1="978" y1="1042" x2="1012" y2="1042" stroke="#d4b35a" stroke-width="1.6" marker-end="url(#a-gold-e)"/>
+<text x="1024" y="1046.5" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-size="12" font-weight="400" fill="#c3ccd8" text-anchor="start">√mW baseband contract</text>
+</svg>
