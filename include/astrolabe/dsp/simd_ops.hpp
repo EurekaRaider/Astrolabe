@@ -12,8 +12,24 @@ struct PowerStats {
     double peak_mw{0.0};
 };
 
+struct PowerBurstBounds {
+    std::size_t start{0};
+    std::size_t count{0};
+    double peak_mw{0.0};
+};
+
 // Identifies the compiled SIMD backend ("ARM64-NEON", "x86-AVX2", or "Scalar-C++23").
 [[nodiscard]] std::string_view simd_backend_name() noexcept;
+
+// Fast finite-sample check (returns false if any I or Q component is NaN or Inf).
+[[nodiscard]] bool all_finite_iq(std::span<const ComplexF> iq) noexcept;
+
+// Sliding-window active RF burst envelope detector (returns full span if continuous or empty).
+[[nodiscard]] PowerBurstBounds detect_power_burst(std::span<const ComplexF> iq,
+                                                  std::size_t smooth_win,
+                                                  double rel_threshold = 0.10,
+                                                  std::size_t pre_margin = 0,
+                                                  std::size_t post_margin = 0) noexcept;
 
 // Vectorized computation of mean(|x|^2) and max(|x|^2) over calibrated IQ samples.
 [[nodiscard]] PowerStats compute_power_stats_mw(std::span<const ComplexF> iq) noexcept;

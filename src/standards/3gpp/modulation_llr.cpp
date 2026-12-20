@@ -248,7 +248,8 @@ std::vector<float> demodulate_3gpp_llrs(std::span<const ComplexF> syms,
                 (scheme == ModScheme::Pi2Bpsk && (i & 1u) != 0)
                     ? ComplexF(syms[i].imag(), -syms[i].real())
                     : syms[i];
-            const float proj = (derot.real() + derot.imag()) * kSqrt2;
+            // Match exact ||y - s_1||^2 - ||y - s_0||^2 = 2 * sqrt(2) * (y_I + y_Q) distance metric.
+            const float proj = (derot.real() + derot.imag()) * (2.0f * kSqrt2);
             llrs[i] = std::clamp(proj * inv_sigma2, -40.0f, 40.0f);
         }
         return llrs;

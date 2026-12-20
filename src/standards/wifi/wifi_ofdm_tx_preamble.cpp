@@ -25,14 +25,15 @@ Result<void> validate_preamble_input(const OfdmTxPreambleInput& p) {
         return make_error(ErrorCode::InvalidArgument,
                           "VHT-SIG-A/B coded spans have insufficient bit length");
     }
+    const std::size_t sigb_bits_per_sym = (p.n_subbands >= 2) ? 104u : 52u;
     if (p.std == WifiStandard::Dot11ax &&
         (p.hesiga_coded.size() < 104 ||
-         (p.is_he_mu && p.hesigb_coded.size() < p.extra_sig_syms * 52))) {
+         (p.is_he_mu && p.hesigb_coded.size() < p.extra_sig_syms * sigb_bits_per_sym))) {
         return make_error(ErrorCode::InvalidArgument,
                           "HE-SIG-A/B coded spans have insufficient bit length");
     }
     if (p.std == WifiStandard::Dot11be &&
-        (p.usig_coded.size() < 104 || p.ehtsig_coded.size() < p.extra_sig_syms * 52)) {
+        (p.usig_coded.size() < 104 || p.ehtsig_coded.size() < p.extra_sig_syms * sigb_bits_per_sym)) {
         return make_error(ErrorCode::InvalidArgument,
                           "U-SIG / EHT-SIG coded spans have insufficient bit length");
     }
@@ -41,6 +42,7 @@ Result<void> validate_preamble_input(const OfdmTxPreambleInput& p) {
 
 Result<std::vector<ComplexF>> build_he_lsig_symbol(
     std::span<const std::uint8_t> coded_48bits,
+    std::size_t sym_pilot_idx,
     std::size_t n_fft,
     std::size_t n_cp,
     int n_subbands,
@@ -68,7 +70,7 @@ Result<std::vector<ComplexF>> build_he_lsig_symbol(
             bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(bit_val, 0.0f) * sr, k, csd_ns);
         }
         for (std::size_t p = 0; p < 4; ++p) {
-            const float pval = pilot_base_sign(WifiBandwidth::Bw20, p, 0);
+            const float pval = pilot_base_sign(WifiBandwidth::Bw20, p, sym_pilot_idx);
             const int k = ck + kPilots[p];
             bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(pval, 0.0f) * sr, k, csd_ns);
         }
@@ -192,12 +194,13 @@ Result<void> append_vht_sigb_symbol(std::vector<ComplexF>& out,
 Result<void> append_ht_preamble(std::vector<ComplexF>& out,
                                 const OfdmTxPreambleInput& p,
                                 std::size_t stream_idx,
+                                double legacy_csd_ns,
                                 double csd_ns,
                                 dsp::IFftBackend& fft) {
     auto s1 = build_legacy_sig_symbol(p.htsig_coded.subspan(0, 48), true, 1, p.n_fft, p.n_cp_long,
-                                      p.n_subbands, csd_ns, fft);
+                                      p.n_subbands, legacy_csd_ns, fft);
     auto s2 = build_legacy_sig_symbol(p.htsig_coded.subspan(48, 48), true, 2, p.n_fft, p.n_cp_long,
-                                      p.n_subbands, csd_ns, fft);
+                                      p.n_subbands, legacy_csd_ns, fft);
     auto xstf = build_xstf_symbol(false, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
     if (!s1 || !s2 || !xstf) {
         return make_error(ErrorCode::InternalError, "HT-SIG/STF build failed");
@@ -212,12 +215,13 @@ Result<void> append_ht_preamble(std::vector<ComplexF>& out,
 Result<void> append_vht_preamble(std::vector<ComplexF>& out,
                                  const OfdmTxPreambleInput& p,
                                  std::size_t stream_idx,
+                                 double legacy_csd_ns,
                                  double csd_ns,
                                  dsp::IFftBackend& fft) {
     auto s1 = build_legacy_sig_symbol(p.vhtsiga_coded.subspan(0, 48), false, 1, p.n_fft,
-                                      p.n_cp_long, p.n_subbands, csd_ns, fft);
+                                      p.n_cp_long, p.n_subbands, legacy_csd_ns, fft);
     auto s2 = build_legacy_sig_symbol(p.vhtsiga_coded.subspan(48, 48), true, 2, p.n_fft,
-                                      p.n_cp_long, p.n_subbands, csd_ns, fft);
+                                      p.n_cp_long, p.n_subbands, legacy_csd_ns, fft);
     auto xstf = build_xstf_symbol(false, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
     if (!s1 || !s2 || !xstf) {
         return make_error(ErrorCode::InternalError, "VHT-SIG-A/STF build failed");
@@ -237,13 +241,15 @@ Result<void> append_vht_preamble(std::vector<ComplexF>& out,
 Result<void> append_he_preamble(std::vector<ComplexF>& out,
                                 const OfdmTxPreambleInput& p,
                                 std::size_t stream_idx,
+                                double legacy_csd_ns,
                                 double csd_ns,
                                 dsp::IFftBackend& fft) {
-    auto rlsig = build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
-    auto s1 = build_sig52_symbol(p.hesiga_coded.subspan(0, 52), 1, p.n_fft, p.n_cp_long,
-                                 p.n_subbands, csd_ns, fft);
-    auto s2 = build_sig52_symbol(p.hesiga_coded.subspan(52, 52), 2, p.n_fft, p.n_cp_long,
-                                 p.n_subbands, csd_ns, fft);
+    auto rlsig = build_he_lsig_symbol(p.lsig_coded, 1, p.n_fft, p.n_cp_long, p.n_subbands,
+                                      legacy_csd_ns, fft);
+    auto s1 = build_sig52_symbol(p.hesiga_coded.subspan(0, 52), 2, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, legacy_csd_ns, fft);
+    auto s2 = build_sig52_symbol(p.hesiga_coded.subspan(52, 52), 3, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, legacy_csd_ns, fft);
     auto xstf = build_xstf_symbol(true, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
     if (!rlsig || !s1 || !s2 || !xstf) {
         return make_error(ErrorCode::InternalError, "HE-SIG-A/STF build failed");
@@ -253,8 +259,13 @@ Result<void> append_he_preamble(std::vector<ComplexF>& out,
     out.insert(out.end(), s2->begin(), s2->end());
     if (p.is_he_mu) {
         for (std::size_t m = 0; m < p.extra_sig_syms; ++m) {
-            auto sb = build_sig52_symbol(p.hesigb_coded.subspan(m * 52, 52), 3 + m, p.n_fft,
-                                         p.n_cp_long, p.n_subbands, csd_ns, fft);
+            auto sb = (p.n_subbands >= 2)
+                          ? build_dual_cc_sig52_symbol(
+                                p.hesigb_coded.subspan(m * 104, 52),
+                                p.hesigb_coded.subspan(m * 104 + 52, 52), 4 + m, p.n_fft,
+                                p.n_cp_long, p.n_subbands, legacy_csd_ns, fft)
+                          : build_sig52_symbol(p.hesigb_coded.subspan(m * 52, 52), 4 + m, p.n_fft,
+                                               p.n_cp_long, p.n_subbands, legacy_csd_ns, fft);
             if (!sb) return std::unexpected(sb.error());
             out.insert(out.end(), sb->begin(), sb->end());
         }
@@ -271,13 +282,15 @@ Result<void> append_he_preamble(std::vector<ComplexF>& out,
 Result<void> append_eht_preamble(std::vector<ComplexF>& out,
                                  const OfdmTxPreambleInput& p,
                                  std::size_t stream_idx,
+                                 double legacy_csd_ns,
                                  double csd_ns,
                                  dsp::IFftBackend& fft) {
-    auto rlsig = build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
-    auto u1 = build_sig52_symbol(p.usig_coded.subspan(0, 52), 1, p.n_fft, p.n_cp_long,
-                                 p.n_subbands, csd_ns, fft);
-    auto u2 = build_sig52_symbol(p.usig_coded.subspan(52, 52), 2, p.n_fft, p.n_cp_long,
-                                 p.n_subbands, csd_ns, fft);
+    auto rlsig = build_he_lsig_symbol(p.lsig_coded, 1, p.n_fft, p.n_cp_long, p.n_subbands,
+                                      legacy_csd_ns, fft);
+    auto u1 = build_sig52_symbol(p.usig_coded.subspan(0, 52), 2, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, legacy_csd_ns, fft);
+    auto u2 = build_sig52_symbol(p.usig_coded.subspan(52, 52), 3, p.n_fft, p.n_cp_long,
+                                 p.n_subbands, legacy_csd_ns, fft);
     auto xstf = build_xstf_symbol(true, p.n_fft, p.n_cp_long, p.n_subbands, csd_ns, fft);
     if (!rlsig || !u1 || !u2 || !xstf) {
         return make_error(ErrorCode::InternalError, "U-SIG/STF build failed");
@@ -286,8 +299,13 @@ Result<void> append_eht_preamble(std::vector<ComplexF>& out,
     out.insert(out.end(), u1->begin(), u1->end());
     out.insert(out.end(), u2->begin(), u2->end());
     for (std::size_t m = 0; m < p.extra_sig_syms; ++m) {
-        auto es = build_sig52_symbol(p.ehtsig_coded.subspan(m * 52, 52), 3 + m, p.n_fft,
-                                     p.n_cp_long, p.n_subbands, csd_ns, fft);
+        auto es = (p.n_subbands >= 2)
+                      ? build_dual_cc_sig52_symbol(p.ehtsig_coded.subspan(m * 104, 52),
+                                                   p.ehtsig_coded.subspan(m * 104 + 52, 52), 4 + m,
+                                                   p.n_fft, p.n_cp_long, p.n_subbands,
+                                                   legacy_csd_ns, fft)
+                      : build_sig52_symbol(p.ehtsig_coded.subspan(m * 52, 52), 4 + m, p.n_fft,
+                                           p.n_cp_long, p.n_subbands, legacy_csd_ns, fft);
         if (!es) return std::unexpected(es.error());
         out.insert(out.end(), es->begin(), es->end());
     }
@@ -302,32 +320,33 @@ Result<void> append_eht_preamble(std::vector<ComplexF>& out,
 Result<void> append_ofdm_tx_preamble(std::vector<ComplexF>& out,
                                      const OfdmTxPreambleInput& p,
                                      std::size_t stream_idx,
+                                     double legacy_csd_ns,
                                      double csd_ns,
                                      dsp::IFftBackend& fft) {
     if (auto v = validate_preamble_input(p); !v) return v;
-    if (auto pre = append_lstf_and_lltf(out, p.n_fft, p.n_subbands, csd_ns, fft); !pre) {
+    if (auto pre = append_lstf_and_lltf(out, p.n_fft, p.n_subbands, legacy_csd_ns, fft); !pre) {
         return pre;
     }
 
     auto lsig_sym = p.is_he_eht
-                        ? build_he_lsig_symbol(p.lsig_coded, p.n_fft, p.n_cp_long, p.n_subbands,
-                                               csd_ns, fft)
+                        ? build_he_lsig_symbol(p.lsig_coded, 0, p.n_fft, p.n_cp_long, p.n_subbands,
+                                               legacy_csd_ns, fft)
                         : build_legacy_sig_symbol(p.lsig_coded.subspan(0, 48), false, 0, p.n_fft,
-                                                  p.n_cp_long, p.n_subbands, csd_ns, fft);
+                                                  p.n_cp_long, p.n_subbands, legacy_csd_ns, fft);
     if (!lsig_sym) return std::unexpected(lsig_sym.error());
     out.insert(out.end(), lsig_sym->begin(), lsig_sym->end());
 
     if (p.std == WifiStandard::Dot11n) {
-        return append_ht_preamble(out, p, stream_idx, csd_ns, fft);
+        return append_ht_preamble(out, p, stream_idx, legacy_csd_ns, csd_ns, fft);
     }
     if (p.std == WifiStandard::Dot11ac) {
-        return append_vht_preamble(out, p, stream_idx, csd_ns, fft);
+        return append_vht_preamble(out, p, stream_idx, legacy_csd_ns, csd_ns, fft);
     }
     if (p.std == WifiStandard::Dot11ax) {
-        return append_he_preamble(out, p, stream_idx, csd_ns, fft);
+        return append_he_preamble(out, p, stream_idx, legacy_csd_ns, csd_ns, fft);
     }
     if (p.std == WifiStandard::Dot11be) {
-        return append_eht_preamble(out, p, stream_idx, csd_ns, fft);
+        return append_eht_preamble(out, p, stream_idx, legacy_csd_ns, csd_ns, fft);
     }
     return {};
 }

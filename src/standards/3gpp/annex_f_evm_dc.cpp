@@ -79,7 +79,7 @@ void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
 
     std::vector<ComplexF> x_pilot;
     for (const auto& p : cfg.dmrs_pilots) {
-        if (p.symbol_idx >= spec.symbols_per_slot || p.ref_symbols.empty() || p.sc_stride == 0) {
+        if (p.symbol_idx >= spec.symbols_per_slot || !p.valid_pattern()) {
             continue;
         }
         const auto it = std::find(pilot_syms.begin(), pilot_syms.end(), p.symbol_idx);
@@ -89,7 +89,7 @@ void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
         if (spec.half_subcarrier_shift) {
             x_pilot.assign(cfg.alloc_sc_count, ComplexF{0.0f, 0.0f});
             for (std::size_t m = 0; m < p.ref_symbols.size(); ++m) {
-                const std::size_t rel = p.sc_offset + m * p.sc_stride;
+                const std::size_t rel = p.rel_sc_at(m);
                 if (rel >= cfg.alloc_sc_count) break;
                 x_pilot[rel] = p.ref_symbols[m];
             }
@@ -99,11 +99,54 @@ void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
         }
 
         const std::size_t rel_dc = sc_dc - cfg.alloc_sc_start;
-        if (rel_dc < p.sc_offset || ((rel_dc - p.sc_offset) % p.sc_stride) != 0) continue;
-        const std::size_t m_dc = (rel_dc - p.sc_offset) / p.sc_stride;
+        std::size_t m_dc = p.ref_symbols.size();
+        if (!p.custom_rel_scs.empty()) {
+            const auto cit =
+                std::lower_bound(p.custom_rel_scs.begin(), p.custom_rel_scs.end(), rel_dc);
+            if (cit != p.custom_rel_scs.end() && *cit == rel_dc) {
+                m_dc = static_cast<std::size_t>(cit - p.custom_rel_scs.begin());
+            }
+        } else if (rel_dc >= p.sc_offset && ((rel_dc - p.sc_offset) % p.sc_stride) == 0) {
+            m_dc = (rel_dc - p.sc_offset) / p.sc_stride;
+        }
         if (m_dc >= p.ref_symbols.size()) continue;
         mod_dc_sum += predict_non_dc_channel(h_row, rel_dc) * p.ref_symbols[m_dc];
     }
+}
+
+[[nodiscard]] bool reconstruct_tp_subcarriers(const AnnexFEvmConfig& cfg,
+                                              std::size_t d_idx,
+                                              std::span<const ComplexF> ideal_syms,
+                                              ComplexF cpe_conj,
+                                              dsp::IFftBackend& fft,
+                                              std::vector<ComplexF>& x_sc) {
+    std::vector<ComplexF> pre_dft;
+    std::span<const ComplexF> pre_in = ideal_syms;
+    const std::size_t sf = cfg.post_dft_occ_sf;
+    if (sf == 2 || sf == 4) {
+        pre_dft.resize(ideal_syms.size() * sf);
+        for (std::size_t m = 0; m < sf; ++m) {
+            for (std::size_t r = 0; r < ideal_syms.size(); ++r) {
+                pre_dft[m * ideal_syms.size() + r] = cfg.post_dft_occ_weights[m] * ideal_syms[r];
+            }
+        }
+        pre_in = pre_dft;
+    } else if (d_idx < cfg.post_dft_sym_derot.size() || d_idx < cfg.post_dft_sym_unshift.size()) {
+        const std::size_t m_len = ideal_syms.size();
+        const ComplexF rot = (d_idx < cfg.post_dft_sym_derot.size())
+                                 ? std::conj(cfg.post_dft_sym_derot[d_idx])
+                                 : ComplexF{1.0f, 0.0f};
+        const std::size_t cs =
+            (d_idx < cfg.post_dft_sym_unshift.size() && m_len > 0) ? (cfg.post_dft_sym_unshift[d_idx] % m_len) : 0;
+        pre_dft.resize(m_len);
+        for (std::size_t i = 0; i < m_len; ++i) pre_dft[i] = rot * ideal_syms[(i + cs) % m_len];
+        pre_in = pre_dft;
+    }
+    auto prec = transform_precode(pre_in, fft);
+    if (!prec) return false;
+    x_sc = std::move(*prec);
+    for (auto& v : x_sc) v *= cpe_conj;
+    return true;
 }
 
 void accumulate_data_dc_contribution(const SlotGridSpec& spec,
@@ -120,18 +163,32 @@ void accumulate_data_dc_contribution(const SlotGridSpec& spec,
         (sc_dc >= cfg.alloc_sc_start && sc_dc < cfg.alloc_sc_start + cfg.alloc_sc_count);
     if (!spec.half_subcarrier_shift && !dc_in_alloc) return;
 
-    std::vector<ComplexF> x_sc;
-    if (cfg.transform_precoding) {
-        auto prec = transform_precode(ideal_syms, fft);
-        if (!prec) return;
-        x_sc = std::move(*prec);
-    } else {
-        x_sc.assign(ideal_syms.begin(), ideal_syms.end());
-    }
-    for (auto& v : x_sc) v *= cpe_conj;
-
     const bool has_mask = (d_idx < cfg.data_sc_masks.size() &&
                            cfg.data_sc_masks[d_idx].size() == cfg.alloc_sc_count);
+    if (!cfg.transform_precoding && !spec.half_subcarrier_shift) {
+        const std::size_t rel_dc = sc_dc - cfg.alloc_sc_start;
+        if (has_mask && !cfg.data_sc_masks[d_idx][rel_dc]) return;
+        std::size_t data_pos = rel_dc;
+        if (has_mask) {
+            data_pos = 0;
+            for (std::size_t k = 0; k < rel_dc; ++k) {
+                if (cfg.data_sc_masks[d_idx][k]) ++data_pos;
+            }
+        }
+        if (data_pos < ideal_syms.size()) {
+            mod_dc_sum += predict_non_dc_channel(h_sym, rel_dc) * (ideal_syms[data_pos] * cpe_conj);
+        }
+        return;
+    }
+
+    std::vector<ComplexF> x_sc;
+    if (cfg.transform_precoding) {
+        if (!reconstruct_tp_subcarriers(cfg, d_idx, ideal_syms, cpe_conj, fft, x_sc)) return;
+    } else {
+        x_sc.resize(ideal_syms.size());
+        for (std::size_t i = 0; i < ideal_syms.size(); ++i) x_sc[i] = ideal_syms[i] * cpe_conj;
+    }
+
     if (spec.half_subcarrier_shift) {
         std::vector<ComplexF> full_x(cfg.alloc_sc_count, ComplexF{0.0f, 0.0f});
         std::size_t pos = 0;
@@ -144,18 +201,9 @@ void accumulate_data_dc_contribution(const SlotGridSpec& spec,
                                               h_sym, full_x);
         return;
     }
-
     const std::size_t rel_dc = sc_dc - cfg.alloc_sc_start;
-    if (has_mask && !cfg.data_sc_masks[d_idx][rel_dc]) return;
-    std::size_t data_pos = rel_dc;
-    if (has_mask) {
-        data_pos = 0;
-        for (std::size_t k = 0; k < rel_dc; ++k) {
-            if (cfg.data_sc_masks[d_idx][k]) ++data_pos;
-        }
-    }
-    if (data_pos < x_sc.size()) {
-        mod_dc_sum += predict_non_dc_channel(h_sym, rel_dc) * x_sc[data_pos];
+    if ((!has_mask || cfg.data_sc_masks[d_idx][rel_dc]) && rel_dc < x_sc.size()) {
+        mod_dc_sum += predict_non_dc_channel(h_sym, rel_dc) * x_sc[rel_dc];
     }
 }
 

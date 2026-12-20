@@ -20,11 +20,13 @@ struct HislipServer::SessionState {
     std::atomic<std::uint64_t> max_msg_size_bytes{hislip_detail::kDefaultMaxMsgSizeBytes};
     // Monotonically incremented on AsyncDeviceClear to discard stale DataEnd responses & halt TX.
     std::atomic<std::uint64_t> clear_epoch{0};
-    // Set when the Sync channel closes so a paired Async channel wakes and exits promptly.
-    std::atomic<bool> sync_closed{false};
+    // Set when either bound channel closes so its paired channel wakes and exits promptly.
+    std::atomic<bool> peer_closed{false};
+    std::atomic<bool> async_bound{false};
+    std::atomic<bool> sync_active{false};
     // Guarded by HislipServer::sessions_mu_.
     std::uint32_t active_refs{0};
-    bool async_bound{false};
+    std::intptr_t sync_fd{-1};
     std::intptr_t async_fd{-1};
 };
 

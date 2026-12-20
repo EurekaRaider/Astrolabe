@@ -31,6 +31,13 @@ public:
 [[nodiscard]] std::unique_ptr<IFftBackend> create_fft_backend_by_name(std::string_view name);
 [[nodiscard]] std::string_view default_fft_backend_name() noexcept;
 
+// Precomputed zero-allocation periodic Hann window for powers of two in [16, 32768].
+// Returns an empty span for sizes outside that power-of-two range.
+// When norm_out != nullptr, writes 1.0 / (sum(w)^2) for exact Welch PSD power normalization.
+[[nodiscard]] std::span<const float> cached_periodic_hann_window(
+    std::size_t n_fft,
+    double* norm_out = nullptr) noexcept;
+
 // Sub-Hz single-tone baseband frequency estimator (Hann-windowed FFT + log-parabolic peak
 // interpolation + block-phasor unwrapped least-squares phase slope).
 [[nodiscard]] Result<double> estimate_cw_frequency_hz(std::span<const ComplexF> iq,

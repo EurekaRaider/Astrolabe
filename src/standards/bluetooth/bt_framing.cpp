@@ -207,19 +207,49 @@ std::uint16_t compute_bt_crc16(const std::vector<std::uint8_t>& bits, std::uint1
     return crc;
 }
 
-void apply_bt_whitening(std::vector<std::uint8_t>& bits, std::uint8_t channel_idx) {
-    // Bluetooth Core v5.4 Vol 6 Part B §3.2 Fig 3.3: Position 0 = 1, Positions 1..6 = ch MSB..LSB.
+std::uint8_t compute_bt_hec8(std::span<const std::uint8_t> hdr10_bits,
+                             std::uint8_t uap) noexcept {
+    // Bluetooth Core v5.4 Vol 2 Part B §7.1.1 Fig 7.1: g(D) = D^8 + D^7 + D^5 + D^2 + D + 1
+    // initialized with UAP (bit 0..7 loaded LSB-to-MSB into LFSR positions 0..7).
+    std::uint8_t lfsr = 0;
+    for (std::uint8_t i = 0; i < 8; ++i) {
+        lfsr = static_cast<std::uint8_t>(lfsr | (((uap >> i) & 1u) << (7u - i)));
+    }
+    for (std::uint8_t raw_b : hdr10_bits) {
+        const auto fb = static_cast<std::uint8_t>(((lfsr >> 7u) ^ (raw_b & 1u)) & 1u);
+        lfsr = static_cast<std::uint8_t>(lfsr << 1u);
+        if (fb != 0u) lfsr ^= 0xA7u;
+    }
+    std::uint8_t out = 0;
+    for (std::uint8_t i = 0; i < 8; ++i) {
+        out = static_cast<std::uint8_t>(out | (((lfsr >> (7u - i)) & 1u) << i));
+    }
+    return out;
+}
+
+std::uint8_t init_bt_whitening_lfsr(std::uint8_t channel_idx) noexcept {
+    // Bluetooth Core v5.4 Vol 6 Part B §3.2 Fig 3.3 / Vol 2 Part B §7.2:
+    // Position 0 = 1, Positions 1..6 = ch/CLK bits.
     std::uint8_t lfsr = 0x01u;
     for (std::uint8_t i = 0; i < 6; ++i) {
         const auto ch_bit = static_cast<std::uint8_t>((channel_idx >> (5u - i)) & 1u);
         lfsr = static_cast<std::uint8_t>(lfsr | (ch_bit << (i + 1u)));
     }
+    return lfsr;
+}
+
+void step_bt_whitening(std::span<std::uint8_t> bits, std::uint8_t& lfsr) noexcept {
     for (auto& b : bits) {
         const auto out = static_cast<std::uint8_t>((lfsr >> 6u) & 1u);
         b ^= out;
         lfsr = static_cast<std::uint8_t>(((lfsr << 1u) & 0x7Eu) | out);
         if (out != 0u) lfsr ^= 0x10u;
     }
+}
+
+void apply_bt_whitening(std::vector<std::uint8_t>& bits, std::uint8_t channel_idx) {
+    std::uint8_t lfsr = init_bt_whitening_lfsr(channel_idx);
+    step_bt_whitening(bits, lfsr);
 }
 
 std::vector<double> build_gfsk_gaussian_pulse(std::size_t sps, double bt) {

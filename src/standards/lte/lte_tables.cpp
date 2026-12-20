@@ -1,5 +1,6 @@
 #include "lte_internal.hpp"
 
+#include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
 
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,7 +28,55 @@ constexpr std::array<LteBwSpec, 6> kLteBws{{
     {20.0, 100, 2048},
 }};
 
+struct LtePucchFmtEntry {
+    LtePucchFormat fmt;
+    std::string_view name;
+};
+
+constexpr std::array<LtePucchFmtEntry, 9> kLtePucchFormats{{
+    {LtePucchFormat::F1, "1"},   {LtePucchFormat::F1A, "1A"}, {LtePucchFormat::F1B, "1B"},
+    {LtePucchFormat::F2, "2"},   {LtePucchFormat::F2A, "2A"}, {LtePucchFormat::F2B, "2B"},
+    {LtePucchFormat::F3, "3"},   {LtePucchFormat::F4, "4"},   {LtePucchFormat::F5, "5"},
+}};
+
+struct LteSemTableRow {
+    double max_bw_mhz;
+    std::size_t count;
+    std::array<threegpp::SemLimitSegment, 4> segs;
+};
+
+// 3GPP TS 36.521-1 Table 6.6.2.1.5-1 General E-UTRA Spectrum Emission Mask.
+constexpr std::array<LteSemTableRow, 6> kLteSemTable{{
+    {1.5, 3, {{{0.0, 1.0e6, -10.0, -10.0, 30e3}, {1.0e6, 2.5e6, -10.0, -10.0, 1.0e6},
+               {2.5e6, 2.8e6, -25.0, -25.0, 1.0e6}, {}}}},
+    {3.1, 3, {{{0.0, 1.0e6, -13.0, -13.0, 30e3}, {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+               {5.0e6, 6.0e6, -25.0, -25.0, 1.0e6}, {}}}},
+    {5.1, 4, {{{0.0, 1.0e6, -15.0, -15.0, 30e3}, {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+               {5.0e6, 6.0e6, -13.0, -13.0, 1.0e6}, {6.0e6, 10.0e6, -25.0, -25.0, 1.0e6}}}},
+    {10.1, 4, {{{0.0, 1.0e6, -18.0, -18.0, 30e3}, {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+                {5.0e6, 10.0e6, -13.0, -13.0, 1.0e6}, {10.0e6, 15.0e6, -25.0, -25.0, 1.0e6}}}},
+    {15.1, 4, {{{0.0, 1.0e6, -20.0, -20.0, 30e3}, {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+                {5.0e6, 15.0e6, -13.0, -13.0, 1.0e6}, {15.0e6, 20.0e6, -25.0, -25.0, 1.0e6}}}},
+    {1.0e9, 4, {{{0.0, 1.0e6, -21.0, -21.0, 30e3}, {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+                 {5.0e6, 20.0e6, -13.0, -13.0, 1.0e6}, {20.0e6, 25.0e6, -25.0, -25.0, 1.0e6}}}},
+}};
+
 } // namespace
+
+std::string_view lte_pucch_format_name(LtePucchFormat fmt) noexcept {
+    for (const auto& e : kLtePucchFormats) {
+        if (e.fmt == fmt) return e.name;
+    }
+    return "1A";
+}
+
+Result<LtePucchFormat> parse_lte_pucch_format(std::string_view raw) {
+    const std::string u = to_upper(trim_view(raw));
+    for (const auto& e : kLtePucchFormats) {
+        if (u == e.name) return e.fmt;
+    }
+    return make_error(ErrorCode::InvalidArgument, "Invalid LTE PUCCH format: " + u);
+}
 
 Result<LteBwSpec> lookup_lte_bw(double bw_mhz) {
     for (const auto& s : kLteBws) {
@@ -86,31 +136,16 @@ double lte_normative_aclr_limit_dbc(LtePowerClass power_class) noexcept {
 bool check_lte_aclr_pass(const threegpp::AclrResult& aclr,
                          double bw_mhz,
                          double eutra_limit_dbc) noexcept {
-    if (aclr.available && (!std::isfinite(aclr.worst_adj_dbc) ||
-                           aclr.worst_adj_dbc > eutra_limit_dbc)) {
-        return false;
-    }
     // 3GPP TS 36.101 Table 6.6.2.3.1-1: UTRA ACLR1 = -33 dBc; UTRA ACLR2 = -36 dBc (BW >= 5 MHz).
-    if (!std::isfinite(aclr.utra1_lower_dbc) || !std::isfinite(aclr.utra1_upper_dbc) ||
-        std::max(aclr.utra1_lower_dbc, aclr.utra1_upper_dbc) > -33.0) {
-        return false;
-    }
-    if (bw_mhz >= 4.9) {
-        if (!std::isfinite(aclr.utra2_lower_dbc) || !std::isfinite(aclr.utra2_upper_dbc) ||
-            std::max(aclr.utra2_lower_dbc, aclr.utra2_upper_dbc) > -36.0) {
-            return false;
-        }
-    }
-    return true;
+    const double utra2_lim = (bw_mhz >= 4.9) ? -36.0 : 999.0;
+    return threegpp::check_3gpp_aclr_pass(aclr, eutra_limit_dbc, -33.0, utra2_lim);
 }
 
 bool check_lte_freq_error_pass(const LteResolvedConfig& cfg,
                                double center_freq_hz,
                                double freq_error_hz) noexcept {
-    if (!std::isfinite(freq_error_hz)) return false;
-    if (!cfg.freq_err_limit_ppm.has_value() || !(center_freq_hz > 0.0)) return true;
-    const double limit_hz = center_freq_hz * (*cfg.freq_err_limit_ppm) * 1e-6 + 15.0;
-    return std::abs(freq_error_hz) <= limit_hz;
+    return threegpp::check_3gpp_freq_error_pass(cfg.freq_err_limit_ppm, center_freq_hz,
+                                                freq_error_hz);
 }
 
 double compute_small_uci_rm_corr_ratio(std::span<const float> coded_llrs,
@@ -122,6 +157,7 @@ double compute_small_uci_rm_corr_ratio(std::span<const float> coded_llrs,
     double abs_sum = 0.0;
     for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
         const double l = static_cast<double>(coded_llrs[i]);
+        if (!std::isfinite(l)) return 0.0;
         corr += ((*re_enc)[i] != 0u) ? -l : l;
         abs_sum += std::abs(l);
     }
@@ -129,12 +165,7 @@ double compute_small_uci_rm_corr_ratio(std::span<const float> coded_llrs,
 }
 
 std::vector<std::uint8_t> build_lte_uci_info_bits(std::size_t n_bits, std::uint32_t payload) {
-    std::vector<std::uint8_t> out(n_bits, 0u);
-    for (std::size_t i = 0; i < n_bits; ++i) {
-        out[i] = (i < 32) ? static_cast<std::uint8_t>((payload >> i) & 1u)
-                          : static_cast<std::uint8_t>((i + 1) & 1u);
-    }
-    return out;
+    return threegpp::build_3gpp_uci_info_bits(n_bits, payload);
 }
 
 MeasurementResult make_lte_base_result(std::string standard,
@@ -155,69 +186,19 @@ MeasurementResult make_lte_base_result(std::string standard,
 void finalize_lte_unit_rms_waveform(IdealBasebandWaveform& wf,
                                     std::size_t active_offset_samples,
                                     double idle_us) {
-    wf.packet_samples = wf.samples.size();
-    const std::size_t safe_off = std::min(active_offset_samples, wf.samples.size());
-    const auto active_span = std::span<const ComplexF>(wf.samples).subspan(safe_off);
-    const auto st = dsp::compute_power_stats_mw(active_span);
-    const float inv_rms =
-        (st.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(st.mean_mw)) : 1.0f;
-    for (auto& s : wf.samples) s *= inv_rms;
-    const auto nst =
-        dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples).subspan(safe_off));
-    wf.papr_db = 10.0 * std::log10(std::max(1.0, nst.peak_mw / std::max(1e-12, nst.mean_mw)));
-    wf.idle_samples =
-        static_cast<std::size_t>(std::round(std::max(0.0, idle_us) * 1e-6 * wf.sample_rate_hz));
-    if (wf.idle_samples > 0) {
-        wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
-    }
+    threegpp::finalize_3gpp_unit_rms_waveform(wf, active_offset_samples, idle_us);
 }
 
 std::vector<threegpp::SemLimitSegment> build_lte_sem_segments(double bw_mhz) {
-    // 3GPP TS 36.521-1 Table 6.6.2.1.5-1 General E-UTRA Spectrum Emission Mask.
-    if (bw_mhz <= 1.5) {
-        return {
-            {0.0, 1.0e6, -10.0, -10.0, 30e3},
-            {1.0e6, 2.5e6, -10.0, -10.0, 1.0e6},
-            {2.5e6, 2.8e6, -25.0, -25.0, 1.0e6},
-        };
+    for (const auto& row : kLteSemTable) {
+        if (bw_mhz <= row.max_bw_mhz) {
+            return std::vector<threegpp::SemLimitSegment>(
+                row.segs.begin(), row.segs.begin() + static_cast<std::ptrdiff_t>(row.count));
+        }
     }
-    if (bw_mhz <= 3.1) {
-        return {
-            {0.0, 1.0e6, -13.0, -13.0, 30e3},
-            {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
-            {5.0e6, 6.0e6, -25.0, -25.0, 1.0e6},
-        };
-    }
-    if (bw_mhz <= 5.1) {
-        return {
-            {0.0, 1.0e6, -15.0, -15.0, 30e3},
-            {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
-            {5.0e6, 6.0e6, -13.0, -13.0, 1.0e6},
-            {6.0e6, 10.0e6, -25.0, -25.0, 1.0e6},
-        };
-    }
-    if (bw_mhz <= 10.1) {
-        return {
-            {0.0, 1.0e6, -18.0, -18.0, 30e3},
-            {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
-            {5.0e6, 10.0e6, -13.0, -13.0, 1.0e6},
-            {10.0e6, 15.0e6, -25.0, -25.0, 1.0e6},
-        };
-    }
-    if (bw_mhz <= 15.1) {
-        return {
-            {0.0, 1.0e6, -20.0, -20.0, 30e3},
-            {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
-            {5.0e6, 15.0e6, -13.0, -13.0, 1.0e6},
-            {15.0e6, 20.0e6, -25.0, -25.0, 1.0e6},
-        };
-    }
-    return {
-        {0.0, 1.0e6, -21.0, -21.0, 30e3},
-        {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
-        {5.0e6, 20.0e6, -13.0, -13.0, 1.0e6},
-        {20.0e6, 25.0e6, -25.0, -25.0, 1.0e6},
-    };
+    const auto& last = kLteSemTable.back();
+    return std::vector<threegpp::SemLimitSegment>(
+        last.segs.begin(), last.segs.begin() + static_cast<std::ptrdiff_t>(last.count));
 }
 
 threegpp::AclrSpec build_lte_aclr_spec(const LteBwSpec& bw) noexcept {

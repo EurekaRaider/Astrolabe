@@ -6,6 +6,7 @@
 #include <astrolabe/web/web_server.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -190,12 +191,17 @@ void parse_query_string(std::string_view qs, HttpRequest::StringMap& out) {
 }
 
 [[nodiscard]] std::string mime_for_path(std::string_view path) {
-    if (path.ends_with(".html")) return "text/html; charset=utf-8";
-    if (path.ends_with(".css")) return "text/css; charset=utf-8";
-    if (path.ends_with(".js")) return "application/javascript; charset=utf-8";
-    if (path.ends_with(".svg")) return "image/svg+xml";
-    if (path.ends_with(".json")) return "application/json; charset=utf-8";
-    if (path.ends_with(".png")) return "image/png";
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kMimeMap{{
+        {".html", "text/html; charset=utf-8"},
+        {".css", "text/css; charset=utf-8"},
+        {".js", "application/javascript; charset=utf-8"},
+        {".svg", "image/svg+xml"},
+        {".json", "application/json; charset=utf-8"},
+        {".png", "image/png"},
+    }};
+    for (const auto& [ext, mime] : kMimeMap) {
+        if (path.ends_with(ext)) return std::string(mime);
+    }
     return "application/octet-stream";
 }
 
@@ -206,6 +212,46 @@ void parse_query_string(std::string_view qs, HttpRequest::StringMap& out) {
     if (p.find('\\') != std::string_view::npos) return false;
     if (p.find('\0') != std::string_view::npos) return false;
     return true;
+}
+
+[[nodiscard]] std::string expand_html_includes(const std::filesystem::path& root,
+                                               std::string_view html) {
+    constexpr std::string_view kOpen = "<!-- @INCLUDE ";
+    constexpr std::string_view kClose = " -->";
+    std::string out;
+    out.reserve(html.size() + 16384);
+    std::size_t pos = 0;
+    while (pos < html.size()) {
+        const std::size_t tag = html.find(kOpen, pos);
+        if (tag == std::string_view::npos) {
+            out.append(html.substr(pos));
+            break;
+        }
+        out.append(html.substr(pos, tag - pos));
+        const std::size_t end_tag = html.find(kClose, tag + kOpen.size());
+        if (end_tag == std::string_view::npos) {
+            out.append(html.substr(tag));
+            break;
+        }
+        const std::string rel_sub =
+            std::string(trim_view(html.substr(tag + kOpen.size(), end_tag - (tag + kOpen.size()))));
+        const std::string slash_sub = "/" + rel_sub;
+        if (is_safe_static_subpath(slash_sub)) {
+            std::error_code ec;
+            const auto inc_path = std::filesystem::weakly_canonical(root / rel_sub, ec);
+            const auto rel = ec ? std::filesystem::path{} : inc_path.lexically_relative(root);
+            if (!ec && !rel.empty() && !rel.is_absolute() && *rel.begin() != ".." &&
+                std::filesystem::is_regular_file(inc_path, ec)) {
+                std::ifstream inc_ifs(inc_path, std::ios::binary);
+                if (inc_ifs) {
+                    out.append(std::istreambuf_iterator<char>(inc_ifs),
+                               std::istreambuf_iterator<char>());
+                }
+            }
+        }
+        pos = end_tag + kClose.size();
+    }
+    return out;
 }
 
 [[nodiscard]] std::optional<HttpResponse> try_serve_override_file(std::string_view static_root,
@@ -235,6 +281,15 @@ void parse_query_string(std::string_view qs, HttpRequest::StringMap& out) {
     if (file_size_bytes == 0 ||
         ifs.read(reinterpret_cast<char*>(data.data()),
                  static_cast<std::streamsize>(file_size_bytes))) {
+        if (norm_path.ends_with(".html") && !data.empty()) {
+            const std::string_view raw_sv(reinterpret_cast<const char*>(data.data()), data.size());
+            if (raw_sv.find("<!-- @INCLUDE ") != std::string_view::npos) {
+                const std::string stitched = expand_html_includes(root, raw_sv);
+                const std::span<const std::uint8_t> bytes(
+                    reinterpret_cast<const std::uint8_t*>(stitched.data()), stitched.size());
+                return HttpResponse::bytes(200, "OK", mime_for_path(norm_path), bytes, "no-cache");
+            }
+        }
         return HttpResponse::bytes(200, "OK", mime_for_path(norm_path), data, "no-cache");
     }
     return std::nullopt;
@@ -373,8 +428,9 @@ bool is_allowed_host_and_origin(const WebServerOptions& opts, const HttpRequest&
 }
 
 HttpResponse serve_static_asset(const WebServerOptions& opts, std::string_view req_path) {
+    const std::string decoded = url_decode_path(req_path);
     const std::string norm =
-        (req_path == "/" || req_path.empty()) ? "/index.html" : std::string(req_path);
+        (decoded == "/" || decoded.empty()) ? "/index.html" : decoded;
     if (!is_safe_static_subpath(norm)) {
         return HttpResponse::error_json(400, "Bad Request", "INVALID_PATH", "Invalid asset path");
     }

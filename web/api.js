@@ -275,6 +275,7 @@
     if (ctxChanged) {
       state.ctx = nextCtx;
       state.vsaDirty = false;
+      state.vsgDirty = false;
       state.rxParamsDirty = false;
       if ($('ctx-select')) $('ctx-select').value = state.ctx;
       $('res-ctx').textContent = state.ctx;

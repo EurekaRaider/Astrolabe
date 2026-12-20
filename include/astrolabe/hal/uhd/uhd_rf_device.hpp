@@ -29,6 +29,9 @@ public:
         double freq_hz,
         std::string_view port_id,
         std::string_view fixture_id = "") const override;
+    [[nodiscard]] double lookup_rx_cal_offset_db(double freq_hz,
+                                                 double gain_db,
+                                                 std::size_t channel = 0) const override;
 
     [[nodiscard]] Result<void> validate_vsa_config(const VsaConfig& cfg) const override;
     [[nodiscard]] std::optional<double> calibrated_max_rx_gain_db(

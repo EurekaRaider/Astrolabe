@@ -85,8 +85,6 @@ public:
     class Lease {
     public:
         Lease() = default;
-        Lease(AlignedSlabPool* pool, T* ptr, std::size_t capacity) noexcept
-            : control_(pool ? pool->control_ : nullptr), ptr_(ptr), capacity_(capacity) {}
 
         ~Lease() { release(); }
 

@@ -76,6 +76,17 @@ inline constexpr double kSubcarrierSpacingHz = 312.5e3; // 20 MHz / 64
     double csd_ns,
     dsp::IFftBackend& fft);
 
+// IEEE 802.11ax/be >=40 MHz dual content-channel (CC1 even subbands, CC2 odd subbands) SIG symbol
+[[nodiscard]] Result<std::vector<ComplexF>> build_dual_cc_sig52_symbol(
+    std::span<const std::uint8_t> cc1_coded_52bits,
+    std::span<const std::uint8_t> cc2_coded_52bits,
+    std::size_t sym_pilot_idx,
+    std::size_t n_fft,
+    std::size_t n_cp,
+    int n_subbands,
+    double csd_ns,
+    dsp::IFftBackend& fft);
+
 [[nodiscard]] Result<std::vector<ComplexF>> build_xstf_symbol(
     bool is_he_eht,
     std::size_t n_fft_sig,
@@ -261,6 +272,7 @@ struct MimoChannelEstimate {
     std::vector<std::array<std::array<ComplexF, 4>, 4>> h_mimo;
     std::vector<std::array<std::array<ComplexF, 4>, 4>> eq_w;
     double flatness_db{0.0};
+    bool flatness_pass{true};
 };
 
 [[nodiscard]] Result<MimoChannelEstimate> estimate_mimo_channel_and_weights(
@@ -276,7 +288,8 @@ struct MimoChannelEstimate {
     std::size_t n_cp_ltf,
     const std::vector<std::vector<ComplexF>>& rx_corr,
     const std::vector<std::vector<ComplexF>>& h_leg,
-    dsp::IFftBackend& fft);
+    dsp::IFftBackend& fft,
+    bool has_partial_ru = false);
 
 [[nodiscard]] std::array<ComplexF, 4> equalize_subcarrier(
     int k,
@@ -291,6 +304,14 @@ struct MimoChannelEstimate {
 [[nodiscard]] std::pair<std::size_t, std::size_t> detect_ofdm_packet_bounds(
     std::span<const ComplexF> iq,
     double fs_hz);
+
+[[nodiscard]] std::size_t find_lltf_start_fft_xcorr_precomputed(
+    std::span<const ComplexF> v_spec,
+    std::size_t pre_len,
+    std::span<const ComplexF> lltf_ref,
+    std::size_t search_lo,
+    std::size_t search_hi,
+    dsp::IFftBackend& fft);
 
 [[nodiscard]] std::size_t find_lltf_start_fft_xcorr(std::span<const ComplexF> v0_pre,
                                                     std::span<const ComplexF> lltf_ref,

@@ -55,4 +55,12 @@ void encode_user_blocks_bcc(const std::vector<std::vector<std::uint8_t>>& users,
                                           std::size_t user_bits_len,
                                           std::vector<std::vector<std::uint8_t>>& out_users);
 
+[[nodiscard]] std::vector<std::uint8_t> pack_dual_cc_sig52_symbols(
+    std::span<const std::uint8_t> cc1_coded,
+    std::span<const std::uint8_t> cc2_coded,
+    std::size_t& out_num_syms);
+void unpack_dual_cc_sig52_symbols(std::span<const std::uint8_t> interleaved,
+                                  std::vector<std::uint8_t>& out_cc1,
+                                  std::vector<std::uint8_t>& out_cc2);
+
 } // namespace astrolabe::standards::wifi::detail::sig_util

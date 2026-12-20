@@ -1,3 +1,6 @@
+#include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
+
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
@@ -5,9 +8,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <iomanip>
-#include <locale>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,13 +17,6 @@ namespace astrolabe::scpi {
 namespace {
 
 constexpr std::size_t kMaxHistoryEntries = 48;
-
-[[nodiscard]] std::string fmt_metric(double val, int prec = 2) {
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << std::fixed << std::setprecision(prec) << val;
-    return oss.str();
-}
 
 [[nodiscard]] std::uint64_t now_utc_ms() noexcept {
     const auto now = std::chrono::system_clock::now();
@@ -59,14 +52,16 @@ void populate_snapshot_waveform_and_results(
 } // namespace
 
 std::string ScpiRouter::summarize_result_headline(const MeasurementResult& res) {
-    std::ostringstream oss;
+    std::string out;
     bool first = true;
     auto append = [&](const std::string& label, const MetricEntry* m, int prec = 2) {
         if (!m) return;
-        if (!first) oss << " · ";
-        oss << label << ' ' << fmt_metric(m->value, prec);
+        if (!first) out.append(" · ");
+        out.append(label).push_back(' ');
+        out.append(detail::fmt_double(m->value, prec));
         if (!m->unit.empty()) {
-            oss << ' ' << m->unit;
+            out.push_back(' ');
+            out.append(m->unit);
         }
         first = false;
     };
@@ -90,7 +85,7 @@ std::string ScpiRouter::summarize_result_headline(const MeasurementResult& res) 
     if (first && !res.metrics.empty()) {
         append(res.metrics[0].name, &res.metrics[0], 2);
     }
-    return oss.str();
+    return out;
 }
 
 void ScpiRouter::record_history(const std::string& inst_id,
@@ -393,6 +388,12 @@ Result<void> ScpiRouter::set_inst_fixture(std::string_view inst_id,
     }
     notify_change("fixture", ctx->inst_id);
     return {};
+}
+
+Result<void> ScpiRouter::notify_global_fixture_loss_changed() {
+    auto r = retune_after_fixture_change(*global_ctx_);
+    notify_change("fixture", "GLOBAL");
+    return r;
 }
 
 Result<void> ScpiRouter::set_inst_standard_params(std::string_view inst_id,

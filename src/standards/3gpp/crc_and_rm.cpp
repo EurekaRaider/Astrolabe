@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -44,14 +45,12 @@ constexpr std::array<CrcSpec, 7> kCrcSpecs{{
     for (std::uint8_t raw_b : bits) {
         const std::uint32_t fb = ((reg & top_bit) != 0u ? 1u : 0u) ^ (raw_b & 1u);
         reg = (reg << 1u) & mask;
-        if (fb != 0u) {
-            reg ^= spec.poly;
-        }
+        if (fb != 0u) reg ^= spec.poly;
     }
     return reg & mask;
 }
 
-// Exact 32x11 binary rows from 3GPP TS 38.212 Table 5.3.3.3-1 (bit n at kRmMatrix[row][n]).
+// Exact 32x11 binary rows from 3GPP TS 38.212 Table 5.3.3.3-1 / TS 36.212 Table 5.2.2.6.4-1.
 constexpr std::array<std::array<std::uint8_t, 11>, 32> kRmMatrix{{
     {{1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1}}, {{1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1}},
     {{1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1}}, {{1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1}},
@@ -71,14 +70,20 @@ constexpr std::array<std::array<std::uint8_t, 11>, 32> kRmMatrix{{
     {{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}}, {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
 }};
 
+// Columns 11 and 12 of 3GPP TS 36.212 Table 5.2.3.3-1 extending kRmMatrix[0..19] to (20, 13).
+constexpr std::array<std::array<std::uint8_t, 2>, 20> kRm20ExtraCols{{
+    {{1, 0}}, {{1, 0}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {{0, 1}},
+    {{1, 1}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {{1, 1}}, {{0, 1}}, {{1, 1}},
+    {{1, 1}}, {{0, 1}}, {{1, 1}}, {{1, 1}}, {{0, 0}}, {{0, 0}},
+}};
+
 [[nodiscard]] std::uint8_t rm_base_bit(std::uint16_t word,
                                        std::size_t num_info,
                                        std::size_t row) noexcept {
     std::uint8_t acc = 0u;
     for (std::size_t n = 0; n < num_info; ++n) {
-        if ((word >> n) & 1u) {
-            acc ^= kRmMatrix[row][n];
-        }
+        if (!((word >> n) & 1u)) continue;
+        acc ^= (n < 11) ? kRmMatrix[row][n] : kRm20ExtraCols[row][n - 11];
     }
     return acc & 1u;
 }
@@ -93,7 +98,7 @@ constexpr std::array<std::array<std::uint8_t, 11>, 32> kRmMatrix{{
     for (std::uint8_t w = 0; w < 4; ++w) {
         const std::uint8_t b0 = w & 1u;
         const std::uint8_t b1 = (w >> 1u) & 1u;
-        const std::uint8_t b2 = static_cast<std::uint8_t>(b0 ^ b1);
+        const auto b2 = static_cast<std::uint8_t>(b0 ^ b1);
         const double m =
             (b0 ? -acc[0] : acc[0]) + (b1 ? -acc[1] : acc[1]) + (b2 ? -acc[2] : acc[2]);
         if (m > best_metric) {
@@ -139,9 +144,7 @@ bool verify_crc_bits(std::span<const std::uint8_t> bits_with_crc,
                      CrcType type,
                      std::uint32_t rnti_mask) noexcept {
     const auto& spec = lookup_crc_spec(type);
-    if (bits_with_crc.size() < spec.width) {
-        return false;
-    }
+    if (bits_with_crc.size() < spec.width) return false;
     const std::size_t payload_len = bits_with_crc.size() - spec.width;
     const std::uint32_t mask = (spec.width == 32) ? 0xFFFFFFFFu : ((1u << spec.width) - 1u);
     const std::uint32_t expected =
@@ -171,9 +174,7 @@ Result<std::vector<std::uint8_t>> encode_small_uci_bits(std::span<const std::uin
             static_cast<std::uint8_t>(info_bits[1] & 1u),
             static_cast<std::uint8_t>((info_bits[0] ^ info_bits[1]) & 1u),
         }};
-        for (std::size_t i = 0; i < out_coded_bits; ++i) {
-            out[i] = simplex[i % 3];
-        }
+        for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = simplex[i % 3];
         return out;
     }
 
@@ -182,12 +183,8 @@ Result<std::vector<std::uint8_t>> encode_small_uci_bits(std::span<const std::uin
         if (info_bits[n] & 1u) word |= static_cast<std::uint16_t>(1u << n);
     }
     std::array<std::uint8_t, 32> base{};
-    for (std::size_t r = 0; r < 32; ++r) {
-        base[r] = rm_base_bit(word, k, r);
-    }
-    for (std::size_t i = 0; i < out_coded_bits; ++i) {
-        out[i] = base[i & 31u];
-    }
+    for (std::size_t r = 0; r < 32; ++r) base[r] = rm_base_bit(word, k, r);
+    for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = base[i & 31u];
     return out;
 }
 
@@ -202,9 +199,7 @@ Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> c
         for (float l : coded_llrs) sum += static_cast<double>(l);
         return std::vector<std::uint8_t>{static_cast<std::uint8_t>(sum < 0.0 ? 1u : 0u)};
     }
-    if (num_info_bits == 2) {
-        return decode_simplex_2bit(coded_llrs);
-    }
+    if (num_info_bits == 2) return decode_simplex_2bit(coded_llrs);
 
     std::array<double, 32> folded{};
     for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
@@ -228,6 +223,79 @@ Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> c
         decoded[n] = static_cast<std::uint8_t>((best_word >> n) & 1u);
     }
     return decoded;
+}
+
+Result<std::vector<std::uint8_t>> encode_pucch_f2_rm20(std::span<const std::uint8_t> info_bits) {
+    const std::size_t a = info_bits.size();
+    if (a == 0 || a > 13) {
+        return make_error(ErrorCode::InvalidArgument, "PUCCH Format 2 RM(20, A) expects 1..13 bits");
+    }
+    std::uint16_t word = 0u;
+    for (std::size_t n = 0; n < a; ++n) {
+        if (info_bits[n] & 1u) word |= static_cast<std::uint16_t>(1u << n);
+    }
+    std::vector<std::uint8_t> out(20);
+    for (std::size_t r = 0; r < 20; ++r) out[r] = rm_base_bit(word, a, r);
+    return out;
+}
+
+Result<std::vector<std::uint8_t>> decode_pucch_f2_rm20(std::span<const float> coded_llrs_20,
+                                                       std::size_t num_info_bits) {
+    if (num_info_bits == 0 || num_info_bits > 13 || coded_llrs_20.size() < 20) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "PUCCH Format 2 RM(20, A) decoder expects 1..13 info bits and 20 LLRs");
+    }
+    const auto num_cw = static_cast<std::uint16_t>(1u << num_info_bits);
+    double best_score = -std::numeric_limits<double>::infinity();
+    std::uint16_t best_word = 0u;
+    for (std::uint16_t w = 0; w < num_cw; ++w) {
+        double score = 0.0;
+        for (std::size_t r = 0; r < 20; ++r) {
+            const auto l = static_cast<double>(coded_llrs_20[r]);
+            score += rm_base_bit(w, num_info_bits, r) ? -l : l;
+        }
+        if (score > best_score) {
+            best_score = score;
+            best_word = w;
+        }
+    }
+    std::vector<std::uint8_t> decoded(num_info_bits);
+    for (std::size_t n = 0; n < num_info_bits; ++n) {
+        decoded[n] = static_cast<std::uint8_t>((best_word >> n) & 1u);
+    }
+    return decoded;
+}
+
+std::vector<std::uint8_t> build_3gpp_uci_info_bits(std::size_t num_bits, std::uint32_t payload) {
+    std::vector<std::uint8_t> out(num_bits, 0u);
+    for (std::size_t i = 0; i < num_bits; ++i) {
+        out[i] = (i < 32) ? static_cast<std::uint8_t>((payload >> i) & 1u)
+                          : static_cast<std::uint8_t>((i + 1) & 1u);
+    }
+    return out;
+}
+
+bool verify_reencoded_uci_llrs(std::span<const float> coded_llrs,
+                               std::span<const std::uint8_t> decoded_info_bits,
+                               bool use_pucch_f2_rm20,
+                               double min_mean_abs_llr,
+                               double min_corr_ratio) {
+    if (coded_llrs.empty() || decoded_info_bits.empty()) return false;
+    auto re_enc = use_pucch_f2_rm20 ? encode_pucch_f2_rm20(decoded_info_bits)
+                                    : encode_small_uci_bits(decoded_info_bits, coded_llrs.size());
+    if (!re_enc || re_enc->size() != coded_llrs.size()) return false;
+    double agreed_sum = 0.0;
+    double abs_sum = 0.0;
+    for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
+        const float llr = coded_llrs[i];
+        if (!std::isfinite(llr)) return false;
+        const double sign = (((*re_enc)[i] & 1u) != 0u) ? -1.0 : 1.0;
+        agreed_sum += sign * static_cast<double>(llr);
+        abs_sum += std::abs(static_cast<double>(llr));
+    }
+    const double mean_abs_llr = abs_sum / static_cast<double>(coded_llrs.size());
+    const double norm_corr = (abs_sum > 1e-12) ? (agreed_sum / abs_sum) : 0.0;
+    return (mean_abs_llr >= min_mean_abs_llr) && (norm_corr >= min_corr_ratio);
 }
 
 } // namespace astrolabe::standards::threegpp

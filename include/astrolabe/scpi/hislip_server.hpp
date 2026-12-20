@@ -29,9 +29,8 @@ public:
     void stop() override;
     [[nodiscard]] std::uint16_t bound_port() const noexcept override;
 
-    // Configure maximum time allowed for a newly accepted TCP connection to send Initialize or
-    // AsyncInitialize before being closed (prevents idle uninitialized sockets from exhausting slots).
     void set_handshake_timeout_ms(int timeout_ms) noexcept;
+    void set_idle_timeout_ms(int timeout_ms) noexcept;
 
 private:
     enum class ChannelRole : std::uint8_t {
@@ -49,8 +48,11 @@ private:
     void release_session_locks_locked(std::uint16_t sid) noexcept;
     [[nodiscard]] bool has_lock_access_locked(std::uint16_t sid) const noexcept;
     [[nodiscard]] bool wait_for_lock_access(std::uint16_t sid,
+                                            std::intptr_t client_fd,
+                                            std::uint64_t arrival_epoch,
                                             const SessionState& sess,
-                                            const std::atomic<bool>& running);
+                                            const std::atomic<bool>& running,
+                                            bool& cleared_out);
     [[nodiscard]] std::uint8_t handle_lock_request(std::uint16_t sid,
                                                    std::uint8_t ctrl,
                                                    std::uint32_t timeout_ms,
@@ -58,7 +60,12 @@ private:
                                                    const SessionState& sess,
                                                    const std::atomic<bool>& running);
 
+    [[nodiscard]] bool try_append_pending_data_locked(SessionState& sess, std::string_view chunk);
+    void clear_pending_data_locked(SessionState& sess) noexcept;
+    [[nodiscard]] std::string take_pending_data_locked(SessionState& sess);
+
     [[nodiscard]] bool handle_initialize_msg(std::intptr_t client_fd,
+                                             std::uint32_t param,
                                              std::string_view payload,
                                              ChannelRole& role,
                                              std::uint16_t& bound_sid,
@@ -83,12 +90,24 @@ private:
                                             std::uint16_t bound_sid,
                                             SessionState& sess,
                                             const std::atomic<bool>& running);
+    [[nodiscard]] bool dispatch_client_frame(std::intptr_t client_fd,
+                                             std::uint8_t msg_type,
+                                             std::uint8_t ctrl,
+                                             std::uint32_t param,
+                                             const std::string& payload,
+                                             ChannelRole& role,
+                                             std::uint16_t& bound_sid,
+                                             std::shared_ptr<SessionState>& sess,
+                                             const std::atomic<bool>& running);
+    [[nodiscard]] std::uint8_t unlock_session_once_locked(std::uint16_t sid);
 
     ScpiRouter& router_;
-    std::atomic<std::uint16_t> next_session_id_{1}; // Relaxed atomic session ID generator.
-    std::atomic<int> handshake_timeout_ms_{5000};   // Acq/rel handshake timeout in ms.
-    std::atomic<bool> stopping_{false};             // Wakes lock_cv_ waiters during stop().
-    std::mutex sessions_mu_;                        // Guards sessions_ map and VISA lock state.
+    std::atomic<std::uint16_t> next_session_id_{1};  // Relaxed atomic session ID generator.
+    std::atomic<int> handshake_timeout_ms_{5000};    // Acq/rel pre-init handshake timeout in ms.
+    std::atomic<int> idle_timeout_ms_{300000};       // Acq/rel post-init idle timeout in ms.
+    std::atomic<bool> stopping_{false};              // Wakes lock_cv_ waiters during stop().
+    std::atomic<std::uint64_t> total_pending_bytes_{0}; // Global pending Data budget across sessions.
+    std::mutex sessions_mu_;                         // Guards sessions_ map and VISA lock state.
     std::condition_variable lock_cv_;
     std::unordered_map<std::uint16_t, std::shared_ptr<SessionState>> sessions_;
     std::uint16_t exclusive_lock_sid_{0};

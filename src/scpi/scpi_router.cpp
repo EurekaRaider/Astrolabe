@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/core/string_utils.hpp>
@@ -8,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,12 +43,19 @@ struct ScopedErrorQueueSuppressor {
 
 } // namespace
 
+std::optional<std::string> validate_fixture_port_id(std::string_view raw_port_id,
+                                                    std::size_t max_ports) {
+    return detail::normalize_fixture_port_token(raw_port_id, 0, max_ports);
+}
+
 ScpiRouter::ScpiRouter(HostEngine& engine) : engine_(engine) {
     global_ctx_ = std::make_shared<InstContext>();
     global_ctx_->inst_id = "GLOBAL";
     global_ctx_->is_global = true;
     contexts_["GLOBAL"] = global_ctx_;
 }
+
+ScpiRouter::~ScpiRouter() = default;
 
 Result<void> ScpiRouter::register_inst(const InstEndpointConfig& cfg) {
     const std::string norm_id = to_upper(trim(cfg.inst_id));
@@ -208,19 +215,21 @@ Result<std::vector<std::size_t>> ScpiRouter::resolve_inst_channels(
         return requested;
     }
 
+    const bool all_physical = std::all_of(requested.begin(), requested.end(), [&](std::size_t ch) {
+        return std::find(allowed.begin(), allowed.end(), ch) != allowed.end();
+    });
+    const bool all_relative =
+        !all_physical && std::all_of(requested.begin(), requested.end(),
+                                     [&](std::size_t ch) { return ch < allowed.size(); });
+    if (!all_physical && !all_relative) {
+        return make_error(ErrorCode::HardwareCapabilityExceeded,
+                          "Requested channel list is not assigned to " + ctx.inst_id);
+    }
+
     std::vector<std::size_t> mapped;
     mapped.reserve(requested.size());
     for (std::size_t ch : requested) {
-        std::size_t phys = 0;
-        if (ch < allowed.size()) {
-            phys = allowed[ch];
-        } else if (std::find(allowed.begin(), allowed.end(), ch) != allowed.end()) {
-            phys = ch;
-        } else {
-            return make_error(ErrorCode::HardwareCapabilityExceeded,
-                              "Channel " + std::to_string(ch) + " is not assigned to " +
-                                  ctx.inst_id);
-        }
+        const std::size_t phys = all_physical ? ch : allowed[ch];
         if (phys >= hw_max) {
             return make_error(ErrorCode::HardwareCapabilityExceeded,
                               "Mapped physical channel " + std::to_string(phys) +
@@ -283,16 +292,22 @@ void ScpiRouter::push_error(InstContext& ctx, int scpi_code, const std::string& 
     g_line_last_pushed_error = entry;
     std::lock_guard<std::mutex> lock(ctx.err_mu);
     ctx.esr = static_cast<std::uint8_t>(ctx.esr | scpi_error_to_esr_bit(scpi_code));
-    if (ctx.error_queue.size() < 64) {
+    if (ctx.error_queue.size() < 63) {
         ctx.error_queue.push_back(std::move(entry));
+    } else if (ctx.error_queue.size() == 63) {
+        ctx.error_queue.emplace_back("-350,\"Queue overflow\"");
     }
 }
 
 std::string ScpiRouter::pop_error(InstContext& ctx) {
-    std::lock_guard<std::mutex> lock(ctx.err_mu);
-    if (ctx.error_queue.empty()) return "0,\"No error\"";
-    std::string front = std::move(ctx.error_queue.front());
-    ctx.error_queue.pop_front();
+    std::string front;
+    {
+        std::lock_guard<std::mutex> lock(ctx.err_mu);
+        if (ctx.error_queue.empty()) return "0,\"No error\"";
+        front = std::move(ctx.error_queue.front());
+        ctx.error_queue.pop_front();
+    }
+    if (!g_suppress_error_queue_push) notify_change("errors", ctx.inst_id);
     return front;
 }
 
@@ -328,6 +343,7 @@ Result<void> ScpiRouter::emergency_stop_all_rf() {
     }
     for (auto& c : all_ctxs) {
         std::lock_guard<std::mutex> st(c->state_mu);
+        ++c->tx_generation_seq;
         ++c->tx_stop_seq;
         c->vsg_cfg.playing = false;
         c->cal_vsg_cw_active = false;
@@ -358,7 +374,7 @@ void ScpiRouter::dispatch_resolved_command(InstContext& ctx,
                                            std::vector<std::string>& responses,
                                            bool& mutated) {
     if (resolved.syntax_error) {
-        push_error(ctx, -102,
+        push_error(ctx, resolved.block_data_error ? -161 : -102,
                    resolved.error_detail.empty() ? "SCPI syntax error" : resolved.error_detail);
         if (resolved.is_query) responses.emplace_back("ERROR");
         return;
@@ -402,17 +418,20 @@ std::optional<std::string> ScpiRouter::execute_line(std::string_view line,
     ScopedLineErrorDeduper dedup_guard;
     std::vector<std::string> responses;
     bool mutated = false;
+    bool line_had_error = false;
     for (const auto& resolved : cmds) {
+        if (line_had_error && !resolved.is_query) continue;
         dispatch_resolved_command(*ctx, resolved, responses, mutated);
+        if (!g_line_last_pushed_error.empty()) line_had_error = true;
     }
     if (mutated && !g_suppress_error_queue_push) notify_change("state", ctx->inst_id);
     if (responses.empty()) return std::nullopt;
-    std::ostringstream oss;
+    std::string joined;
     for (std::size_t i = 0; i < responses.size(); ++i) {
-        if (i > 0) oss << ';';
-        oss << responses[i];
+        if (i > 0) joined.push_back(';');
+        joined.append(responses[i]);
     }
-    return oss.str();
+    return joined;
 }
 
 } // namespace astrolabe::scpi

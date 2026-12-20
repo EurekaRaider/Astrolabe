@@ -130,21 +130,33 @@ namespace astrolabe::web::detail {
 [[nodiscard]] inline HttpResponse map_engine_error(const Error& err) {
     int status = 400;
     const char* code_str = "ENGINE_ERROR";
-    if (err.code == ErrorCode::StandardNotFound) {
-        status = 404;
-        code_str = "STANDARD_NOT_FOUND";
-    } else if (err.code == ErrorCode::DynamicRangeOverload) {
-        status = 422;
-        code_str = "SIGNAL_OVERDRIVEN";
-    } else if (err.code == ErrorCode::DynamicRangeUnderload) {
-        status = 422;
-        code_str = "SIGNAL_UNDERDRIVEN";
-    } else if (err.code == ErrorCode::HardwareCapabilityExceeded) {
-        status = 422;
-        code_str = "CAPABILITY_EXCEEDED";
-    } else if (err.code == ErrorCode::InternalError || err.code == ErrorCode::StorageError ||
-               err.code == ErrorCode::HardwareIoError) {
-        status = 500;
+    if (err.code == ErrorCode::InvalidArgument && err.message.rfind("Unknown INST", 0) == 0) {
+        return HttpResponse::error_json(404, "Not Found", "UNKNOWN_INST", err.message);
+    }
+    switch (err.code) {
+        case ErrorCode::StandardNotFound:
+            status = 404;
+            code_str = "STANDARD_NOT_FOUND";
+            break;
+        case ErrorCode::DynamicRangeOverload:
+            status = 422;
+            code_str = "SIGNAL_OVERDRIVEN";
+            break;
+        case ErrorCode::DynamicRangeUnderload:
+            status = 422;
+            code_str = "SIGNAL_UNDERDRIVEN";
+            break;
+        case ErrorCode::HardwareCapabilityExceeded:
+            status = 422;
+            code_str = "CAPABILITY_EXCEEDED";
+            break;
+        case ErrorCode::InternalError:
+        case ErrorCode::StorageError:
+        case ErrorCode::HardwareIoError:
+            status = 500;
+            break;
+        default:
+            break;
     }
     return HttpResponse::error_json(status, status == 404 ? "Not Found"
                                            : status == 422 ? "Unprocessable Entity"

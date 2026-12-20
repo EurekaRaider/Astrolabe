@@ -1,9 +1,11 @@
 #include "wifi_ldpc_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace astrolabe::standards::wifi {
@@ -26,14 +28,12 @@ std::size_t lookup_nsd_short(std::size_t n_sd, bool is_he_eht) noexcept {
         return std::max<std::size_t>(1, n_sd / 4);
     }
     // IEEE Std 802.11ax-2021 Table 27-33 / 802.11be Table 36-41: N_SD,short
-    if (n_sd == 24) return 6;
-    if (n_sd == 48) return 12;
-    if (n_sd == 102) return 24;
-    if (n_sd == 234) return 60;
-    if (n_sd == 468) return 120;
-    if (n_sd == 980) return 240;
-    if (n_sd == 1960) return 480;
-    if (n_sd == 3920) return 960;
+    static constexpr std::array<std::pair<std::size_t, std::size_t>, 8> kShortTable{{
+        {24, 6}, {48, 12}, {102, 24}, {234, 60}, {468, 120}, {980, 240}, {1960, 480}, {3920, 960},
+    }};
+    for (const auto& [sd, sh] : kShortTable) {
+        if (n_sd == sd) return sh;
+    }
     return std::max<std::size_t>(1, n_sd / 4);
 }
 
@@ -294,13 +294,24 @@ std::vector<std::uint8_t> ldpc_decode_rate_matched(std::span<const std::uint8_t>
     return out;
 }
 
-std::size_t ldpc_tone_mapping_distance(std::size_t n_sd) noexcept {
+std::size_t ldpc_tone_mapping_distance(std::size_t n_sd, bool is_vht) noexcept {
+    if (is_vht) {
+        // IEEE Std 802.11ac-2013 §21.3.10.9.2 Table 21-22 (VHT 20/40/80/160 MHz)
+        static constexpr std::array<std::pair<std::size_t, std::size_t>, 4> kVhtDtm{{
+            {52, 4}, {108, 6}, {234, 9}, {468, 9},
+        }};
+        for (const auto& [sd, dtm] : kVhtDtm) {
+            if (n_sd == sd) return dtm;
+        }
+        return 1;
+    }
     // IEEE Std 802.11ax-2021 Table 27-39 / 802.11be §36.3.12.12
-    if (n_sd == 48) return 3;
-    if (n_sd == 102) return 6;
-    if (n_sd == 234) return 9;
-    if (n_sd == 468) return 12;
-    if (n_sd == 980 || n_sd == 1960 || n_sd == 3920) return 20;
+    static constexpr std::array<std::pair<std::size_t, std::size_t>, 7> kHeEhtDtm{{
+        {48, 3}, {102, 6}, {234, 9}, {468, 12}, {980, 20}, {1960, 20}, {3920, 20},
+    }};
+    for (const auto& [sd, dtm] : kHeEhtDtm) {
+        if (n_sd == sd) return dtm;
+    }
     return 1;
 }
 
@@ -308,18 +319,21 @@ void ldpc_tone_map_symbol_into(std::span<const std::uint8_t> sym_bits,
                                std::size_t n_sd,
                                std::size_t n_bpsc,
                                bool inverse,
-                               std::vector<std::uint8_t>& out) {
+                               std::vector<std::uint8_t>& out,
+                               bool is_vht) {
     if (n_sd == 0 || n_bpsc == 0 || sym_bits.size() != n_sd * n_bpsc) {
         out.assign(sym_bits.begin(), sym_bits.end());
         return;
     }
-    const std::size_t d_tm = ldpc_tone_mapping_distance(n_sd);
+    const std::size_t d_tm = ldpc_tone_mapping_distance(n_sd, is_vht);
     if (d_tm <= 1) {
         out.assign(sym_bits.begin(), sym_bits.end());
         return;
     }
 
-    const std::size_t seg_tones = (n_sd >= 980 && (n_sd % 980 == 0)) ? 980 : n_sd;
+    // VHT 160 MHz maps two 234-tone 80 MHz segments; HE/EHT 160/320 MHz maps 980-tone 80 MHz segments.
+    const std::size_t seg_tones =
+        (is_vht && n_sd == 468) ? 234 : ((n_sd >= 980 && (n_sd % 980 == 0)) ? 980 : n_sd);
     const std::size_t n_segs = n_sd / seg_tones;
     const std::size_t cols = seg_tones / d_tm;
     out.resize(sym_bits.size());
@@ -340,9 +354,10 @@ void ldpc_tone_map_symbol_into(std::span<const std::uint8_t> sym_bits,
 std::vector<std::uint8_t> ldpc_tone_map_symbol(std::span<const std::uint8_t> sym_bits,
                                                std::size_t n_sd,
                                                std::size_t n_bpsc,
-                                               bool inverse) {
+                                               bool inverse,
+                                               bool is_vht) {
     std::vector<std::uint8_t> out;
-    ldpc_tone_map_symbol_into(sym_bits, n_sd, n_bpsc, inverse, out);
+    ldpc_tone_map_symbol_into(sym_bits, n_sd, n_bpsc, inverse, out, is_vht);
     return out;
 }
 

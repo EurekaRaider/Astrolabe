@@ -207,6 +207,12 @@ struct PostCaptureDrSummary {
             "increase DUT TX power.");
 }
 
+[[nodiscard]] bool has_any_channel_saturation(const CalibratedBurstMeta& meta) noexcept {
+    if (meta.is_saturated) return true;
+    return std::any_of(meta.channel_saturated.begin(), meta.channel_saturated.end(),
+                       [](std::uint8_t v) noexcept { return v != 0u; });
+}
+
 } // namespace
 
 Result<void> check_pre_capture_dynamic_range(const HardwareCapabilities& caps,
@@ -266,7 +272,8 @@ Result<void> check_post_capture_dynamic_range(const HardwareCapabilities& caps,
     const double bw_hz = std::max(1.0, sig.occupied_bw_hz);
     const auto sum = summarize_post_capture_channels(caps, sig, burst, bw_hz);
 
-    if (burst.meta.is_saturated || sum.worst_conn_peak_dbm > caps.rx_max_peak_input_dbm) {
+    if (has_any_channel_saturation(burst.meta) ||
+        sum.worst_conn_peak_dbm > caps.rx_max_peak_input_dbm) {
         return make_post_overload_error(caps, cfg, burst.meta, sum);
     }
     if (sum.best_margin_db < 0.0) {

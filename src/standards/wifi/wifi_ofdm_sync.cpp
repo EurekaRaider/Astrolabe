@@ -35,51 +35,49 @@ std::pair<std::size_t, std::size_t> detect_ofdm_packet_bounds(std::span<const Co
     }
     if (!std::isfinite(pk) || pk <= 1.0e-20f) return {0, 0};
     const float th = pk * 0.01f;
-    std::size_t s = 0;
-    while (s < n && env[s] < th) ++s;
-    if (s >= n) return {0, n};
-    s = (s > win) ? (s - win) : 0;
-    while (s < n && (iq[s].real() * iq[s].real() + iq[s].imag() * iq[s].imag()) < pk * 0.002f) {
-        ++s;
-    }
-
     const auto max_gap = static_cast<std::size_t>(std::max(32.0, std::round(4.0e-6 * fs_hz)));
-    std::size_t e = s;
-    std::size_t gap = 0;
-    for (std::size_t i = s; i < n; ++i) {
+    std::size_t best_s = 0, best_e = 0, cur_s = n, cur_e = 0, gap = 0;
+    for (std::size_t i = 0; i < n; ++i) {
         if (env[i] >= th) {
-            e = i + 1;
+            if (cur_s == n) cur_s = (i > win) ? (i - win) : 0;
+            cur_e = i + 1;
             gap = 0;
-        } else if (++gap > max_gap) {
-            break;
+            if (cur_e - cur_s > best_e - best_s) {
+                best_s = cur_s;
+                best_e = cur_e;
+            }
+        } else if (cur_s < n && ++gap > max_gap) {
+            cur_s = n;
+            gap = 0;
         }
     }
-    return (e > s + 64) ? std::make_pair(s, e) : std::make_pair(std::size_t{0}, n);
+    if (best_e == 0) return {0, n};
+    while (best_s < best_e && std::norm(iq[best_s]) < pk * 0.002f) ++best_s;
+    while (best_e > best_s + 1 && std::norm(iq[best_e - 1]) < pk * 0.002f) --best_e;
+    return (best_e > best_s + 64) ? std::make_pair(best_s, best_e)
+                                  : std::make_pair(std::size_t{0}, n);
 }
 
 // O(N log N) FFT-accelerated L-LTF dual-symbol cross-correlation fine timing synchronizer!
-std::size_t find_lltf_start_fft_xcorr(std::span<const ComplexF> v0_pre,
-                                      std::span<const ComplexF> lltf_ref,
-                                      std::size_t search_lo,
-                                      std::size_t search_hi,
-                                      dsp::IFftBackend& fft) {
+std::size_t find_lltf_start_fft_xcorr_precomputed(std::span<const ComplexF> v_spec,
+                                                  std::size_t pre_len,
+                                                  std::span<const ComplexF> lltf_ref,
+                                                  std::size_t search_lo,
+                                                  std::size_t search_hi,
+                                                  dsp::IFftBackend& fft) {
     const std::size_t n_fft = lltf_ref.size();
-    const std::size_t pre_len = v0_pre.size();
-    if (n_fft == 0 || pre_len < 2 * n_fft) return search_lo;
+    const std::size_t m = v_spec.size();
+    if (n_fft == 0 || pre_len < 2 * n_fft || m < pre_len + n_fft) return search_lo;
 
-    const std::size_t m = std::bit_ceil(pre_len + n_fft);
-    std::vector<ComplexF> v_pad(m, ComplexF{0.0f, 0.0f});
     std::vector<ComplexF> r_pad(m, ComplexF{0.0f, 0.0f});
-    std::copy(v0_pre.begin(), v0_pre.end(), v_pad.begin());
     std::copy(lltf_ref.begin(), lltf_ref.end(), r_pad.begin());
 
-    std::vector<ComplexF> v_spec(m);
     std::vector<ComplexF> r_spec(m);
-    if (!fft.forward(v_pad, v_spec) || !fft.forward(r_pad, r_spec)) return search_lo;
-    for (std::size_t i = 0; i < m; ++i) v_spec[i] *= std::conj(r_spec[i]);
+    if (!fft.forward(r_pad, r_spec)) return search_lo;
+    for (std::size_t i = 0; i < m; ++i) r_spec[i] = v_spec[i] * std::conj(r_spec[i]);
 
     std::vector<ComplexF> corr(m);
-    if (!fft.inverse(v_spec, corr)) return search_lo;
+    if (!fft.inverse(r_spec, corr)) return search_lo;
 
     std::size_t best_pos = search_lo;
     double best_metric = -1.0;
@@ -92,6 +90,25 @@ std::size_t find_lltf_start_fft_xcorr(std::span<const ComplexF> v0_pre,
         }
     }
     return best_pos;
+}
+
+std::size_t find_lltf_start_fft_xcorr(std::span<const ComplexF> v0_pre,
+                                      std::span<const ComplexF> lltf_ref,
+                                      std::size_t search_lo,
+                                      std::size_t search_hi,
+                                      dsp::IFftBackend& fft) {
+    const std::size_t n_fft = lltf_ref.size();
+    const std::size_t pre_len = v0_pre.size();
+    if (n_fft == 0 || pre_len < 2 * n_fft) return search_lo;
+
+    const std::size_t m = std::bit_ceil(pre_len + n_fft);
+    std::vector<ComplexF> v_pad(m, ComplexF{0.0f, 0.0f});
+    std::copy(v0_pre.begin(), v0_pre.end(), v_pad.begin());
+
+    std::vector<ComplexF> v_spec(m);
+    if (!fft.forward(v_pad, v_spec)) return search_lo;
+    return find_lltf_start_fft_xcorr_precomputed(v_spec, pre_len, lltf_ref, search_lo, search_hi,
+                                                 fft);
 }
 
 std::array<ComplexF, 4> solve_complex_linear_4x4(

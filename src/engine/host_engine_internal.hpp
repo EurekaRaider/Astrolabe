@@ -59,6 +59,37 @@ struct FutureDrainGuard {
 //   - "AUTO" / "TABLE" / "TABL" / "OFF" -> clears override (falls back to active fixture Loss Table)
 //   - "<db>"                            -> uniform scalar override for all channels
 //   - "<ch0_db_or_AUTO>|<ch1>|..."      -> per-channel overrides (rejects empty tokens / trailing '|')
+[[nodiscard]] inline Result<std::vector<std::optional<double>>> parse_pipe_delimited_loss_list(
+    std::string_view trimmed) {
+    std::vector<std::optional<double>> ch_vals_db;
+    std::size_t pos = 0;
+    while (true) {
+        const std::size_t bar = trimmed.find('|', pos);
+        const std::string_view seg = (bar == std::string_view::npos)
+                                         ? trimmed.substr(pos)
+                                         : trimmed.substr(pos, bar - pos);
+        const std::string_view tok = trim_view(seg);
+        if (tok.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Empty token in per-channel loss_db list: '" + std::string(trimmed) +
+                                  "'");
+        }
+        if (is_auto_loss_keyword(to_upper(tok))) {
+            ch_vals_db.emplace_back(std::nullopt);
+        } else {
+            auto val_db = parse_double(tok);
+            if (!val_db) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "Invalid per-channel loss_db value: '" + std::string(tok) + "'");
+            }
+            ch_vals_db.emplace_back(*val_db);
+        }
+        if (bar == std::string_view::npos) break;
+        pos = bar + 1;
+    }
+    return ch_vals_db;
+}
+
 [[nodiscard]] inline Result<void> parse_loss_override_value(
     std::string_view raw,
     std::optional<double>& scalar_db_out,
@@ -67,51 +98,21 @@ struct FutureDrainGuard {
     if (trimmed.empty()) {
         return make_error(ErrorCode::InvalidArgument, "Empty loss_db override value");
     }
-    const std::string upper = to_upper(trimmed);
-    if (is_auto_loss_keyword(upper)) {
+    if (is_auto_loss_keyword(to_upper(trimmed))) {
         scalar_db_out.reset();
         per_ch_db_out.clear();
         return {};
     }
     if (trimmed.find('|') != std::string::npos) {
-        std::vector<std::optional<double>> ch_vals_db;
-        std::size_t pos = 0;
-        while (true) {
-            const std::size_t bar = trimmed.find('|', pos);
-            const std::string_view seg =
-                (bar == std::string::npos)
-                    ? std::string_view(trimmed).substr(pos)
-                    : std::string_view(trimmed).substr(pos, bar - pos);
-            const std::string_view tok = trim_view(seg);
-            if (tok.empty()) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "Empty token in per-channel loss_db list: '" + trimmed + "'");
-            }
-            const std::string tok_upper = to_upper(tok);
-            if (is_auto_loss_keyword(tok_upper)) {
-                ch_vals_db.emplace_back(std::nullopt);
-            } else {
-                auto val_db = parse_double(tok);
-                if (!val_db) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "Invalid per-channel loss_db value: '" + std::string(tok) +
-                                          "'");
-                }
-                ch_vals_db.emplace_back(*val_db);
-            }
-            if (bar == std::string::npos) {
-                break;
-            }
-            pos = bar + 1;
-        }
+        auto list_res = parse_pipe_delimited_loss_list(trimmed);
+        if (!list_res) return std::unexpected(list_res.error());
         scalar_db_out.reset();
-        per_ch_db_out = std::move(ch_vals_db);
+        per_ch_db_out = std::move(*list_res);
         return {};
     }
     auto val_db = parse_double(trimmed);
     if (!val_db) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "Invalid loss_db value: '" + trimmed + "'");
+        return make_error(ErrorCode::InvalidArgument, "Invalid loss_db value: '" + trimmed + "'");
     }
     scalar_db_out = *val_db;
     per_ch_db_out.clear();
@@ -205,6 +206,12 @@ struct SharedDdcCtx {
     std::vector<float> ddc_lpf;
 };
 
+[[nodiscard]] ParallelSchedulePlan build_multi_dut_schedule_plan(
+    const std::vector<StationBinding>& list,
+    const VsaConfig& base_cfg,
+    const HardwareCapabilities& caps,
+    const StandardRegistry& standards);
+
 void decimate_shifted_channel(std::span<const ComplexF> wide_ch,
                               AlignedSlabPool<ComplexF>& slab_pool,
                               double dphi_rad,
@@ -213,6 +220,7 @@ void decimate_shifted_channel(std::span<const ComplexF> wide_ch,
                               std::span<ComplexF> out_ch);
 
 [[nodiscard]] CalibratedIqBurst extract_station_burst_ddc(const SharedDdcCtx& ctx,
+                                                          const IRfDevice& device,
                                                           AlignedSlabPool<ComplexF>& slab_pool,
                                                           const StationPlan& plan,
                                                           double mid_freq_hz,

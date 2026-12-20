@@ -72,6 +72,7 @@ struct OfdmTxPreambleInput {
 [[nodiscard]] Result<void> append_ofdm_tx_preamble(std::vector<ComplexF>& out,
                                                    const OfdmTxPreambleInput& p,
                                                    std::size_t stream_idx,
+                                                   double legacy_csd_ns,
                                                    double csd_ns,
                                                    dsp::IFftBackend& fft);
 

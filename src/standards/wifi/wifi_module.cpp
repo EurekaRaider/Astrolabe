@@ -209,11 +209,28 @@ Result<MeasurementResult> WifiModule::evaluate_stitched_mask(
     const SpectrumTrace& trace,
     double center_freq_hz,
     const ParameterMap& params) const {
+    if (trace.power_dbm.empty() || !std::isfinite(center_freq_hz) ||
+        !std::isfinite(trace.start_freq_hz) || !std::isfinite(trace.bin_spacing_hz) ||
+        trace.bin_spacing_hz <= 0.0 || !std::isfinite(trace.rbw_hz) || trace.rbw_hz <= 0.0 ||
+        !std::isfinite(trace.start_freq_hz +
+                       static_cast<double>(trace.power_dbm.size() - 1) * trace.bin_spacing_hz)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid or empty SpectrumTrace for Wi-Fi stitched spectral mask");
+    }
+    for (float p_dbm : trace.power_dbm) {
+        if (!std::isfinite(p_dbm)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Wi-Fi stitched SpectrumTrace contains non-finite PSD bin");
+        }
+    }
     auto std_res = resolve_wifi_std_from_params(params, wifi::WifiStandard::Dot11ac);
     if (!std_res) return std::unexpected(std_res.error());
     const wifi::WifiStandard std = *std_res;
 
-    int bw_mhz = 80;
+    int bw_mhz = (std == wifi::WifiStandard::Dot11b || std == wifi::WifiStandard::Dot11ag ||
+                  std == wifi::WifiStandard::Dot11n)
+                     ? 20
+                     : 80;
     const auto bw_it = params.contains("bw") ? params.find("bw") : params.find("bandwidth");
     if (bw_it != params.end()) {
         auto b = parse_int(bw_it->second);

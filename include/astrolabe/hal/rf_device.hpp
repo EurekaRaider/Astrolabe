@@ -1,5 +1,7 @@
 #pragma once
 
+#include <astrolabe/core/fixture_loss.hpp>
+#include <astrolabe/core/rf_config.hpp>
 #include <astrolabe/core/types.hpp>
 
 #include <algorithm>
@@ -166,6 +168,11 @@ public:
         std::string_view /*fixture_id*/ = "") const {
         return 0.0;
     }
+    [[nodiscard]] virtual double lookup_rx_cal_offset_db(double /*freq_hz*/,
+                                                         double /*gain_db*/,
+                                                         std::size_t /*channel*/ = 0) const {
+        return 0.0;
+    }
 
     // Validate whether a VSA capture configuration fits single-shot hardware capabilities.
     [[nodiscard]] virtual Result<void> validate_vsa_config(const VsaConfig& cfg) const = 0;
@@ -249,6 +256,7 @@ struct ChannelIqDc {
     ComplexF dc_offset{0.0f, 0.0f};
     double iq_gain{0.0};
     double iq_phase{0.0};
+    double freq_hz{0.0}; // 0.0 = channel-wide baseline; > 0.0 = per-band frequency point
 };
 
 struct LinearIqCalState {

@@ -83,12 +83,55 @@ void accumulate_f2_deviations(BtMode mode,
     }
 }
 
-[[nodiscard]] std::vector<double> compute_gfsk_freq_residuals(BtMode mode,
-                                                              std::span<const double> sym_freq_hz,
-                                                              std::span<const std::uint8_t> bits,
-                                                              std::size_t sps,
-                                                              double sym_rate_hz,
-                                                              double delta_f1_avg_hz) {
+[[nodiscard]] bool evaluate_gfsk_pass_verdict(BtMode mode,
+                                              const SpectralMetrics& spec,
+                                              double icft_hz,
+                                              const GfskDeviationMetrics& dev,
+                                              const GfskDriftMetrics& drift,
+                                              int decoded_coding_scheme,
+                                              std::size_t total_burst_syms) noexcept {
+    const double icft_limit_hz = (mode == BtMode::Br) ? 75e3 : 150e3;
+    // Bluetooth RF.TS §4.5.6: Classic BR 1-slot DH1 (<= 625 us) drift <= +-25 kHz; DH3/DH5 <= +-40 kHz.
+    const double drift_limit_hz =
+        (mode == BtMode::Br) ? ((total_burst_syms > 0 && total_burst_syms <= 625) ? 25e3 : 40e3)
+                             : 50e3;
+    const bool is_coded = (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8);
+    const double init_drift_lim_hz = is_coded ? 19.2e3 : 23.0e3;
+    const double rate_lim_hz = is_coded ? 19.2e3 : 20.0e3;
+    const bool init_drift_ok =
+        (mode == BtMode::Br) || (std::abs(drift.initial_drift_hz) <= init_drift_lim_hz);
+    bool pass = (dev.f1_cnt > 0 || dev.f2_cnt > 0) &&
+                (std::abs(icft_hz) <= icft_limit_hz) &&
+                (std::abs(drift.max_drift_hz) <= drift_limit_hz) &&
+                (std::abs(drift.max_drift_rate_hz) <= rate_lim_hz) &&
+                init_drift_ok &&
+                check_bt_acp_pass(mode, spec);
+    if (dev.f1_cnt > 0) {
+        const double f1_lo_hz = (mode == BtMode::Br) ? 140e3 : (mode == BtMode::Ble2M ? 450e3 : 225e3);
+        const double f1_hi_hz = (mode == BtMode::Br) ? 175e3 : (mode == BtMode::Ble2M ? 550e3 : 275e3);
+        pass = pass && (dev.delta_f1_avg_hz >= f1_lo_hz && dev.delta_f1_avg_hz <= f1_hi_hz);
+    }
+    if (dev.f2_cnt > 0 && mode != BtMode::BleCodedS8) {
+        pass = pass && (dev.f2_pass_pct >= 99.0);
+    }
+    if (dev.f2_cnt > 0 && dev.f1_cnt > 0 && !is_coded) {
+        pass = pass && (dev.f2_f1_ratio >= 0.80);
+    }
+    if (is_coded) {
+        const int expected_scheme = (mode == BtMode::BleCodedS8) ? 8 : 2;
+        pass = pass && (decoded_coding_scheme == expected_scheme);
+    }
+    return pass;
+}
+
+} // namespace
+
+std::vector<double> compute_gfsk_freq_residuals(BtMode mode,
+                                                std::span<const double> sym_freq_hz,
+                                                std::span<const std::uint8_t> bits,
+                                                std::size_t sps,
+                                                double sym_rate_hz,
+                                                double delta_f1_avg_hz) {
     const std::size_t n_syms = sym_freq_hz.size();
     const double h_est =
         (delta_f1_avg_hz > 1e3) ? (2.0 * delta_f1_avg_hz / sym_rate_hz)
@@ -115,40 +158,6 @@ void accumulate_f2_deviations(BtMode mode,
     }
     return residual_hz;
 }
-
-[[nodiscard]] bool evaluate_gfsk_pass_verdict(BtMode mode,
-                                              const SpectralMetrics& spec,
-                                              double icft_hz,
-                                              const GfskDeviationMetrics& dev,
-                                              const GfskDriftMetrics& drift,
-                                              int decoded_coding_scheme) noexcept {
-    const double icft_limit_hz = (mode == BtMode::Br) ? 75e3 : 150e3;
-    const double drift_limit_hz = (mode == BtMode::Br) ? 40e3 : 50e3;
-    bool pass = (dev.f1_cnt > 0 || dev.f2_cnt > 0) &&
-                (std::abs(icft_hz) <= icft_limit_hz) &&
-                (std::abs(drift.max_drift_hz) <= drift_limit_hz) &&
-                (std::abs(drift.max_drift_rate_hz) <= 20e3) &&
-                check_bt_acp_pass(mode, spec);
-    if (dev.f1_cnt > 0) {
-        const double f1_lo_hz = (mode == BtMode::Br) ? 140e3 : (mode == BtMode::Ble2M ? 450e3 : 225e3);
-        const double f1_hi_hz = (mode == BtMode::Br) ? 175e3 : (mode == BtMode::Ble2M ? 550e3 : 275e3);
-        pass = pass && (dev.delta_f1_avg_hz >= f1_lo_hz && dev.delta_f1_avg_hz <= f1_hi_hz);
-    }
-    if (dev.f2_cnt > 0 && mode != BtMode::BleCodedS8) {
-        pass = pass && (dev.f2_pass_pct >= 99.0);
-    }
-    if (dev.f2_cnt > 0 && dev.f1_cnt > 0 &&
-        mode != BtMode::BleCodedS2 && mode != BtMode::BleCodedS8) {
-        pass = pass && (dev.f2_f1_ratio >= 0.80);
-    }
-    if (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {
-        const int expected_scheme = (mode == BtMode::BleCodedS8) ? 8 : 2;
-        pass = pass && (decoded_coding_scheme == expected_scheme);
-    }
-    return pass;
-}
-
-} // namespace
 
 GfskDeviationMetrics compute_gfsk_deviation_metrics(BtMode mode,
                                                     std::span<const double> sym_freq_hz,
@@ -179,11 +188,14 @@ GfskDriftMetrics compute_gfsk_drift_metrics(BtMode mode,
                                             std::span<const std::uint8_t> bits,
                                             std::size_t sps,
                                             double sym_rate_hz,
-                                            double delta_f1_avg_hz) {
+                                            double delta_f1_avg_hz,
+                                            double icft_hz,
+                                            bool framed) {
     const auto residual_hz =
         compute_gfsk_freq_residuals(mode, sym_freq_hz, bits, sps, sym_rate_hz, delta_f1_avg_hz);
     const std::size_t n_syms = residual_hz.size();
-    const std::size_t grp_len = (mode == BtMode::Ble2M) ? 20 : 10;
+    const bool is_coded = (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8);
+    const std::size_t grp_len = (mode == BtMode::Ble2M) ? 20 : (is_coded ? 16 : 10);
     const std::size_t start_k = (n_syms >= 2 * grp_len + 2) ? 1 : 0;
     const std::size_t end_k = (n_syms >= 2 * grp_len + 2) ? (n_syms - 1) : n_syms;
 
@@ -196,15 +208,22 @@ GfskDriftMetrics compute_gfsk_drift_metrics(BtMode mode,
 
     GfskDriftMetrics dm;
     if (grp_freqs_hz.empty()) return dm;
-    const double f0_hz = grp_freqs_hz.front();
+    const bool use_preamble_f0 = framed && (mode != BtMode::Br);
+    const double f0_hz = use_preamble_f0 ? icft_hz : grp_freqs_hz.front();
     for (double fg_hz : grp_freqs_hz) {
         if (std::abs(fg_hz - f0_hz) > std::abs(dm.max_drift_hz)) dm.max_drift_hz = fg_hz - f0_hz;
     }
+    if (use_preamble_f0) {
+        dm.initial_drift_hz = grp_freqs_hz.front() - f0_hz;
+    } else if (grp_freqs_hz.size() >= 2) {
+        dm.initial_drift_hz = grp_freqs_hz[1] - grp_freqs_hz[0];
+    }
     if (grp_freqs_hz.size() >= 2) {
-        const std::size_t step_grps = std::min<std::size_t>(5, grp_freqs_hz.size() - 1);
-        const double scale_to_50us = 5.0 / static_cast<double>(step_grps);
+        const std::size_t target_step = is_coded ? 3u : 5u;
+        const std::size_t step_grps = std::min<std::size_t>(target_step, grp_freqs_hz.size() - 1);
+        const double scale = static_cast<double>(target_step) / static_cast<double>(step_grps);
         for (std::size_t i = 0; i + step_grps < grp_freqs_hz.size(); ++i) {
-            const double dr_hz = (grp_freqs_hz[i + step_grps] - grp_freqs_hz[i]) * scale_to_50us;
+            const double dr_hz = (grp_freqs_hz[i + step_grps] - grp_freqs_hz[i]) * scale;
             if (std::abs(dr_hz) > std::abs(dm.max_drift_rate_hz)) dm.max_drift_rate_hz = dr_hz;
         }
     }
@@ -219,10 +238,12 @@ MeasurementResult build_bt_gfsk_result(BtMode mode,
                                        double icft_hz,
                                        const GfskDeviationMetrics& dev,
                                        const GfskDriftMetrics& drift,
-                                       int decoded_coding_scheme) {
+                                       int decoded_coding_scheme,
+                                       std::size_t total_burst_syms) {
     MeasurementResult res;
     res.standard = "BT_" + bt_mode_to_string(mode);
-    res.pass = evaluate_gfsk_pass_verdict(mode, spec, icft_hz, dev, drift, decoded_coding_scheme);
+    res.pass = evaluate_gfsk_pass_verdict(mode, spec, icft_hz, dev, drift, decoded_coding_scheme,
+                                          total_burst_syms);
     res.calibration_version = cal_ver;
     res.metrics = {
         MetricEntry{"POWER_AVG", avg_power_dbm, "dBm"},

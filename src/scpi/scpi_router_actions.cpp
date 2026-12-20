@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
@@ -115,28 +116,27 @@ Result<void> ScpiRouter::launch_ctx_tx_source(
 }
 
 void ScpiRouter::finalize_tx_launch(InstContext& ctx,
-                                    std::uint64_t seq_before,
+                                    std::uint64_t gen_seq_before,
+                                    std::uint64_t stop_seq_before,
                                     const VsgConfig& cfg,
                                     const std::vector<std::size_t>& launched_chs,
                                     std::shared_ptr<const IdealBasebandWaveform> generated_wf) {
     std::vector<std::size_t> removed_chs;
     bool stopped_during_start = false;
+    bool superseded_by_newer_tx = false;
     {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
-        if (ctx.tx_stop_seq == seq_before) {
+        if (ctx.tx_generation_seq == gen_seq_before) {
             removed_chs = compute_removed_channels(ctx.active_tx_channels, launched_chs);
             if (!ctx.is_global && generated_wf) ctx.loaded_waveform = std::move(generated_wf);
             ctx.vsg_cfg.playing = true;
             ctx.active_tx_channels = launched_chs;
-        } else {
-            ctx.cal_vsg_cw_active = false;
-            ctx.cal_vsg_cw_tone_offset_hz = 0.0;
-            ctx.cal_vsg_cw_gain_override_db.reset();
-            ctx.vsg_cfg.playing = false;
-            ctx.active_tx_channels.clear();
-            ctx.active_tx_standard.clear();
-            ctx.active_tx_params.clear();
+        } else if (ctx.tx_stop_seq != stop_seq_before && !ctx.vsg_cfg.playing &&
+                   !ctx.cal_vsg_cw_active) {
             stopped_during_start = true;
+        } else {
+            superseded_by_newer_tx = ctx.vsg_cfg.playing || ctx.cal_vsg_cw_active;
+            removed_chs = compute_removed_channels(launched_chs, ctx.active_tx_channels);
         }
     }
     if (stopped_during_start) {
@@ -145,8 +145,13 @@ void ScpiRouter::finalize_tx_launch(InstContext& ctx,
         } else if (!launched_chs.empty()) {
             (void)engine_.stop_tx_channels(launched_chs);
         }
-    } else if (!removed_chs.empty()) {
-        (void)engine_.stop_tx_channels(removed_chs);
+    } else {
+        if (!removed_chs.empty()) {
+            (void)engine_.stop_tx_channels(removed_chs);
+        }
+        if (superseded_by_newer_tx) {
+            (void)retune_active_tx_if_needed(ctx);
+        }
     }
 }
 
@@ -155,6 +160,7 @@ Result<void> ScpiRouter::stop_ctx_tx(InstContext& ctx) {
     std::vector<std::size_t> union_chs = cur_cfg.channels;
     {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
+        ++ctx.tx_generation_seq;
         ++ctx.tx_stop_seq;
         ctx.vsg_cfg.playing = false;
         ctx.cal_vsg_cw_active = false;
@@ -178,15 +184,14 @@ Result<void> ScpiRouter::retune_active_tx_if_needed(InstContext& ctx,
                                                     bool clear_fixture_param,
                                                     bool sync_cw_gain) {
     const VsgConfig cfg = get_vsg_config(ctx);
-    std::uint64_t seq_before = 0;
+    std::uint64_t gen_seq_before = 0, stop_seq_before = 0;
     std::vector<std::size_t> prev_chs;
-    bool is_cal_cw = false;
+    bool is_cal_cw = false, should_retune = false;
     double cw_tone_hz = 0.0;
     std::optional<double> cw_gain_ov_db;
     std::string tx_std;
     ParameterMap tx_params;
     std::shared_ptr<const IdealBasebandWaveform> wf;
-    bool should_retune = false;
     {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
         if (clear_loss_params || clear_fixture_param) {
@@ -195,7 +200,6 @@ Result<void> ScpiRouter::retune_active_tx_if_needed(InstContext& ctx,
         if (sync_cw_gain && ctx.cal_vsg_cw_active) {
             ctx.cal_vsg_cw_gain_override_db = cfg.hw_gain_override_db;
         }
-        seq_before = ctx.tx_stop_seq;
         prev_chs = ctx.active_tx_channels;
         is_cal_cw = ctx.cal_vsg_cw_active;
         cw_tone_hz = ctx.cal_vsg_cw_tone_offset_hz;
@@ -204,11 +208,13 @@ Result<void> ScpiRouter::retune_active_tx_if_needed(InstContext& ctx,
         tx_params = ctx.active_tx_params;
         wf = ctx.loaded_waveform;
         should_retune = is_cal_cw || ctx.vsg_cfg.playing || (ctx.is_global && cfg.playing);
+        if (should_retune) {
+            gen_seq_before = ++ctx.tx_generation_seq;
+            stop_seq_before = ctx.tx_stop_seq;
+        }
     }
     if (!should_retune) return {};
-    if (ctx.is_global && prev_chs.empty()) {
-        prev_chs = discover_active_hw_tx_channels(engine_.device());
-    }
+    if (ctx.is_global && prev_chs.empty()) prev_chs = discover_active_hw_tx_channels(engine_.device());
     if (prev_chs.empty() || !engine_.device().is_tx_active_on_channels(prev_chs)) return {};
     if (ctx.is_global) wf = engine_.loaded_waveform_ptr();
 
@@ -219,19 +225,17 @@ Result<void> ScpiRouter::retune_active_tx_if_needed(InstContext& ctx,
         (void)engine_.stop_tx_channels(removed);
     }
     std::shared_ptr<const IdealBasebandWaveform> gen_wf;
+    const std::string eff_std = wf ? std::string{} : (tx_std.empty() ? std::string{"GPRF"} : tx_std);
     auto launch_res =
         is_cal_cw ? (ctx.is_global
                          ? engine_.start_vsg_cal_cw(cw_tone_hz, cw_gain_ov_db)
                          : engine_.start_vsg_cal_cw_with_config(cfg, cw_tone_hz, cw_gain_ov_db))
-                  : launch_ctx_tx_source(
-                        ctx, cfg, wf,
-                        wf ? std::string{} : (tx_std.empty() ? std::string{"GPRF"} : tx_std),
-                        tx_params, gen_wf);
+                  : launch_ctx_tx_source(ctx, cfg, wf, eff_std, tx_params, gen_wf);
     if (!launch_res) {
         (void)stop_ctx_tx(ctx);
         return launch_res;
     }
-    finalize_tx_launch(ctx, seq_before, cfg, new_chs, std::move(gen_wf));
+    finalize_tx_launch(ctx, gen_seq_before, stop_seq_before, cfg, new_chs, std::move(gen_wf));
     return {};
 }
 
@@ -357,12 +361,14 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
         return make_error(ErrorCode::InvalidArgument,
                           "Unknown INST context: " + std::string(inst_id));
     }
-    std::uint64_t seq_before = 0;
+    std::uint64_t gen_seq_before = 0;
+    std::uint64_t stop_seq_before = 0;
     VsgConfig cfg;
     std::shared_ptr<const IdealBasebandWaveform> wf;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        seq_before = ctx->tx_stop_seq;
+        gen_seq_before = ++ctx->tx_generation_seq;
+        stop_seq_before = ctx->tx_stop_seq;
         ctx->cal_vsg_cw_active = false;
         ctx->cal_vsg_cw_tone_offset_hz = 0.0;
         ctx->cal_vsg_cw_gain_override_db.reset();
@@ -403,13 +409,13 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
     }
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        if (ctx->tx_stop_seq == seq_before) {
+        if (ctx->tx_generation_seq == gen_seq_before) {
             ctx->active_tx_standard = target_std;
             ctx->active_tx_params = std::move(effective_params);
         }
     }
-    finalize_tx_launch(*ctx, seq_before, cfg, expand_inst_tx_channels(wf.get(), cfg),
-                       std::move(generated_wf));
+    finalize_tx_launch(*ctx, gen_seq_before, stop_seq_before, cfg,
+                       expand_inst_tx_channels(wf.get(), cfg), std::move(generated_wf));
     notify_change("vsg", ctx->inst_id, std_arg);
     return {};
 }

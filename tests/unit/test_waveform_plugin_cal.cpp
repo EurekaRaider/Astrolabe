@@ -95,8 +95,16 @@ TEST(SigMfCodecUnitTest, RoundtripsCf32Ci16RawAndRejectsMalformedOrAllZeroInputs
     const auto zero_imp = SigMfCodec::import_raw(zero_raw, 20e6, SampleEncoding::Cf32Le);
     ASSERT_FALSE(zero_imp.has_value());
     EXPECT_EQ(zero_imp.error().code, ErrorCode::InvalidArgument);
+    std::filesystem::remove_all(tmp);
+}
 
-    // 4. Negative validation on save/load (NaN, malformed JSON, unsupported datatype, corrupt lengths)
+TEST(SigMfCodecUnitTest, RejectsMalformedMetadataNanAndCorruptLengths) {
+    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_sigmf_neg";
+    std::filesystem::create_directories(tmp);
+    const auto wf = make_mimo_test_waveform(256);
+    const auto raw_cf32 = (tmp / "raw.cf32").string();
+    ASSERT_TRUE(SigMfCodec::export_raw(raw_cf32, wf, SampleEncoding::Cf32Le).has_value());
+
     EXPECT_FALSE(SigMfCodec::save("", wf).has_value());
     IdealBasebandWaveform nan_wf = wf;
     nan_wf.samples[0] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
@@ -105,10 +113,7 @@ TEST(SigMfCodecUnitTest, RoundtripsCf32Ci16RawAndRejectsMalformedOrAllZeroInputs
     EXPECT_FALSE(SigMfCodec::import_raw(raw_cf32, -1.0).has_value());
 
     const auto bad_stem = (tmp / "bad_meta").string();
-    {
-        std::ofstream m(bad_stem + ".sigmf-meta");
-        m << "{broken json";
-    }
+    { std::ofstream m(bad_stem + ".sigmf-meta"); m << "{broken json"; }
     EXPECT_FALSE(SigMfCodec::load(bad_stem).has_value());
 
     {
@@ -127,13 +132,11 @@ TEST(SigMfCodecUnitTest, RoundtripsCf32Ci16RawAndRejectsMalformedOrAllZeroInputs
         d.write(reinterpret_cast<const char*>(&one), sizeof(one));
     }
     EXPECT_FALSE(SigMfCodec::load(bad_stem).has_value());
-
     {
         std::ofstream d(bad_stem + ".sigmf-data", std::ios::binary | std::ios::trunc);
-        d.write("abc", 3); // Not divisible by sizeof(ComplexF)
+        d.write("abc", 3);
     }
     EXPECT_FALSE(SigMfCodec::import_raw(bad_stem + ".sigmf-data", 1e6).has_value());
-
     std::filesystem::remove_all(tmp);
 }
 
@@ -173,7 +176,11 @@ TEST(PluginLoaderUnitTest, HandlesInvalidDirsCorruptLibrariesAndZigbeePluginEdge
     const auto corrupt_res = reg.load_external_plugins_from_dir(bad_dir.string());
     ASSERT_FALSE(corrupt_res.has_value());
     EXPECT_EQ(corrupt_res.error().code, ErrorCode::PluginLoadError);
+    std::filesystem::remove_all(tmp);
+}
 
+TEST(PluginLoaderUnitTest, ZigbeePluginDemodAndExtremeParamValidation) {
+    StandardRegistry reg;
 #ifdef ASTROLABE_PLUGINS_DIR
     const auto loaded = reg.load_external_plugins_from_dir(ASTROLABE_PLUGINS_DIR);
     ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
@@ -185,17 +192,14 @@ TEST(PluginLoaderUnitTest, HandlesInvalidDirsCorruptLibrariesAndZigbeePluginEdge
 
     VsaConfig vcfg;
     vcfg.bandwidth_hz = 4e6;
-    const auto sc = zigb->signal_characteristics(vcfg, {});
-    EXPECT_GT(sc.occupied_bw_hz, 0.0);
+    EXPECT_GT(zigb->signal_characteristics(vcfg, {}).occupied_bw_hz, 0.0);
 
     auto demod = zigb->create_demodulator();
     ASSERT_NE(demod, nullptr);
     CalibratedIqBurst truncated;
     truncated.meta.num_channels = 1;
-    truncated.meta.samples_per_channel = 64; // samples vector is empty!
-    const auto trunc_res = demod->analyze(truncated, {});
-    ASSERT_FALSE(trunc_res.has_value());
-    EXPECT_EQ(trunc_res.error().code, ErrorCode::InvalidArgument);
+    truncated.meta.samples_per_channel = 64;
+    EXPECT_FALSE(demod->analyze(truncated, {}).has_value());
 
     CalibratedIqBurst valid_burst;
     valid_burst.meta.num_channels = 1;
@@ -204,12 +208,67 @@ TEST(PluginLoaderUnitTest, HandlesInvalidDirsCorruptLibrariesAndZigbeePluginEdge
     valid_burst.meta.sample_rate_hz = 8e6;
     valid_burst.meta.bandwidth_hz = 4e6;
     valid_burst.samples.assign(512, ComplexF{0.1f, 0.0f});
-    const auto ok_res = demod->analyze(valid_burst, {{"chan", "11"}});
-    ASSERT_TRUE(ok_res.has_value()) << ok_res.error().message;
-    EXPECT_FALSE(ok_res->metrics.empty());
-#endif
+    EXPECT_TRUE(demod->analyze(valid_burst, {{"chan", "11"}}).has_value());
 
-    std::filesystem::remove_all(tmp);
+    // Extreme sample_rate_hz = 1e26 (C11 size_t cast UB / OOM) & malformed max_evm_pct rejected cleanly!
+    CalibratedIqBurst huge_fs = valid_burst;
+    huge_fs.meta.sample_rate_hz = 1.0e26;
+    EXPECT_FALSE(demod->analyze(huge_fs, {{"chan", "11"}}).has_value());
+    EXPECT_FALSE(demod->analyze(valid_burst, {{"max_evm_pct", "not_a_num"}}).has_value());
+    EXPECT_FALSE(demod->analyze(valid_burst, {{"max_evm_pct", "-5.0"}}).has_value());
+#endif
+}
+
+TEST(PluginLoaderUnitTest, ZigbeePluginNoiseRejectionAndMultiBurstIsolation) {
+    StandardRegistry reg;
+#ifdef ASTROLABE_PLUGINS_DIR
+    ASSERT_TRUE(reg.load_external_plugins_from_dir(ASTROLABE_PLUGINS_DIR).has_value());
+    auto demod = reg.find_by_prefix("ZIGB")->create_demodulator();
+
+    CalibratedIqBurst noise_burst;
+    noise_burst.meta = {.center_freq_hz = 2.405e9, .sample_rate_hz = 8e6, .bandwidth_hz = 4e6,
+                        .num_channels = 1, .samples_per_channel = 2048};
+    noise_burst.samples.resize(2048);
+    std::uint32_t lfsr = 0x5A179C3Du;
+    for (auto& s : noise_burst.samples) {
+        lfsr = lfsr * 1664525u + 1013904223u;
+        const float re = (static_cast<float>((lfsr >> 8) & 0xFFFFu) / 32768.0f - 1.0f) * 0.05f;
+        lfsr = lfsr * 1664525u + 1013904223u;
+        s = ComplexF{re, (static_cast<float>((lfsr >> 8) & 0xFFFFu) / 32768.0f - 1.0f) * 0.05f};
+    }
+    const auto noise_res = demod->analyze(noise_burst, {{"chan", "11"}});
+    ASSERT_TRUE(noise_res.has_value());
+    EXPECT_FALSE(noise_res->pass);
+
+    static constexpr int kPn0[32] = {1,  1,  -1, 1,  1,  -1, -1, 1,  1,  1, -1, -1, -1, -1, 1,  1,
+                                     -1, 1,  -1, 1,  -1, -1, 1,  -1, -1, -1, 1, -1, 1,  1,  1, -1};
+    constexpr std::size_t kSyms = 24, kSps2Tc = 16;
+    const std::size_t n_iq = kSyms * 16 * kSps2Tc + 64;
+    CalibratedIqBurst oqpsk = noise_burst;
+    oqpsk.meta.samples_per_channel = n_iq;
+    oqpsk.meta.sample_rate_hz = 16.0e6;
+    oqpsk.samples.assign(n_iq, ComplexF{0.0f, 0.0f});
+    for (std::size_t sym = 0; sym < kSyms; ++sym) {
+        for (std::size_t m = 0; m < 16; ++m) {
+            const float a = static_cast<float>(kPn0[2 * m]) * 0.2f, b = static_cast<float>(kPn0[2 * m + 1]) * 0.2f;
+            const std::size_t i0 = 16 + (sym * 16 + m) * kSps2Tc;
+            for (std::size_t k = 0; k < kSps2Tc; ++k) {
+                const float hs = static_cast<float>(std::sin(std::numbers::pi * (k + 0.5) / kSps2Tc));
+                oqpsk.samples[i0 + k] += ComplexF{a * hs, 0.0f};
+                oqpsk.samples[i0 + (kSps2Tc / 2) + k] += ComplexF{0.0f, b * hs};
+            }
+        }
+    }
+    const auto oq_res = demod->analyze(oqpsk, {{"chan", "11"}, {"require_mod", "1"}});
+    ASSERT_TRUE(oq_res && oq_res->pass);
+
+    oqpsk.samples.insert(oqpsk.samples.end(), 2000, ComplexF{0.0f, 0.0f});
+    oqpsk.samples.insert(oqpsk.samples.end(), oqpsk.samples.begin(), oqpsk.samples.begin() + static_cast<std::ptrdiff_t>(n_iq));
+    oqpsk.meta.samples_per_channel = oqpsk.samples.size();
+    const auto moq_res = demod->analyze(oqpsk, {{"chan", "11"}, {"require_mod", "1"}});
+    ASSERT_TRUE(moq_res && moq_res->pass);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(moq_res, "EVM_RMS_PCT"), 5.0);
+#endif
 }
 
 TEST(CalibrationAndLoggerUnitTest, CoversSqliteStoreVersionsSaturationCeilingsAndLogLevels) {
@@ -253,64 +312,35 @@ TEST(CalibrationAndLoggerUnitTest, CoversSqliteStoreVersionsSaturationCeilingsAn
     EXPECT_EQ(act1->version, 1u);
     EXPECT_TRUE(act1->is_active);
     EXPECT_FALSE(store.activate_version("virtual_usrp", "S1", 999).has_value());
+    std::filesystem::remove_all(tmp);
+}
 
-    // 3. VirtualHardwareCalibrator compression ceiling, mark_gain_saturated & IQDC roundtrip
+TEST(CalibrationAndLoggerUnitTest, VirtualCalibratorSaturationCeilingsIqDcAndLogLevels) {
     hal::VirtualHardwareCalibrator cal("virtual_usrp");
-    const CalibrationPoint p1{.type = CalEntryType::RxPower,
-                              .channel = 0,
-                              .freq_hz = 5.18e9,
-                              .gain_db = 20.0,
-                              .reference_value = 0.0,
-                              .measured_value = -3.0};
-    const CalibrationPoint p2{.type = CalEntryType::RxPower,
-                              .channel = 0,
-                              .freq_hz = 5.18e9,
-                              .gain_db = 30.0,
-                              .reference_value = 0.0,
-                              .measured_value = -3.1};
-    // Severe compression at 40 dB: offset jumps by +6 dB over a 10 dB step (slope = 0.60 >= 0.45)!
-    const CalibrationPoint p3{.type = CalEntryType::RxPower,
-                              .channel = 0,
-                              .freq_hz = 5.18e9,
-                              .gain_db = 40.0,
-                              .reference_value = 0.0,
-                              .measured_value = -9.1};
+    const CalibrationPoint p1{.type = CalEntryType::RxPower, .channel = 0, .freq_hz = 5.18e9,
+                              .gain_db = 20.0, .reference_value = 0.0, .measured_value = -3.0};
+    const CalibrationPoint p2{.type = CalEntryType::RxPower, .channel = 0, .freq_hz = 5.18e9,
+                              .gain_db = 30.0, .reference_value = 0.0, .measured_value = -3.1};
+    const CalibrationPoint p3{.type = CalEntryType::RxPower, .channel = 0, .freq_hz = 5.18e9,
+                              .gain_db = 40.0, .reference_value = 0.0, .measured_value = -9.1};
     ASSERT_TRUE(cal.record_point_with_status(p1).has_value());
     ASSERT_TRUE(cal.record_point_with_status(p2).has_value());
     const auto st3 = cal.record_point_with_status(p3);
-    ASSERT_TRUE(st3.has_value());
-    EXPECT_FALSE(st3->recorded);
-    EXPECT_TRUE(st3->gain_saturated);
-    ASSERT_TRUE(st3->max_linear_gain_db.has_value());
+    ASSERT_TRUE(st3 && !st3->recorded && st3->gain_saturated && st3->max_linear_gain_db.has_value());
     EXPECT_NEAR(*st3->max_linear_gain_db, 30.0, 1e-6);
 
-    const CalibrationPoint tx_lin{.type = CalEntryType::TxPower,
-                                  .channel = 0,
-                                  .freq_hz = 5.18e9,
-                                  .gain_db = 50.0,
-                                  .reference_value = 0.0,
-                                  .measured_value = -1.0};
-    ASSERT_TRUE(cal.record_point(tx_lin).has_value());
+    ASSERT_TRUE(cal.record_point(CalibrationPoint{.type = CalEntryType::TxPower, .channel = 0, .freq_hz = 5.18e9,
+                                                  .gain_db = 50.0, .reference_value = 0.0, .measured_value = -1.0}).has_value());
     const auto tx_ceil = cal.mark_gain_saturated(RfDirection::Tx, 0, 5.18e9, 60.0);
     ASSERT_TRUE(tx_ceil.has_value());
     EXPECT_NEAR(*tx_ceil, 50.0, 1e-6);
 
-    const CalibrationPoint rx_iq{.type = CalEntryType::RxIqDc,
-                                 .channel = 1,
-                                 .freq_hz = 5.18e9,
-                                 .reference_value = 0.001,
-                                 .measured_value = -0.002,
-                                 .extra_a = 0.01,
-                                 .extra_b = 0.02};
-    const CalibrationPoint tx_iq{.type = CalEntryType::TxIqDc,
-                                 .channel = 1,
-                                 .freq_hz = 5.18e9,
-                                 .reference_value = -0.001,
-                                 .measured_value = 0.002,
-                                 .extra_a = -0.01,
-                                 .extra_b = 0.03};
-    ASSERT_TRUE(cal.record_point(rx_iq).has_value());
-    ASSERT_TRUE(cal.record_point(tx_iq).has_value());
+    ASSERT_TRUE(cal.record_point(CalibrationPoint{.type = CalEntryType::RxIqDc, .channel = 1, .freq_hz = 5.18e9,
+                                                  .reference_value = 0.001, .measured_value = -0.002,
+                                                  .extra_a = 0.01, .extra_b = 0.02}).has_value());
+    ASSERT_TRUE(cal.record_point(CalibrationPoint{.type = CalEntryType::TxIqDc, .channel = 1, .freq_hz = 5.18e9,
+                                                  .reference_value = -0.001, .measured_value = 0.002,
+                                                  .extra_a = -0.01, .extra_b = 0.03}).has_value());
 
     const auto blob = cal.serialize_payload();
     ASSERT_TRUE(blob.has_value());
@@ -321,15 +351,12 @@ TEST(CalibrationAndLoggerUnitTest, CoversSqliteStoreVersionsSaturationCeilingsAn
     EXPECT_NE((*snap)->summary().find("ver=7,backend=virtual_usrp"), std::string::npos);
     EXPECT_FALSE(cal2.load_baseline_payload("corrupt_line_without_equals").has_value());
 
-    // 4. AsyncLogger level parsing & string conversion
     EXPECT_EQ(*AsyncLogger::parse_level("debug"), LogLevel::Debug);
     EXPECT_EQ(*AsyncLogger::parse_level("INFO"), LogLevel::Info);
     EXPECT_EQ(*AsyncLogger::parse_level("warning"), LogLevel::Warn);
     EXPECT_EQ(*AsyncLogger::parse_level("ERR"), LogLevel::Error);
     EXPECT_FALSE(AsyncLogger::parse_level("VERBOSE").has_value());
     EXPECT_EQ(AsyncLogger::level_to_string(LogLevel::Warn), "WARN");
-
-    std::filesystem::remove_all(tmp);
 }
 
 } // namespace

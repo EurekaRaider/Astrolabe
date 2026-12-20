@@ -14,11 +14,6 @@ namespace astrolabe::standards::threegpp {
 
 namespace {
 
-[[nodiscard]] bool is_valid_slot_grid_spec(const SlotGridSpec& spec) noexcept {
-    return spec.symbols_per_slot > 0 && spec.symbols_per_slot <= 14 && spec.n_fft >= 64 &&
-           spec.total_sc() > 0 && spec.total_sc() < spec.n_fft;
-}
-
 // Map logical subcarrier index sc in [0, total_sc) to signed baseband bin k in [-n_fft/2, n_fft/2).
 [[nodiscard]] int logical_sc_to_signed_bin(std::size_t sc,
                                            std::size_t total_sc,
@@ -38,18 +33,23 @@ namespace {
     return static_cast<std::size_t>(((k % n_i) + n_i) % n_i);
 }
 
-// Apply 4-sample raised-cosine transition smoothing across OFDM symbol boundaries outside Annex F W.
-void smooth_symbol_junctions(std::span<ComplexF> out,
-                             const SlotGridSpec& spec,
-                             const std::array<std::size_t, 14>& cps) noexcept {
-    std::size_t sym_pos = 0;
+// True cyclic-postfix WOLA overlap into the first 2 early-CP samples of symbol (l + 1).
+// Never modifies symbol l's useful IFFT body or any sample inside Annex F low/center/high windows.
+void apply_cyclic_postfix_wola(std::span<ComplexF> out,
+                               const SlotGridSpec& spec,
+                               const std::array<std::size_t, 14>& cps) noexcept {
+    const float postfix_sign = spec.half_subcarrier_shift ? -1.0f : 1.0f;
+    std::size_t prev_sym_pos = 0;
     for (std::size_t l = 0; l + 1 < spec.symbols_per_slot; ++l) {
-        sym_pos += cps[l] + spec.n_fft;
-        if (sym_pos >= 2 && sym_pos + 2 <= out.size()) {
-            const ComplexF mid = 0.5f * (out[sym_pos - 1] + out[sym_pos]);
-            out[sym_pos - 1] = 0.5f * (out[sym_pos - 1] + mid);
-            out[sym_pos] = 0.5f * (out[sym_pos] + mid);
+        const std::size_t prev_fft_pos = prev_sym_pos + cps[l];
+        const std::size_t next_sym_pos = prev_fft_pos + spec.n_fft;
+        if (cps[l + 1] >= 6 && next_sym_pos + 2 <= out.size()) {
+            const ComplexF post0 = postfix_sign * out[prev_fft_pos];
+            const ComplexF post1 = postfix_sign * out[prev_fft_pos + 1];
+            out[next_sym_pos] = 0.75f * post0 + 0.25f * out[next_sym_pos];
+            out[next_sym_pos + 1] = 0.25f * post1 + 0.75f * out[next_sym_pos + 1];
         }
+        prev_sym_pos = next_sym_pos;
     }
 }
 
@@ -115,6 +115,17 @@ void prepare_demod_symbol_input(const SlotGridSpec& spec,
 
 } // namespace
 
+bool is_valid_slot_grid_spec(const SlotGridSpec& spec) noexcept {
+    if (spec.symbols_per_slot == 0 || spec.symbols_per_slot > 14 || spec.n_fft < 128 ||
+        spec.total_sc() == 0 || spec.total_sc() >= spec.n_fft || !std::isfinite(spec.scs_hz) ||
+        !(spec.scs_hz > 0.0)) {
+        return false;
+    }
+    const std::size_t safe_mu = std::min<std::size_t>(spec.mu, 6);
+    return ((144 * spec.n_fft) % 2048 == 0) &&
+           (((std::size_t{16} << safe_mu) * spec.n_fft) % 2048 == 0);
+}
+
 std::array<std::size_t, 14> compute_normal_cp_lengths(const SlotGridSpec& spec,
                                                       std::size_t slot_in_subframe) noexcept {
     // Base normal CP is 144/2048 * N_fft; every 0.5 ms boundary adds 16 * 2^mu * (N_fft / 2048).
@@ -144,12 +155,23 @@ std::size_t slot_total_samples(const SlotGridSpec& spec, std::size_t slot_in_sub
     return total_samples;
 }
 
-std::size_t annex_f_evm_window_samples(const SlotGridSpec& spec) noexcept {
-    // 3GPP TS 36.101 Table F.5.3-1 / TS 38.101-1 Table F.5.3-1: W ~= 0.65 * N_CP_normal (even >= 2).
+std::size_t annex_f_evm_window_samples(const SlotGridSpec& spec, bool is_lte) noexcept {
     const std::size_t base_cp = (144 * spec.n_fft) / 2048;
-    const std::size_t raw_w = (base_cp * 65) / 100;
-    const std::size_t even_w = (raw_w / 2) * 2;
-    return std::clamp<std::size_t>(even_w, 2, std::max<std::size_t>(2, base_cp - 2));
+    const std::size_t max_w = std::max<std::size_t>(2, base_cp - 2);
+    if (is_lte) {
+        // 3GPP TS 36.101 Table F.5.3-1 normal-CP EVM window lengths W.
+        switch (spec.n_fft) {
+            case 128: return 5;
+            case 256: return 12;
+            case 512: return 32;
+            case 1024: return 66;
+            case 1536: return 102;
+            case 2048: return 136;
+            default: return std::clamp<std::size_t>((136 * spec.n_fft) / 2048, 2, max_w);
+        }
+    }
+    // 3GPP TS 38.101-1 Tables F.5.3-1..3: W = 50% of N_CP_normal = 72 * N_fft / 2048.
+    return std::clamp<std::size_t>((72 * spec.n_fft) / 2048, 2, max_w);
 }
 
 Result<std::vector<ComplexF>> modulate_slot_grid(const SlotGridSpec& spec,
@@ -196,7 +218,7 @@ Result<std::vector<ComplexF>> modulate_slot_grid(const SlotGridSpec& spec,
         write_pos += cp_len + spec.n_fft;
     }
 
-    smooth_symbol_junctions(out, spec, cps);
+    apply_cyclic_postfix_wola(out, spec, cps);
     return out;
 }
 
@@ -264,18 +286,28 @@ Result<std::vector<ComplexF>> transform_precode(std::span<const ComplexF> syms,
     return out;
 }
 
-Result<std::vector<ComplexF>> transform_deprecode(std::span<const ComplexF> subcs,
-                                                  dsp::IFftBackend& fft) {
+Result<void> transform_deprecode_into(std::span<const ComplexF> subcs,
+                                      std::vector<ComplexF>& out,
+                                      dsp::IFftBackend& fft) {
     if (subcs.empty()) {
         return make_error(ErrorCode::InvalidArgument, "Empty input for inverse transform precoder");
     }
-    std::vector<ComplexF> out(subcs.size());
+    out.resize(subcs.size());
     if (auto r = fft.inverse(subcs, out); !r) {
         return std::unexpected(r.error());
     }
     const float scale = static_cast<float>(std::sqrt(static_cast<double>(subcs.size())));
     for (auto& s : out) {
         s *= scale;
+    }
+    return {};
+}
+
+Result<std::vector<ComplexF>> transform_deprecode(std::span<const ComplexF> subcs,
+                                                  dsp::IFftBackend& fft) {
+    std::vector<ComplexF> out;
+    if (auto r = transform_deprecode_into(subcs, out, fft); !r) {
+        return std::unexpected(r.error());
     }
     return out;
 }

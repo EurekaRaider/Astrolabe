@@ -227,6 +227,35 @@ double prepare_welch_frame(std::span<const ComplexF> calibrated_iq,
     return eff_rbw_hz;
 }
 
+void build_segment_specs(SpectrumSegmentPlan& plan,
+                         std::size_t total_bins,
+                         std::size_t num_segments,
+                         double desired_fs_hz) {
+    const double df_hz = plan.bin_spacing_hz;
+    const double grid_span_hz = static_cast<double>(total_bins - 1) * df_hz;
+    const double slice_bw_hz = grid_span_hz / static_cast<double>(num_segments);
+    const double inband_half_hz = plan.total_span_hz / 6.0;
+    plan.segments.reserve(num_segments);
+
+    for (std::size_t i = 0; i < num_segments; ++i) {
+        const double keep_lo_hz = plan.start_freq_hz + static_cast<double>(i) * slice_bw_hz;
+        const double keep_hi_hz = (i + 1 == num_segments) ? (plan.start_freq_hz + grid_span_hz)
+                                                          : (keep_lo_hz + slice_bw_hz);
+        const double raw_center_hz = 0.5 * (keep_lo_hz + keep_hi_hz);
+        const double snapped_offset_hz =
+            std::round((raw_center_hz - plan.center_freq_hz) / df_hz) * df_hz;
+        const double seg_center_hz = plan.center_freq_hz + snapped_offset_hz;
+        plan.segments.push_back(SegmentSpec{
+            .center_freq_hz = seg_center_hz,
+            .sample_rate_hz = desired_fs_hz,
+            .keep_start_freq_hz = keep_lo_hz,
+            .keep_end_freq_hz = keep_hi_hz,
+            .is_outer_shoulder =
+                std::abs(seg_center_hz - plan.center_freq_hz) > (inband_half_hz + 0.5 * slice_bw_hz),
+        });
+    }
+}
+
 } // namespace
 
 Result<SpectrumSegmentPlan> SegmentedSpectrumStitcher::plan_segments(
@@ -268,29 +297,7 @@ Result<SpectrumSegmentPlan> SegmentedSpectrumStitcher::plan_segments(
     plan.bin_spacing_hz = df_hz;
     plan.rbw_hz = 1.5 * df_hz;
     plan.fft_size = fft_size;
-    plan.segments.reserve(num_segments);
-
-    const double grid_span_hz = static_cast<double>(total_bins - 1) * df_hz;
-    const double slice_bw_hz = grid_span_hz / static_cast<double>(num_segments);
-    const double inband_half_hz = total_span_hz / 6.0;
-
-    for (std::size_t i = 0; i < num_segments; ++i) {
-        const double keep_lo_hz = plan.start_freq_hz + static_cast<double>(i) * slice_bw_hz;
-        const double keep_hi_hz = (i + 1 == num_segments) ? (plan.start_freq_hz + grid_span_hz)
-                                                          : (keep_lo_hz + slice_bw_hz);
-        const double raw_center_hz = 0.5 * (keep_lo_hz + keep_hi_hz);
-        const double snapped_offset_hz = std::round((raw_center_hz - center_freq_hz) / df_hz) * df_hz;
-        const double seg_center_hz = center_freq_hz + snapped_offset_hz;
-
-        plan.segments.push_back(SegmentSpec{
-            .center_freq_hz = seg_center_hz,
-            .sample_rate_hz = desired_fs_hz,
-            .keep_start_freq_hz = keep_lo_hz,
-            .keep_end_freq_hz = keep_hi_hz,
-            .is_outer_shoulder =
-                std::abs(seg_center_hz - center_freq_hz) > (inband_half_hz + 0.5 * slice_bw_hz),
-        });
-    }
+    build_segment_specs(plan, total_bins, num_segments, desired_fs_hz);
     return plan;
 }
 
@@ -306,28 +313,41 @@ Result<SegmentPsd> SegmentedSpectrumStitcher::compute_segment_psd_dbm(
         return make_error(ErrorCode::InvalidArgument, "Invalid inputs to compute_segment_psd_dbm");
     }
 
-    std::vector<float> full_win;
     double full_norm = 1.0;
-    build_periodic_hann_window(fft_size, full_win, full_norm);
+    std::vector<float> fallback_win;
+    std::span<const float> full_win = cached_periodic_hann_window(fft_size, &full_norm);
+    if (full_win.empty()) {
+        build_periodic_hann_window(fft_size, fallback_win, full_norm);
+        full_win = fallback_win;
+    }
 
     const std::size_t hop = fft_size / 2;
     const std::size_t num_frames =
         calibrated_iq.size() < fft_size ? 1 : (1 + (calibrated_iq.size() - fft_size) / hop);
 
-    std::vector<double> accum_mw(fft_size, 0.0);
-    std::vector<ComplexF> frame_win(fft_size);
-    std::vector<ComplexF> frame_out(fft_size);
+    constexpr std::size_t kMaxRetainedWelchBins = 65536;
+    struct WelchScratch {
+        std::vector<double> accum_mw;
+        std::vector<ComplexF> frame_win;
+        std::vector<ComplexF> frame_out;
+    };
+    thread_local WelchScratch tl_ws;
+    WelchScratch scoped_ws;
+    auto& ws = (fft_size <= kMaxRetainedWelchBins) ? tl_ws : scoped_ws;
+    ws.accum_mw.assign(fft_size, 0.0);
+    ws.frame_win.resize(fft_size);
+    ws.frame_out.resize(fft_size);
 
     for (std::size_t f = 0; f < num_frames; ++f) {
-        const double frame_norm =
-            prepare_welch_frame(calibrated_iq, f * hop, fft_size, full_win, full_norm, frame_win);
-        if (auto r = fft.forward(frame_win, frame_out); !r) {
+        const double frame_norm = prepare_welch_frame(
+            calibrated_iq, f * hop, fft_size, full_win, full_norm, ws.frame_win);
+        if (auto r = fft.forward(ws.frame_win, ws.frame_out); !r) {
             return std::unexpected(r.error());
         }
         for (std::size_t k = 0; k < fft_size; ++k) {
-            const double re = frame_out[k].real();
-            const double im = frame_out[k].imag();
-            accum_mw[k] += (re * re + im * im) * frame_norm;
+            const double re = ws.frame_out[k].real();
+            const double im = ws.frame_out[k].imag();
+            ws.accum_mw[k] += (re * re + im * im) * frame_norm;
         }
     }
 
@@ -337,7 +357,7 @@ Result<SegmentPsd> SegmentedSpectrumStitcher::compute_segment_psd_dbm(
     psd.sample_rate_hz = sample_rate_hz;
     psd.bin_spacing_hz = sample_rate_hz / static_cast<double>(fft_size);
     psd.rbw_hz = 1.5 * sample_rate_hz / static_cast<double>(eff_window_len);
-    if (auto fin = finalize_shifted_psd_dbm(accum_mw, num_frames, psd.power_dbm); !fin) {
+    if (auto fin = finalize_shifted_psd_dbm(ws.accum_mw, num_frames, psd.power_dbm); !fin) {
         return std::unexpected(fin.error());
     }
     return psd;

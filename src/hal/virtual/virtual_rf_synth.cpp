@@ -172,6 +172,7 @@ void mix_loopback_contributor(std::span<ComplexF> out,
     burst.meta.noise_floor_dbm_hz = -174.0 + caps.rx_noise_figure_db;
     burst.meta.hw_gain_db = rx_gain_db;
     burst.meta.channel_hw_gains_db.assign(num_ch, rx_gain_db);
+    burst.meta.channel_saturated.assign(num_ch, 0u);
     burst.meta.adc_full_scale_dbm =
         std::min(caps.rx_max_peak_input_dbm, caps.rx_zero_dbfs_gain_db - rx_gain_db);
     burst.samples.assign(num_ch * n_samp, ComplexF{0.0f, 0.0f});
@@ -227,8 +228,14 @@ void populate_raw_burst_channels(CalibratedIqBurst& burst,
             virtual_detail::mix_dut_tones(out, tones, imp, actual_lo_hz, cfg.sample_rate_hz,
                                           caps.usable_flat_bw_hz, hw_gain_lin, phys_ch);
         }
-        virtual_detail::apply_rx_impairments_and_clip(out, imp, adc_clip_amp, rng, gauss,
-                                                      burst.meta.is_saturated);
+        bool ch_sat = false;
+        virtual_detail::apply_rx_impairments_and_clip(out, imp, adc_clip_amp, rng, gauss, ch_sat);
+        if (ch_sat) {
+            burst.meta.is_saturated = true;
+            if (ch < burst.meta.channel_saturated.size()) {
+                burst.meta.channel_saturated[ch] = 1u;
+            }
+        }
     }
 }
 

@@ -14,8 +14,14 @@
 
 namespace astrolabe::standards::bt_detail {
 
-// 11-symbol EDR DPSK sync sequence differential phase steps (units of pi/4 rad).
-inline constexpr std::array<int, 10> kEdrSyncSteps = {1, -3, 3, -1, 1, 3, -3, -1, 3, -1};
+// Bluetooth Core v5.4 Vol 2 Part B §6.6.1: 11-symbol EDR DPSK sync sequence differential phase
+// steps (in units of pi/4 rad): [+3, -3, +3, -3, +3, -3, -3, +3, +3, +3] * pi/4.
+inline constexpr std::array<int, 10> kEdrSyncSteps = {3, -3, 3, -3, 3, -3, -3, 3, 3, 3};
+
+// Official Bluetooth GIAC (LAP = 0x9E8B33) 64-bit Barker-extended sync word:
+// bit 0 = s_0 (transmitted first via append_bits_lsb), bits [57:34] = 0x9E8B33, bits [63:58] = 0x13
+// (matches Vol 2 Part G §1 left-to-right on-air hex 0x475C58CC73345E72 when bit-reversed).
+inline constexpr std::uint64_t kGiacSyncWord = 0x4E7A2CCE331A3AE2ULL;
 
 struct BurstBounds {
     std::size_t start{0};
@@ -44,6 +50,7 @@ struct GfskDeviationMetrics {
 struct GfskDriftMetrics {
     double max_drift_hz{0.0};
     double max_drift_rate_hz{0.0};
+    double initial_drift_hz{0.0};
 };
 
 [[nodiscard]] BtPayloadPattern parse_payload_pattern(std::string_view s);
@@ -54,7 +61,11 @@ void append_bits_msb(std::vector<std::uint8_t>& dst, std::uint64_t val, std::siz
 [[nodiscard]] std::uint32_t compute_ble_crc24(const std::vector<std::uint8_t>& pdu_bits,
                                               std::uint32_t init = 0x555555u);
 [[nodiscard]] std::uint16_t compute_bt_crc16(const std::vector<std::uint8_t>& bits,
-                                             std::uint16_t init = 0x00FFu);
+                                             std::uint16_t init = 0x0047u);
+[[nodiscard]] std::uint8_t compute_bt_hec8(std::span<const std::uint8_t> hdr10_bits,
+                                           std::uint8_t uap = 0x47u) noexcept;
+[[nodiscard]] std::uint8_t init_bt_whitening_lfsr(std::uint8_t channel_idx) noexcept;
+void step_bt_whitening(std::span<std::uint8_t> bits, std::uint8_t& lfsr) noexcept;
 void apply_bt_whitening(std::vector<std::uint8_t>& bits, std::uint8_t channel_idx);
 
 [[nodiscard]] std::vector<double> build_gfsk_gaussian_pulse(std::size_t sps, double bt = 0.5);
@@ -63,6 +74,12 @@ void apply_bt_whitening(std::vector<std::uint8_t>& bits, std::uint8_t channel_id
                                                   double sample_rate_hz,
                                                   double mod_index_h,
                                                   double bt = 0.5);
+[[nodiscard]] std::vector<double> compute_gfsk_freq_residuals(BtMode mode,
+                                                              std::span<const double> sym_freq_hz,
+                                                              std::span<const std::uint8_t> bits,
+                                                              std::size_t sps,
+                                                              double sym_rate_hz,
+                                                              double delta_f1_avg_hz);
 [[nodiscard]] std::vector<ComplexF> resample_iq_cubic(std::span<const ComplexF> in,
                                                       double fs_in_hz,
                                                       double fs_out_hz);
@@ -96,7 +113,9 @@ void append_bt_acp_metrics(const SpectralMetrics& spec, std::vector<MetricEntry>
     std::span<const std::uint8_t> bits,
     std::size_t sps,
     double sym_rate_hz,
-    double delta_f1_avg_hz);
+    double delta_f1_avg_hz,
+    double icft_hz = 0.0,
+    bool framed = false);
 [[nodiscard]] MeasurementResult build_bt_gfsk_result(BtMode mode,
                                                      std::uint64_t cal_ver,
                                                      double avg_power_dbm,
@@ -105,7 +124,8 @@ void append_bt_acp_metrics(const SpectralMetrics& spec, std::vector<MetricEntry>
                                                      double icft_hz,
                                                      const GfskDeviationMetrics& dev,
                                                      const GfskDriftMetrics& drift,
-                                                     int decoded_coding_scheme);
+                                                     int decoded_coding_scheme,
+                                                     std::size_t total_burst_syms = 0);
 
 [[nodiscard]] Result<IdealBasebandWaveform> generate_bt_waveform(const ParameterMap& params);
 

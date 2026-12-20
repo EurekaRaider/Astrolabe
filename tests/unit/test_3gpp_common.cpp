@@ -103,6 +103,12 @@ TEST(ThreeGppCommonTest, SequencesCrcRateMatchAndModulation) {
         ASSERT_TRUE(lp.has_value());
         EXPECT_EQ(lp->size(), len);
     }
+}
+
+TEST(ThreeGppCommonTest, CrcSmallUciAndModulationLlrRoundtrip) {
+    const auto g1 = generate_gold_bits(0x12345u, 128);
+    std::vector<std::uint8_t> msg(96);
+    for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<std::uint8_t>((i * 7 + 3) & 1u);
 
     for (CrcType ct : {CrcType::Crc6, CrcType::Crc8, CrcType::Crc11, CrcType::Crc16,
                        CrcType::Crc24A, CrcType::Crc24B, CrcType::Crc24C}) {
@@ -141,17 +147,10 @@ TEST(ThreeGppCommonTest, SequencesCrcRateMatchAndModulation) {
 
 TEST(ThreeGppCommonTest, OfdmDftsOfdmAnnexFAndCarrierSpacing) {
     auto fft = dsp::create_default_fft_backend();
-    SlotGridSpec spec;
-    spec.n_fft = 512;
-    spec.scs_hz = 15000.0;
-    spec.total_rb = 25;
-    spec.symbols_per_slot = 14;
-    spec.mu = 0;
-
+    SlotGridSpec spec{.n_fft = 512, .scs_hz = 15000.0, .total_rb = 25, .symbols_per_slot = 14, .mu = 0};
     ResourceGrid grid(14, spec.total_sc());
-    const std::size_t alloc_sc_start = 24;
-    const std::size_t alloc_sc_count = 120; // 10 RBs
-    auto dmrs_seq = generate_low_papr_sequence(alloc_sc_count, 5, 0, 0.0);
+    constexpr std::size_t alloc_sc_start = 24, alloc_sc_count = 120;
+    const auto dmrs_seq = generate_low_papr_sequence(alloc_sc_count, 5, 0, 0.0);
     ASSERT_TRUE(dmrs_seq.has_value());
 
     AnnexFEvmConfig evm_cfg;
@@ -159,53 +158,42 @@ TEST(ThreeGppCommonTest, OfdmDftsOfdmAnnexFAndCarrierSpacing) {
     evm_cfg.alloc_sc_count = alloc_sc_count;
     evm_cfg.mod_scheme = ModScheme::Qam64;
     evm_cfg.transform_precoding = true;
-    evm_cfg.dmrs_pilots = {
-        DmrsSymbolpilot{3, 0, 1, *dmrs_seq},
-        DmrsSymbolpilot{10, 0, 1, *dmrs_seq},
-    };
+    evm_cfg.dmrs_pilots = {DmrsSymbolPilot{3, 0, 1, *dmrs_seq}, DmrsSymbolPilot{10, 0, 1, *dmrs_seq}};
 
     const auto gold_bits = generate_gold_bits(0x42u, alloc_sc_count * 6 * 12);
     std::size_t bit_off = 0;
     for (std::size_t l = 0; l < 14; ++l) {
         auto row = grid.symbol_row(l);
         if (l == 3 || l == 10) {
-            for (std::size_t k = 0; k < alloc_sc_count; ++k) row[alloc_sc_start + k] = (*dmrs_seq)[k];
+            std::copy(dmrs_seq->begin(), dmrs_seq->end(), row.begin() + alloc_sc_start);
             continue;
         }
         evm_cfg.data_symbol_indices.push_back(l);
-        auto mod_syms = modulate_3gpp_bits(
-            std::span<const std::uint8_t>(gold_bits.data() + bit_off, alloc_sc_count * 6),
-            ModScheme::Qam64);
+        const auto mod_syms = modulate_3gpp_bits(
+            std::span<const std::uint8_t>(gold_bits.data() + bit_off, alloc_sc_count * 6), ModScheme::Qam64);
         bit_off += alloc_sc_count * 6;
-        auto prec = transform_precode(*mod_syms, *fft);
+        const auto prec = transform_precode(*mod_syms, *fft);
         ASSERT_TRUE(prec.has_value());
-        for (std::size_t k = 0; k < alloc_sc_count; ++k) row[alloc_sc_start + k] = (*prec)[k];
+        std::copy(prec->begin(), prec->end(), row.begin() + alloc_sc_start);
     }
 
-    auto slot_iq = modulate_slot_grid(spec, grid, 0, *fft);
+    const auto slot_iq = modulate_slot_grid(spec, grid, 0, *fft);
     ASSERT_TRUE(slot_iq.has_value());
-
-    // Pad with leading/trailing idle samples and inject +1.8 kHz CFO to verify blind sync + TDD mask.
     std::vector<ComplexF> burst_iq(1200 + slot_iq->size() + 1200, ComplexF{0.0f, 0.0f});
     std::copy(slot_iq->begin(), slot_iq->end(), burst_iq.begin() + 1200);
-    dsp::frequency_shift_inplace(
-        burst_iq, 2.0 * std::numbers::pi * 1800.0 / spec.sample_rate_hz(), 0.35);
+    dsp::frequency_shift_inplace(burst_iq, 2.0 * std::numbers::pi * 1800.0 / spec.sample_rate_hz(), 0.35);
 
-    auto sync = acquire_slot_sync(burst_iq, spec, 0, alloc_sc_start, alloc_sc_count,
-                                  evm_cfg.dmrs_pilots, *fft);
+    const auto sync = acquire_slot_sync(burst_iq, spec, 0, alloc_sc_start, alloc_sc_count, evm_cfg.dmrs_pilots, *fft);
     ASSERT_TRUE(sync.has_value());
     EXPECT_NEAR(sync->freq_error_hz, 1800.0, 60.0);
 
-    auto evm = evaluate_slot_annex_f(spec, sync->cfo_corrected_slot, evm_cfg, *fft);
+    const auto evm = evaluate_slot_annex_f(spec, sync->cfo_corrected_slot, evm_cfg, *fft);
     ASSERT_TRUE(evm.has_value());
     EXPECT_LT(evm->evm_annex_f_rms_pct, 0.25);
     EXPECT_LT(evm->dmrs_evm_rms_pct, 0.20);
-
-    const auto inband = evaluate_inband_emissions(evm->center_raw_grid, 2, 10);
-    EXPECT_TRUE(inband.pass);
+    EXPECT_TRUE(evaluate_inband_emissions(evm->center_raw_grid, 2, 10).pass);
     const auto tdd = evaluate_tdd_on_off_mask(burst_iq, spec.sample_rate_hz(), -50.0);
     EXPECT_TRUE(tdd.is_bursty && tdd.pass);
-
     EXPECT_NEAR(compute_lte_2cc_spacing_hz(20.0, 20.0), 19.8e6, 1.0);
     EXPECT_NEAR(compute_nr_fr1_2cc_spacing_hz(100.0, 100.0, 30.0), 99.99e6, 1.0);
 }
@@ -252,8 +240,17 @@ TEST(ThreeGppCommonTest, SemFailClosedNanAndExtremeBounds) {
     AclrSpec aclr_spec{};
     const auto aclr_ext = evaluate_3gpp_aclr(extreme_spec, 1.0e18, aclr_spec);
     EXPECT_FALSE(aclr_ext.available);
+}
 
-    // 4b. Narrow 30.72 MS/s trace (+-15.36 MHz) covers UTRA1 (+-12.5 MHz) but NOT E-UTRA adj (+-20 MHz)
+TEST(ThreeGppCommonTest, AclrFailClosedAndSemOverlayGeometry) {
+    const SemLimitSegment segs[] = {
+        {0.0, 1.0e6, -15.0, -15.0, 30e3},
+        {1.0e6, 5.0e6, -10.0, -10.0, 1.0e6},
+        {5.0e6, 20.0e6, -13.0, -25.0, 1.0e6},
+    };
+    AclrSpec aclr_spec{};
+
+    // Narrow 30.72 MS/s trace (+-15.36 MHz) covers UTRA1 (+-12.5 MHz) but NOT E-UTRA adj (+-20 MHz)
     SpectrumTrace narrow_30m;
     narrow_30m.start_freq_hz = 1950e6 - 15.36e6;
     narrow_30m.bin_spacing_hz = 15e3;
@@ -353,47 +350,117 @@ TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
     auto sub0 = extract_cc_subburst(wide, off0, 7.68e6, 5.0e6);
     ASSERT_TRUE(sub0.has_value());
     EXPECT_FALSE(extract_cc_subburst(wide, 20.0e6, 7.68e6, 5.0e6).has_value());
-
     auto tr = build_burst_spectrum_trace(wide.samples, 1950e6, 30.72e6, *fft, 1024);
     ASSERT_TRUE(tr.has_value());
     EXPECT_GT(compute_obw_99_hz(*tr, 1950e6, 8.0e6), 4.0e6);
+}
+
+TEST(ThreeGppCommonTest, TwoCcMergeAndLooPilotNoiseRejection) {
+    auto fft = dsp::create_default_fft_backend();
+    SlotGridSpec spec{.n_fft = 256, .scs_hz = 30000.0, .total_rb = 11, .symbols_per_slot = 14, .mu = 1};
+    const std::size_t slot_len = slot_total_samples(spec, 0);
+
+    ResourceGrid g(14, 12 * 10);
+    for (std::size_t l : {12u, 13u}) {
+        auto row = g.symbol_row(l);
+        for (std::size_t k = 24; k < 72; ++k) row[k] = ComplexF{1.0f, 0.0f};
+    }
+    constexpr std::array<std::size_t, 2> kActiveSyms{{12, 13}};
+    const auto rb_prof = build_rb_power_profile(g, 2, 4, 30.0, kActiveSyms);
+
+    const double sp = compute_lte_2cc_spacing_hz(5.0, 5.0);
+    CalibratedIqBurst wide;
+    wide.meta = {.center_freq_hz = 1950e6, .sample_rate_hz = 30.72e6, .num_channels = 1, .samples_per_channel = 4096};
+    wide.samples.assign(4096, ComplexF{0.70710678f, 0.0f});
 
     MeasurementResult r0;
     r0.pass = true;
     r0.rb_profile = rb_prof;
     r0.metrics = {{"POWER_RMS", -3.0, "dBm"}, {"EVM_RMS_PCT", 1.0, "%"}, {"CRC_PASS", 1.0, ""}};
-    MeasurementResult r1 = r0;
     const SemLimitSegment wide_seg[] = {{0.0, 2.0e6, 10.0, 10.0, 30e3}};
-    auto merged = merge_2cc_results("LTE_CA_2CC", wide, r0, r1, sp + 5.0e6, wide_seg, *fft, -30.0);
+    const auto merged = merge_2cc_results("LTE_CA_2CC", wide, r0, r0, sp + 5.0e6, wide_seg, *fft, -30.0);
     ASSERT_TRUE(merged.has_value());
     EXPECT_TRUE(merged->pass);
     EXPECT_EQ(merged->rb_profile.total_rb, 20u);
 
-    // Narrow wideband trace with zero evaluated SEM points must fail closed
-    auto merged_narrow =
-        merge_2cc_results("LTE_CA_2CC", wide, r0, r1, 40.0e6, wide_seg, *fft, -30.0);
+    const auto merged_narrow = merge_2cc_results("LTE_CA_2CC", wide, r0, r0, 40.0e6, wide_seg, *fft, -30.0);
     ASSERT_TRUE(merged_narrow.has_value());
     EXPECT_FALSE(merged_narrow->pass);
 
-    // Leave-one-out pilot EVM on pure thermal noise must NOT report tautological 0.0%!
-    {
-        std::mt19937 rng(0xCAFEBABEu);
-        std::normal_distribution<float> gauss(0.0f, 0.1f);
-        std::vector<ComplexF> noise_slot(slot_len);
-        for (auto& s : noise_slot) s = {gauss(rng), gauss(rng)};
+    std::mt19937 rng(0xCAFEBABEu);
+    std::normal_distribution<float> gauss(0.0f, 0.1f);
+    std::vector<ComplexF> noise_slot(slot_len);
+    for (auto& s : noise_slot) s = {gauss(rng), gauss(rng)};
 
-        AnnexFEvmConfig ecfg;
-        ecfg.alloc_sc_start = 0;
-        ecfg.alloc_sc_count = 48;
-        ecfg.mod_scheme = ModScheme::Qpsk;
-        ecfg.data_symbol_indices = {0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13};
-        auto pseq = generate_low_papr_sequence(48, 0, 0, 0.0);
-        ASSERT_TRUE(pseq.has_value());
-        ecfg.dmrs_pilots = {DmrsSymbolPilot{2, 0, 1, *pseq}, DmrsSymbolPilot{11, 0, 1, *pseq}};
-        auto ev = evaluate_slot_annex_f(spec, noise_slot, ecfg, *fft);
-        ASSERT_TRUE(ev.has_value());
-        EXPECT_GT(ev->dmrs_evm_rms_pct, 50.0);
+    const auto pseq = generate_low_papr_sequence(48, 0, 0, 0.0);
+    ASSERT_TRUE(pseq.has_value());
+    AnnexFEvmConfig ecfg;
+    ecfg.alloc_sc_count = 48;
+    ecfg.mod_scheme = ModScheme::Qpsk;
+    ecfg.data_symbol_indices = {0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13};
+    ecfg.dmrs_pilots = {DmrsSymbolPilot{2, 0, 1, *pseq}, DmrsSymbolPilot{11, 0, 1, *pseq}};
+    const auto ev = evaluate_slot_annex_f(spec, noise_slot, ecfg, *fft);
+    ASSERT_TRUE(ev.has_value());
+    EXPECT_GT(ev->dmrs_evm_rms_pct, 50.0);
+}
+
+TEST(ThreeGppCommonTest, NormativeSequencesPrachRootsPucchRm20AndAnnexFWindows) {
+    // 1. Low-PAPR length-18, length-24, length-30, and ZC base_v=0 vs base_v=1 roots
+    for (std::size_t len : {18u, 24u, 30u}) {
+        auto seq = generate_low_papr_sequence(len, 7, 0, 0.0);
+        ASSERT_TRUE(seq.has_value());
+        EXPECT_EQ(seq->size(), len);
     }
+    auto zc_v0 = generate_low_papr_sequence(72, 1, 0, 0.0);
+    auto zc_v1 = generate_low_papr_sequence(72, 1, 1, 0.0);
+    ASSERT_TRUE(zc_v0 && zc_v1);
+    EXPECT_NE((*zc_v0)[3], (*zc_v1)[3]);
+
+    // 2. Normative PRACH logical -> physical Zadoff-Chu root tables (TS 36.211 / TS 38.211)
+    EXPECT_EQ(lookup_3gpp_prach_physical_root(0, 839), 129u);
+    EXPECT_EQ(lookup_3gpp_prach_physical_root(22, 839), 1u);
+    EXPECT_EQ(lookup_3gpp_prach_physical_root(0, 139), 1u);
+    EXPECT_EQ(lookup_3gpp_prach_physical_root(1, 139), 138u);
+
+    // 3. TS 36.212 Table 5.2.3.3-1 PUCCH Format 2 (20, A) Reed-Muller codec for A = 1..13
+    for (std::size_t a = 1; a <= 13; ++a) {
+        const auto info = build_3gpp_uci_info_bits(a, 0x1A5Bu);
+        auto enc = encode_pucch_f2_rm20(info);
+        ASSERT_TRUE(enc.has_value());
+        ASSERT_EQ(enc->size(), 20u);
+        std::vector<float> llrs(20);
+        for (std::size_t i = 0; i < 20; ++i) llrs[i] = (*enc)[i] ? -5.0f : 5.0f;
+        auto dec = decode_pucch_f2_rm20(llrs, a);
+        ASSERT_TRUE(dec.has_value());
+        EXPECT_EQ(*dec, info);
+    }
+
+    // 4. LTE TS 36.101 Table F.5.3-1 vs NR TS 38.101-1 Annex F EVM windows + asymmetric 2CC spacing
+    SlotGridSpec s2048;
+    s2048.n_fft = 2048;
+    s2048.scs_hz = 15000.0;
+    s2048.total_rb = 100;
+    EXPECT_EQ(annex_f_evm_window_samples(s2048, false), 72u);
+    EXPECT_EQ(annex_f_evm_window_samples(s2048, true), 136u);
+    EXPECT_LT(compute_nr_fr1_2cc_spacing_hz(100.0, 20.0, 30.0, 30.0, 15.0),
+              compute_nr_fr1_2cc_spacing_hz(100.0, 20.0, 30.0, 30.0, 30.0));
+}
+
+TEST(ThreeGppCommonTest, TddOnOffMaskCatchesHighOffLeakageBehindHighPowerBurst) {
+    constexpr double fs_hz = 30.72e6;
+    const float on_amp = std::pow(10.0f, 23.0f / 20.0f);   // +23 dBm ON burst
+    const float off_amp = std::pow(10.0f, -30.0f / 20.0f); // -30 dBm OFF leakage (> -50 dBm limit!)
+    std::vector<ComplexF> iq(30720, ComplexF{off_amp, 0.0f});
+    for (std::size_t i = 8000; i < 20000; ++i) iq[i] = ComplexF{on_amp, 0.0f};
+    const auto tdd = evaluate_tdd_on_off_mask(iq, fs_hz, -50.0);
+    EXPECT_TRUE(tdd.is_bursty);
+    EXPECT_FALSE(tdd.pass);
+    EXPECT_NEAR(tdd.off_power_dbm, -30.0, 0.5);
+
+    EXPECT_FALSE(evaluate_tdd_on_off_mask(iq, std::numeric_limits<double>::quiet_NaN(), -50.0).pass);
+    EXPECT_FALSE(evaluate_tdd_on_off_mask(iq, fs_hz, std::numeric_limits<double>::infinity()).pass);
+    iq[100] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
+    EXPECT_FALSE(evaluate_tdd_on_off_mask(iq, fs_hz, -50.0).pass);
 }
 
 } // namespace

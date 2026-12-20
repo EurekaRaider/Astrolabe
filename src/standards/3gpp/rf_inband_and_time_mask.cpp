@@ -11,29 +11,68 @@ namespace astrolabe::standards::threegpp {
 
 namespace {
 
-// 3GPP TS 38.521-1 §6.4.2.3.2 / TS 38.101-1 Table 6.4.2.3-1 per-RB in-band emission limit (dBc
-// relative to mean allocated RB power): linear power sum of general regrowth curve, mirrored IQ
-// modulator image term (-25 dBc), and center DC-RB carrier-leakage term (-28 dBc of total power).
+// 3GPP TS 36.101 Table 6.5.2.3.1-1 / TS 38.101-1 Table 6.4.2.3-1 per-RB in-band emission limit
+// (dBc relative to mean allocated RB power): linear power sum of general EVM/RB regrowth curve,
+// mirrored IQ image term (-25/-28 dBc), and center DC-RB carrier-leakage term (-28 dBc of total).
 [[nodiscard]] double compute_3gpp_ibe_limit_dbc(std::size_t rb,
                                                 std::size_t n_rb,
                                                 std::size_t a0,
-                                                std::size_t alloc_end) noexcept {
+                                                std::size_t alloc_end,
+                                                ModScheme mod,
+                                                double evm_limit_pct,
+                                                bool null_dc_subcarrier,
+                                                double carrier_power_dbm) noexcept {
     const std::size_t eff_alloc = alloc_end - a0;
     const std::size_t delta_rb = (rb < a0) ? (a0 - rb) : (rb - (alloc_end - 1));
-    const double gen_dbc = std::max(
-        -30.0,
-        -25.0 - 5.0 * static_cast<double>(delta_rb - 1) / static_cast<double>(eff_alloc));
+    const double alloc_d = static_cast<double>(eff_alloc);
+    const double n_rb_d = static_cast<double>(n_rb);
+
+    const double floor_nrb_dbc = -25.0 - 10.0 * std::log10(n_rb_d / alloc_d);
+    const double evm_frac = std::clamp(
+        std::isfinite(evm_limit_pct) ? (evm_limit_pct / 100.0) : 0.08, 0.01, 1.0);
+    const double evm_slope_dbc =
+        20.0 * std::log10(evm_frac) - 3.0 - 5.0 * static_cast<double>(delta_rb - 1) / alloc_d;
+    const double p_rb_dbm =
+        (std::isfinite(carrier_power_dbm) ? carrier_power_dbm : 0.0) - 10.0 * std::log10(alloc_d);
+    const double abs_floor_dbc = -57.0 - p_rb_dbm;
+    const double gen_dbc = std::max({floor_nrb_dbc, evm_slope_dbc, abs_floor_dbc});
     const double p_gen = std::pow(10.0, gen_dbc / 10.0);
 
     const std::size_t mirror_rb = n_rb - 1 - rb;
     const bool is_iq_image = (mirror_rb >= a0 && mirror_rb < alloc_end);
-    const double p_iq = is_iq_image ? std::pow(10.0, -25.0 / 10.0) : 0.0;
+    const double iq_dbc = (mod == ModScheme::Qam256) ? -28.0 : -25.0;
+    const double p_iq = is_iq_image ? std::pow(10.0, iq_dbc / 10.0) : 0.0;
 
-    const bool is_dc_rb = (rb == n_rb / 2) || ((n_rb % 2 == 0) && (rb + 1 == n_rb / 2));
-    const double p_dc =
-        is_dc_rb ? (static_cast<double>(eff_alloc) * std::pow(10.0, -28.0 / 10.0)) : 0.0;
+    double p_dc = 0.0;
+    if (!null_dc_subcarrier) {
+        const bool even_nrb = (n_rb % 2 == 0);
+        const bool is_dc_rb = (rb == n_rb / 2) || (even_nrb && (rb + 1 == n_rb / 2));
+        if (is_dc_rb) {
+            const double dc_share = even_nrb ? 0.5 : 1.0;
+            p_dc = dc_share * alloc_d * std::pow(10.0, -28.0 / 10.0);
+        }
+    }
 
     return 10.0 * std::log10(std::max(1e-20, p_gen + p_iq + p_dc));
+}
+
+void accumulate_grid_rb_powers(const ResourceGrid& grid,
+                               std::size_t n_rb,
+                               std::span<const std::size_t> active_symbols,
+                               std::vector<double>& rb_pwr) noexcept {
+    rb_pwr.assign(n_rb, 0.0);
+    auto accum_sym = [&](std::size_t l) {
+        if (l >= grid.num_symbols) return;
+        const auto row = grid.symbol_row(l);
+        for (std::size_t sc = 0; sc < n_rb * 12; ++sc) {
+            rb_pwr[sc / 12] += static_cast<double>(std::norm(row[sc]));
+        }
+    };
+    if (active_symbols.empty()) {
+        for (std::size_t l = 0; l < grid.num_symbols; ++l) accum_sym(l);
+    } else {
+        for (std::size_t l : active_symbols) accum_sym(l);
+    }
 }
 
 } // namespace
@@ -89,7 +128,12 @@ ResourceBlockProfile build_rb_power_profile(const ResourceGrid& grid,
 
 InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
                                                std::size_t alloc_rb_start,
-                                               std::size_t alloc_rb_count) noexcept {
+                                               std::size_t alloc_rb_count,
+                                               ModScheme mod,
+                                               double evm_limit_pct,
+                                               bool null_dc_subcarrier,
+                                               std::span<const std::size_t> active_symbols,
+                                               double carrier_power_dbm) noexcept {
     InBandEmissionResult res;
     const std::size_t n_rb = grid.num_subcarriers / 12;
     const std::size_t a0 = std::min(alloc_rb_start, n_rb);
@@ -99,13 +143,8 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
         return res; // Full-RB allocation has no unallocated in-band RBs.
     }
 
-    std::vector<double> rb_pwr(n_rb, 0.0);
-    for (std::size_t l = 0; l < grid.num_symbols; ++l) {
-        const auto row = grid.symbol_row(l);
-        for (std::size_t sc = 0; sc < n_rb * 12; ++sc) {
-            rb_pwr[sc / 12] += static_cast<double>(std::norm(row[sc]));
-        }
-    }
+    std::vector<double> rb_pwr;
+    accumulate_grid_rb_powers(grid, n_rb, active_symbols, rb_pwr);
     double alloc_mean = 0.0;
     for (std::size_t rb = a0; rb < alloc_end; ++rb) {
         alloc_mean += rb_pwr[rb];
@@ -127,7 +166,8 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
         if (rb >= a0 && rb < alloc_end) continue;
         const double rel_dbc = 10.0 * std::log10(std::max(1e-20, rb_pwr[rb] / alloc_mean));
         res.max_unalloc_rb_dbc = std::max(res.max_unalloc_rb_dbc, rel_dbc);
-        const double limit_dbc = compute_3gpp_ibe_limit_dbc(rb, n_rb, a0, alloc_end);
+        const double limit_dbc = compute_3gpp_ibe_limit_dbc(
+            rb, n_rb, a0, alloc_end, mod, evm_limit_pct, null_dc_subcarrier, carrier_power_dbm);
         const double margin_db = limit_dbc - rel_dbc;
         res.worst_margin_db = std::min(res.worst_margin_db, margin_db);
         if (margin_db < 0.0) res.pass = false;
@@ -137,13 +177,20 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
 
 TddOnOffMaskResult evaluate_tdd_on_off_mask(std::span<const ComplexF> iq,
                                             double sample_rate_hz,
-                                            double off_limit_dbm) noexcept {
+                                            double off_limit_dbm,
+                                            double ramp_exclusion_us) noexcept {
     TddOnOffMaskResult res;
     res.off_limit_dbm = off_limit_dbm;
-    if (iq.empty() || !(sample_rate_hz > 0.0)) return res;
+    if (iq.empty() || !std::isfinite(sample_rate_hz) || !(sample_rate_hz > 0.0) ||
+        !std::isfinite(off_limit_dbm) || !std::isfinite(ramp_exclusion_us) ||
+        !dsp::all_finite_iq(iq)) {
+        res.pass = false;
+        return res;
+    }
 
-    const std::size_t blk_samples =
-        std::max<std::size_t>(16, static_cast<std::size_t>(sample_rate_hz * 10e-6));
+    const double raw_blk =
+        std::clamp(sample_rate_hz * 10e-6, 16.0, static_cast<double>(iq.size() + 1));
+    const auto blk_samples = static_cast<std::size_t>(raw_blk);
     const std::size_t n_blk = iq.size() / blk_samples;
     if (n_blk < 6) {
         res.on_power_dbm =
@@ -159,21 +206,25 @@ TddOnOffMaskResult evaluate_tdd_on_off_mask(std::span<const ComplexF> iq,
     }
 
     const double on_thresh_mw = peak_blk_mw * 0.25;
-    const double off_thresh_mw = peak_blk_mw * 0.01;
+    const double raw_ramp =
+        std::clamp(std::ceil(std::max(0.0, ramp_exclusion_us) / 10.0), 1.0, static_cast<double>(n_blk));
+    const auto ramp_blks = static_cast<std::size_t>(raw_ramp);
+    std::vector<std::uint8_t> on_or_ramp(n_blk, 0u);
     double on_sum_mw = 0.0;
-    double off_sum_mw = 0.0;
     std::size_t on_cnt = 0;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        if (blk_mw[b] < on_thresh_mw) continue;
+        on_sum_mw += blk_mw[b];
+        ++on_cnt;
+        const std::size_t lo = (b > ramp_blks) ? (b - ramp_blks) : 0;
+        const std::size_t hi = std::min(n_blk - 1, b + ramp_blks);
+        for (std::size_t r = lo; r <= hi; ++r) on_or_ramp[r] = 1u;
+    }
+
+    double off_sum_mw = 0.0;
     std::size_t off_cnt = 0;
     for (std::size_t b = 0; b < n_blk; ++b) {
-        if (blk_mw[b] >= on_thresh_mw) {
-            on_sum_mw += blk_mw[b];
-            ++on_cnt;
-            continue;
-        }
-        const bool isolated_off = (blk_mw[b] <= off_thresh_mw) &&
-                                  !(b > 0 && blk_mw[b - 1] > off_thresh_mw) &&
-                                  !(b + 1 < n_blk && blk_mw[b + 1] > off_thresh_mw);
-        if (isolated_off) {
+        if (on_or_ramp[b] == 0u) {
             off_sum_mw += blk_mw[b];
             ++off_cnt;
         }

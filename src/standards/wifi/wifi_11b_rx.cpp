@@ -26,6 +26,7 @@ using namespace b11_detail;
 
 struct PhaseEvalCandidate {
     double evm_rms{1e9};
+    double evm_rms_1000{1e9};
     double evm_peak{1e9};
     double cfo_hz{0.0};
     double phase_rms_deg{0.0};
@@ -52,22 +53,26 @@ struct PhaseEvalCandidate {
     }
     if (!std::isfinite(pk) || pk <= 1e-20f) return {0, 0};
     const float th = pk * 0.03162f;
-    std::size_t s = 0;
-    while (s < n && env[s] < th) ++s;
-    if (s >= n) return {0, n};
-
     const auto max_gap = static_cast<std::size_t>(std::max(16.0, std::round(5e-6 * fs_hz)));
-    std::size_t e = s;
-    std::size_t gap = 0;
-    for (std::size_t i = s; i < n; ++i) {
+    std::size_t best_s = 0, best_e = 0, cur_s = n, cur_e = 0, gap = 0;
+    for (std::size_t i = 0; i < n; ++i) {
         if (env[i] >= th) {
-            e = i + 1;
+            if (cur_s == n) cur_s = (i >= win - 1) ? (i - (win - 1)) : 0;
+            cur_e = i + 1;
             gap = 0;
-        } else if (++gap > max_gap) {
-            break;
+            if (cur_e - cur_s > best_e - best_s) {
+                best_s = cur_s;
+                best_e = cur_e;
+            }
+        } else if (cur_s < n && ++gap > max_gap) {
+            cur_s = n;
+            gap = 0;
         }
     }
-    return (e > s + 32) ? std::make_pair(s, e) : std::make_pair(std::size_t{0}, std::size_t{0});
+    if (best_e == 0) return {0, n};
+    while (best_e > best_s + 1 && std::norm(iq[best_e - 1]) < th * 0.05f) --best_e;
+    return (best_e > best_s + 32) ? std::make_pair(best_s, best_e)
+                                  : std::make_pair(std::size_t{0}, std::size_t{0});
 }
 
 [[nodiscard]] double estimate_4th_power_slope_cfo_hz(std::span<const ComplexF> chips,
@@ -175,6 +180,13 @@ struct PhaseEvalCandidate {
                     static_cast<float>(std::sin(-theta0_rad)));
 }
 
+[[nodiscard]] ComplexF slice_11b_ideal_chip(ComplexF z, bool force_bpsk) noexcept {
+    if (force_bpsk || std::abs(z.real()) >= std::abs(z.imag())) {
+        return ComplexF(z.real() >= 0.0f ? 1.0f : -1.0f, 0.0f);
+    }
+    return ComplexF(0.0f, z.imag() >= 0.0f ? 1.0f : -1.0f);
+}
+
 void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
                            std::size_t trim_chips,
                            const Decoded11bPacket& pkt,
@@ -188,10 +200,11 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
     const ComplexF rot0 =
         estimate_11b_carrier_phase_rotator(all_chips, eval_start, eval_end, pkt.bpsk_end_chip);
 
-    double evm_sq_sum = 0.0;
-    double evm_pk = 0.0;
-    double ph_sq_sum = 0.0;
-    double ph_pk = 0.0;
+    double evm_sq_sum = 0.0, evm_pk = 0.0, ph_sq_sum = 0.0, ph_pk = 0.0;
+    // IEEE Std 802.11-2020 §16.3.7.8: HR/DSSS modulation accuracy is worst 1000-chip RMS EVM <= 0.35.
+    const std::size_t win_len = std::min<std::size_t>(1000, n_eval);
+    std::array<double, 1000> win_ring{};
+    double win_sq_sum = 0.0, max_win_sq_sum = 0.0;
     const std::size_t trace_start =
         (pkt.hdr_crc_ok && pkt.data_start_chip < eval_end) ? pkt.data_start_chip : eval_start;
     cand.const_pts.clear();
@@ -200,15 +213,18 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
     for (std::size_t k = eval_start; k < eval_end; ++k) {
         const ComplexF z = all_chips[k] * rot0;
         if (k >= trace_start && cand.const_pts.size() < 512) cand.const_pts.push_back(z);
-        ComplexF ideal;
-        if (k < pkt.bpsk_end_chip || std::abs(z.real()) >= std::abs(z.imag())) {
-            ideal = ComplexF(z.real() >= 0.0f ? 1.0f : -1.0f, 0.0f);
-        } else {
-            ideal = ComplexF(0.0f, z.imag() >= 0.0f ? 1.0f : -1.0f);
-        }
+        const ComplexF ideal = slice_11b_ideal_chip(z, k < pkt.bpsk_end_chip);
         const double err = static_cast<double>(std::abs(z - ideal));
-        evm_sq_sum += err * err;
+        const double err2 = err * err;
+        evm_sq_sum += err2;
         evm_pk = std::max(evm_pk, err);
+
+        const std::size_t idx = k - eval_start;
+        if (idx >= win_len) win_sq_sum -= win_ring[idx % win_len];
+        win_ring[idx % win_len] = err2;
+        win_sq_sum += err2;
+        if (idx + 1 >= win_len) max_win_sq_sum = std::max(max_win_sq_sum, win_sq_sum);
+
         const ComplexF prod = z * std::conj(ideal);
         const double perr_deg =
             std::abs(std::atan2(static_cast<double>(prod.imag()),
@@ -219,6 +235,7 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
     }
 
     cand.evm_rms = std::sqrt(evm_sq_sum / static_cast<double>(n_eval));
+    cand.evm_rms_1000 = std::sqrt(max_win_sq_sum / static_cast<double>(win_len));
     cand.evm_peak = evm_pk;
     cand.phase_rms_deg = std::sqrt(ph_sq_sum / static_cast<double>(n_eval));
     cand.phase_peak_deg = ph_pk;
@@ -282,15 +299,49 @@ void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
         center_freq_hz, mask_eval.reference_peak_dbm, WifiStandard::Dot11b, WifiBandwidth::Bw20);
 }
 
+[[nodiscard]] std::vector<std::size_t> select_top_11b_phases(std::span<const ComplexF> mf,
+                                                             std::size_t sps,
+                                                             std::size_t trim_chips) {
+    const std::size_t total_chips = mf.size() / sps;
+    const std::size_t pre_chips = std::min<std::size_t>(total_chips, trim_chips + 264);
+    struct PhaseScore {
+        std::size_t ph{0};
+        double score{0.0};
+    };
+    std::vector<PhaseScore> scored;
+    scored.reserve(sps);
+    std::vector<ComplexF> pre_buf(pre_chips);
+    for (std::size_t ph = 0; ph < sps; ++ph) {
+        double pwr_sum = 0.0;
+        for (std::size_t k = 0; k < pre_chips; ++k) {
+            pre_buf[k] = mf[k * sps + ph];
+            if (k >= trim_chips) pwr_sum += static_cast<double>(std::norm(pre_buf[k]));
+        }
+        const auto [coh, _] = find_barker11_coherence_and_offset(pre_buf, trim_chips);
+        if (coh >= 0.60) {
+            scored.push_back(PhaseScore{ph, coh * std::sqrt(std::max(1.0e-20, pwr_sum))});
+        }
+    }
+    std::sort(scored.begin(), scored.end(),
+              [](const PhaseScore& a, const PhaseScore& b) { return a.score > b.score; });
+    if (scored.size() > 2) scored.resize(2);
+    std::vector<std::size_t> out;
+    out.reserve(scored.size());
+    for (const auto& s : scored) out.push_back(s.ph);
+    return out;
+}
+
 [[nodiscard]] PhaseEvalCandidate search_best_11b_sample_phase(std::span<const ComplexF> mf,
                                                               std::size_t sps,
                                                               std::size_t trim_chips) {
     const std::size_t total_chips = mf.size() / sps;
     const std::size_t usable_chips = total_chips - 2 * trim_chips;
+    const auto candidates = select_top_11b_phases(mf, sps, trim_chips);
+
     PhaseEvalCandidate best;
     std::vector<ComplexF> all_chips(total_chips);
 
-    for (std::size_t ph = 0; ph < sps; ++ph) {
+    for (std::size_t ph : candidates) {
         for (std::size_t k = 0; k < total_chips; ++k) all_chips[k] = mf[k * sps + ph];
         double sum_p = 0.0;
         for (std::size_t k = 0; k < usable_chips; ++k) {
@@ -345,7 +396,7 @@ void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
     MeasurementResult res;
     res.standard = "WIFI_11B";
     res.pass = finite_ok && best.pkt.hdr_crc_ok && best.pkt.payload_crc_ok && rate_ok &&
-               (best.evm_peak * 100.0 <= 35.0) && mask_eval.pass;
+               (best.evm_rms_1000 * 100.0 <= 35.0) && mask_eval.pass;
     res.calibration_version = meta.calibration_version;
     res.spectrum = std::move(trace);
     res.constellation = std::move(best.const_pts);
@@ -382,10 +433,8 @@ Result<MeasurementResult> demodulate_11b_burst(const CalibratedIqBurst& burst,
             ErrorCode::InvalidArgument,
             "802.11b demod requires sample rate = integer multiple of 11 MHz in [22, 176] MHz");
     }
-    for (const auto& s : full_iq) {
-        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
-            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in 802.11b burst");
-        }
+    if (!dsp::all_finite_iq(full_iq)) {
+        return make_error(ErrorCode::InvalidArgument, "Non-finite samples in 802.11b burst");
     }
     const auto sps = static_cast<std::size_t>(std::round(fs_hz / kChipRateHz));
     const auto [b_start, b_end] = detect_11b_burst(full_iq, fs_hz);

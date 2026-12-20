@@ -4,6 +4,7 @@
 #include <astrolabe/dsp/fft.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <complex>
@@ -23,6 +24,7 @@ namespace {
 
 constexpr std::size_t kMaxBluesteinCacheEntries = 32;
 constexpr std::size_t kMaxBluesteinCachedElements = 2097152; // ~32 MB per thread cap
+constexpr std::size_t kMaxRetainedFftScratchElements = 262144; // ~4 MB per thread cap
 
 void bit_reverse_permute(std::span<std::complex<double>> a) noexcept {
     const std::size_t n = a.size();
@@ -107,18 +109,17 @@ struct BluesteinTable {
 
 class ThreadLocalBluesteinCache {
 public:
-    [[nodiscard]] const BluesteinTable& get_or_build(std::size_t n, bool invert) {
+    [[nodiscard]] const BluesteinTable* find_or_build_cached(std::size_t n, bool invert) {
         for (auto& entry : entries_) {
             if (entry.n == n && entry.invert == invert) {
                 entry.last_tick = ++tick_;
-                return entry;
+                return &entry;
             }
         }
 
         const std::size_t m = std::bit_ceil(2 * n - 1);
         if (m > kMaxBluesteinCachedElements) {
-            oversized_ = build_bluestein_table(n, invert);
-            return oversized_;
+            return nullptr;
         }
 
         while (!entries_.empty() &&
@@ -138,29 +139,25 @@ public:
         built.last_tick = ++tick_;
         cached_elements_ += built.m;
         entries_.push_back(std::move(built));
-        return entries_.back();
+        return &entries_.back();
     }
 
 private:
     std::uint64_t tick_{0};
     std::size_t cached_elements_{0};
     std::vector<BluesteinTable> entries_;
-    BluesteinTable oversized_;
 };
 
-void execute_bluestein_fft(std::span<const ComplexF> in,
-                           std::span<ComplexF> out,
-                           bool invert) {
+void run_bluestein_with_table(std::span<const ComplexF> in,
+                              std::span<ComplexF> out,
+                              const BluesteinTable& tbl,
+                              bool invert,
+                              std::vector<std::complex<double>>& a) {
     const std::size_t n = in.size();
-    thread_local ThreadLocalBluesteinCache tl_cache;
-    thread_local std::vector<std::complex<double>> a;
-
-    const BluesteinTable& tbl = tl_cache.get_or_build(n, invert);
     a.assign(tbl.m, {0.0, 0.0});
     for (std::size_t k = 0; k < n; ++k) {
         a[k] = std::complex<double>(in[k].real(), in[k].imag()) * tbl.chirp[k];
     }
-
     radix2_fft_inplace(a, false);
     for (std::size_t k = 0; k < tbl.m; ++k) {
         a[k] *= tbl.fft_b[k];
@@ -172,6 +169,29 @@ void execute_bluestein_fft(std::span<const ComplexF> in,
         const auto val = a[k] * tbl.chirp[k] * scale;
         out[k] = ComplexF(static_cast<float>(val.real()), static_cast<float>(val.imag()));
     }
+}
+
+void execute_bluestein_fft(std::span<const ComplexF> in,
+                           std::span<ComplexF> out,
+                           bool invert) {
+    const std::size_t n = in.size();
+    thread_local ThreadLocalBluesteinCache tl_cache;
+    thread_local std::vector<std::complex<double>> tl_a;
+
+    if (const BluesteinTable* cached = tl_cache.find_or_build_cached(n, invert)) {
+        if (cached->m <= kMaxRetainedFftScratchElements) {
+            run_bluestein_with_table(in, out, *cached, invert, tl_a);
+            return;
+        }
+        std::vector<std::complex<double>> scoped_a;
+        run_bluestein_with_table(in, out, *cached, invert, scoped_a);
+        return;
+    }
+
+    // Oversized non-power-of-two transform: use call-scoped temporary buffers so TLS never bloats.
+    const BluesteinTable ephemeral_tbl = build_bluestein_table(n, invert);
+    std::vector<std::complex<double>> scoped_a;
+    run_bluestein_with_table(in, out, ephemeral_tbl, invert, scoped_a);
 }
 
 class NativeFftBackend final : public IFftBackend {
@@ -202,7 +222,9 @@ public:
             return {};
         }
         if (std::has_single_bit(n)) {
-            thread_local std::vector<std::complex<double>> buf;
+            thread_local std::vector<std::complex<double>> tl_buf;
+            std::vector<std::complex<double>> scoped_buf;
+            auto& buf = (n <= kMaxRetainedFftScratchElements) ? tl_buf : scoped_buf;
             buf.resize(n);
             for (std::size_t i = 0; i < n; ++i) {
                 buf[i] = std::complex<double>(in[i].real(), in[i].imag());
@@ -250,20 +272,66 @@ std::unique_ptr<IFftBackend> create_default_fft_backend() {
 }
 
 std::unique_ptr<IFftBackend> create_fft_backend_by_name(std::string_view name) {
+    using FactoryFn = std::unique_ptr<IFftBackend> (*)();
+    struct BackendAlias {
+        std::string_view alias;
+        FactoryFn make;
+    };
+    static constexpr std::array<BackendAlias, 10> kAliases{{
+        {"DEFAULT", &create_default_fft_backend},
+        {"NATIVE", &fft_detail::make_native_fft_backend},
+        {"NATIVE-RADIX2-BLUESTEIN", &fft_detail::make_native_fft_backend},
+        {"VDSP", &fft_detail::make_apple_vdsp_fft_backend},
+        {"ACCELERATE", &fft_detail::make_apple_vdsp_fft_backend},
+        {"APPLE-ACCELERATE-VDSP", &fft_detail::make_apple_vdsp_fft_backend},
+        {"FFTW", &fft_detail::make_fftw3_fft_backend},
+        {"FFTW3", &fft_detail::make_fftw3_fft_backend},
+        {"FFTW3-SINGLE-SIMD", &fft_detail::make_fftw3_fft_backend},
+        {"", &create_default_fft_backend},
+    }};
     const std::string key = to_upper(trim(name));
-    if (key.empty() || key == "DEFAULT") {
-        return create_default_fft_backend();
-    }
-    if (key == "NATIVE" || key == "NATIVE-RADIX2-BLUESTEIN") {
-        return fft_detail::make_native_fft_backend();
-    }
-    if (key == "VDSP" || key == "ACCELERATE" || key == "APPLE-ACCELERATE-VDSP") {
-        return fft_detail::make_apple_vdsp_fft_backend();
-    }
-    if (key == "FFTW" || key == "FFTW3" || key == "FFTW3-SINGLE-SIMD") {
-        return fft_detail::make_fftw3_fft_backend();
+    for (const auto& entry : kAliases) {
+        if (key == entry.alias) {
+            return entry.make();
+        }
     }
     return nullptr;
+}
+
+std::span<const float> cached_periodic_hann_window(std::size_t n_fft,
+                                                   double* norm_out) noexcept {
+    constexpr std::size_t kMinLog2 = 4;  // 16
+    constexpr std::size_t kMaxLog2 = 15; // 32768
+    if (n_fft < (std::size_t{1} << kMinLog2) || n_fft > (std::size_t{1} << kMaxLog2) ||
+        !std::has_single_bit(n_fft)) {
+        return {};
+    }
+    struct CachedHann {
+        std::array<std::vector<float>, kMaxLog2 - kMinLog2 + 1> wins;
+        std::array<double, kMaxLog2 - kMinLog2 + 1> norms{};
+    };
+    static const CachedHann kCache = [] {
+        CachedHann c;
+        for (std::size_t idx = 0; idx < c.wins.size(); ++idx) {
+            const std::size_t n = std::size_t{1} << (idx + kMinLog2);
+            c.wins[idx].resize(n);
+            double wsum = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const float w =
+                    0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
+                                            static_cast<float>(i) / static_cast<float>(n)));
+                c.wins[idx][i] = w;
+                wsum += static_cast<double>(w);
+            }
+            c.norms[idx] = 1.0 / std::max(1e-18, wsum * wsum);
+        }
+        return c;
+    }();
+    const std::size_t idx = static_cast<std::size_t>(std::countr_zero(n_fft)) - kMinLog2;
+    if (norm_out) {
+        *norm_out = kCache.norms[idx];
+    }
+    return kCache.wins[idx];
 }
 
 } // namespace astrolabe::dsp

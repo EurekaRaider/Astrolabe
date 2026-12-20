@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <vector>
 
@@ -48,41 +49,105 @@ namespace {
     return tr.bin_spacing_hz / std::max(1.0, rbw_hz);
 }
 
+// Integrate WCDMA 3.84 Mcps root-raised-cosine (roll-off alpha = 0.22) channel power (dBm).
+[[nodiscard]] double integrate_rrc_power_dbm(const SpectrumTrace& trace,
+                                             double center_hz,
+                                             double chip_rate_hz) noexcept {
+    constexpr double kAlpha = 0.22;
+    const double half_pass_hz = 0.5 * (1.0 - kAlpha) * chip_rate_hz;
+    const double half_stop_hz = 0.5 * (1.0 + kAlpha) * chip_rate_hz;
+    if (trace.power_dbm.empty() || !(trace.bin_spacing_hz > 0.0) || !(chip_rate_hz > 0.0)) {
+        return -140.0;
+    }
+    const auto n_bins = static_cast<int>(trace.power_dbm.size());
+    const int i0 = safe_clamped_bin(
+        std::floor((center_hz - half_stop_hz - trace.start_freq_hz) / trace.bin_spacing_hz),
+        n_bins);
+    const int i1 = safe_clamped_bin(
+        std::ceil((center_hz + half_stop_hz - trace.start_freq_hz) / trace.bin_spacing_hz),
+        n_bins);
+    const double scale = bin_density_scale(trace);
+    double sum_mw = 0.0;
+    for (int i = i0; i <= i1; ++i) {
+        const double bin_f_hz = trace.start_freq_hz + static_cast<double>(i) * trace.bin_spacing_hz;
+        const double df_hz = std::abs(bin_f_hz - center_hz);
+        if (df_hz >= half_stop_hz) continue;
+        double h2 = 1.0;
+        if (df_hz > half_pass_hz) {
+            h2 = 0.5 * (1.0 + std::cos((std::numbers::pi / (kAlpha * chip_rate_hz)) *
+                                       (df_hz - half_pass_hz)));
+        }
+        const float bval = trace.power_dbm[static_cast<std::size_t>(i)];
+        if (!std::isfinite(bval)) return std::numeric_limits<double>::quiet_NaN();
+        sum_mw += std::pow(10.0, static_cast<double>(bval) / 10.0) * (h2 * scale);
+    }
+    return 10.0 * std::log10(std::max(1e-20, sum_mw));
+}
+
 void eval_sem_single_side(const SpectrumTrace& trace,
                           double edge_freq_hz,
                           double sign_dir,
                           const SemLimitSegment& seg,
                           SemEvalResult& io) noexcept {
-    const double span_seg_hz = std::max(1.0, seg.stop_offset_hz - seg.start_offset_hz);
+    if (!(seg.meas_bw_hz > 0.0) || !(seg.stop_offset_hz > seg.start_offset_hz)) return;
+    const double span_seg_hz = seg.stop_offset_hz - seg.start_offset_hz;
     const double rbw_guard_hz = std::max(0.5 * seg.meas_bw_hz, 1.5 * trace.rbw_hz);
-    const double step_hz = std::max(trace.bin_spacing_hz, 0.5 * seg.meas_bw_hz);
-    for (double off_hz = seg.start_offset_hz + rbw_guard_hz;
-         off_hz <= seg.stop_offset_hz - 0.25 * seg.meas_bw_hz + 1.0;
-         off_hz += step_hz) {
+    const double off_lo = seg.start_offset_hz + rbw_guard_hz;
+    // When segment span >= meas_bw_hz, keep the filter strictly inside [start_offset, stop_offset]
+    // so adjacent wider-MBW segments never bleed across boundaries; for narrow edge-referenced
+    // 3GPP segments (e.g., LTE 1.4 MHz [2.5, 2.8] MHz @ 1 MHz MBW), sweep [start+MBW/2, stop+MBW/2].
+    const double off_hi = (span_seg_hz >= seg.meas_bw_hz && off_lo <= seg.stop_offset_hz - 0.5 * seg.meas_bw_hz)
+                              ? (seg.stop_offset_hz - 0.5 * seg.meas_bw_hz)
+                              : (seg.stop_offset_hz + 0.5 * seg.meas_bw_hz);
+    if (off_hi < off_lo) return;
+    const double step_hz = std::max(trace.bin_spacing_hz, 0.25 * seg.meas_bw_hz);
+
+    for (double raw_off = off_lo;; raw_off += step_hz) {
+        const double off_hz = std::min(raw_off, off_hi);
         const double fc_hz = edge_freq_hz + sign_dir * off_hz;
         const double f_lo_hz = fc_hz - 0.5 * seg.meas_bw_hz;
         const double f_hi_hz = fc_hz + 0.5 * seg.meas_bw_hz;
-        if (!span_covers(trace, f_lo_hz, f_hi_hz)) continue;
-
-        ++io.evaluated_points;
-        const double meas_dbm = integrate_band_power_dbm(trace, f_lo_hz, f_hi_hz);
-        const double t = std::clamp((off_hz - seg.start_offset_hz) / span_seg_hz, 0.0, 1.0);
-        const double limit_dbm =
-            seg.start_limit_dbm + t * (seg.stop_limit_dbm - seg.start_limit_dbm);
-        const double margin_db = limit_dbm - meas_dbm;
-        if (!std::isfinite(margin_db)) {
-            io.pass = false;
-            io.worst_margin_db = -999.0;
-            continue;
+        if (span_covers(trace, f_lo_hz, f_hi_hz)) {
+            ++io.evaluated_points;
+            const double meas_dbm = integrate_band_power_dbm(trace, f_lo_hz, f_hi_hz);
+            const double t = (off_hi > off_lo)
+                                 ? std::clamp((off_hz - off_lo) / (off_hi - off_lo), 0.0, 1.0)
+                                 : 0.0;
+            const double limit_dbm =
+                seg.start_limit_dbm + t * (seg.stop_limit_dbm - seg.start_limit_dbm);
+            const double margin_db = limit_dbm - meas_dbm;
+            if (!std::isfinite(margin_db)) {
+                io.pass = false;
+                io.worst_margin_db = -999.0;
+            } else {
+                if (margin_db < io.worst_margin_db) {
+                    io.worst_margin_db = margin_db;
+                    io.worst_offset_hz = sign_dir * off_hz;
+                }
+                if (margin_db < 0.0) io.pass = false;
+            }
         }
-        if (margin_db < io.worst_margin_db) {
-            io.worst_margin_db = margin_db;
-            io.worst_offset_hz = sign_dir * off_hz;
-        }
-        if (margin_db < 0.0) {
-            io.pass = false;
-        }
+        if (off_hz >= off_hi) break;
     }
+}
+
+[[nodiscard]] double measure_aclr_offset_dbc(const SpectrumTrace& trace,
+                                             double center_freq_hz,
+                                             double carrier_power_dbm,
+                                             double offset_hz,
+                                             double bw_hz,
+                                             bool use_rrc,
+                                             bool& covered_out) noexcept {
+    const double fc_hz = center_freq_hz + offset_hz;
+    if (!span_covers(trace, fc_hz - 0.5 * bw_hz, fc_hz + 0.5 * bw_hz)) {
+        covered_out = false;
+        return -80.0;
+    }
+    covered_out = true;
+    const double ch_dbm =
+        use_rrc ? integrate_rrc_power_dbm(trace, fc_hz, bw_hz)
+                : integrate_band_power_dbm(trace, fc_hz - 0.5 * bw_hz, fc_hz + 0.5 * bw_hz);
+    return ch_dbm - carrier_power_dbm;
 }
 
 } // namespace
@@ -205,37 +270,36 @@ AclrResult evaluate_3gpp_aclr(const SpectrumTrace& trace,
         return res;
     }
 
-    auto rel_dbc = [&](double offset_hz, double bw_hz, bool& covered_out) -> double {
-        const double f_lo_hz = center_freq_hz + offset_hz - 0.5 * bw_hz;
-        const double f_hi_hz = center_freq_hz + offset_hz + 0.5 * bw_hz;
-        if (!span_covers(trace, f_lo_hz, f_hi_hz)) {
-            covered_out = false;
-            return -80.0;
-        }
-        covered_out = true;
-        return integrate_band_power_dbm(trace, f_lo_hz, f_hi_hz) - res.carrier_power_dbm;
-    };
-
-    bool lo_cov = false;
-    bool hi_cov = false;
-    bool u_cov = false;
-    res.adj_lower_dbc = rel_dbc(-spec.adj_offset_hz, spec.adj_integ_bw_hz, lo_cov);
-    res.adj_upper_dbc = rel_dbc(+spec.adj_offset_hz, spec.adj_integ_bw_hz, hi_cov);
-    res.utra1_lower_dbc = rel_dbc(-spec.utra1_offset_hz, spec.utra_integ_bw_hz, u_cov);
-    res.utra1_upper_dbc = rel_dbc(+spec.utra1_offset_hz, spec.utra_integ_bw_hz, u_cov);
-    res.utra2_lower_dbc = rel_dbc(-spec.utra2_offset_hz, spec.utra_integ_bw_hz, u_cov);
-    res.utra2_upper_dbc = rel_dbc(+spec.utra2_offset_hz, spec.utra_integ_bw_hz, u_cov);
+    bool lo_cov = false, hi_cov = false, u1_lo = false, u1_hi = false, u2_lo = false, u2_hi = false;
+    res.adj_lower_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                -spec.adj_offset_hz, spec.adj_integ_bw_hz, false, lo_cov);
+    res.adj_upper_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                +spec.adj_offset_hz, spec.adj_integ_bw_hz, false, hi_cov);
+    res.utra1_lower_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                  -spec.utra1_offset_hz, spec.utra_integ_bw_hz, true, u1_lo);
+    res.utra1_upper_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                  +spec.utra1_offset_hz, spec.utra_integ_bw_hz, true, u1_hi);
+    res.utra2_lower_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                  -spec.utra2_offset_hz, spec.utra_integ_bw_hz, true, u2_lo);
+    res.utra2_upper_dbc = measure_aclr_offset_dbc(trace, center_freq_hz, res.carrier_power_dbm,
+                                                  +spec.utra2_offset_hz, spec.utra_integ_bw_hz, true, u2_hi);
+    res.utra1_available = u1_lo || u1_hi;
+    res.utra2_available = u2_lo || u2_hi;
+    if (res.utra1_available || res.utra2_available) {
+        auto su = [](double v) noexcept { return std::isfinite(v) ? v : 999.0; };
+        res.worst_utra_dbc = std::max({u1_lo ? su(res.utra1_lower_dbc) : -120.0,
+                                       u1_hi ? su(res.utra1_upper_dbc) : -120.0,
+                                       u2_lo ? su(res.utra2_lower_dbc) : -120.0,
+                                       u2_hi ? su(res.utra2_upper_dbc) : -120.0});
+    }
 
     res.available = lo_cov || hi_cov;
     if (!res.available) return res;
-    if ((lo_cov && !std::isfinite(res.adj_lower_dbc)) ||
-        (hi_cov && !std::isfinite(res.adj_upper_dbc))) {
-        res.worst_adj_dbc = 999.0;
-    } else if (lo_cov && hi_cov) {
-        res.worst_adj_dbc = std::max(res.adj_lower_dbc, res.adj_upper_dbc);
-    } else {
-        res.worst_adj_dbc = lo_cov ? res.adj_lower_dbc : res.adj_upper_dbc;
-    }
+    const bool bad_adj =
+        (lo_cov && !std::isfinite(res.adj_lower_dbc)) || (hi_cov && !std::isfinite(res.adj_upper_dbc));
+    res.worst_adj_dbc = bad_adj ? 999.0
+                                : ((lo_cov && hi_cov) ? std::max(res.adj_lower_dbc, res.adj_upper_dbc)
+                                                      : (lo_cov ? res.adj_lower_dbc : res.adj_upper_dbc));
     return res;
 }
 

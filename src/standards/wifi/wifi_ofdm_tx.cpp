@@ -112,8 +112,12 @@ struct EncodedTxSigHeaders {
         out_num_data_syms =
             ampdu_std ? rm.num_data_syms : std::max<std::size_t>(4, rm.num_data_syms);
     } else {
+        const std::size_t tail_pos = info_bits.size();
         info_bits.insert(info_bits.end(), 6, 0u);
         scramble_ofdm_bits(info_bits, cfg.scrambler_seed);
+        // IEEE Std 802.11-2020 §17.3.5.3: replace the 6 scrambled tail bits with unscrambled zeros
+        // so the K=7 BCC encoder deterministically returns to state 0 at PSDU end.
+        std::fill_n(info_bits.begin() + static_cast<std::ptrdiff_t>(tail_pos), 6, std::uint8_t{0});
         coded_bits = bcc_encode(info_bits, cfg.mcs_spec.rate);
         const std::size_t min_bcc_syms = ampdu_std ? (cfg.is_he_eht ? 4 : 8) : 4;
         out_num_data_syms =
@@ -127,6 +131,32 @@ struct EncodedTxSigHeaders {
         coded_bits.insert(coded_bits.end(), pad.begin(), pad.end());
     }
     return coded_bits;
+}
+
+void populate_he_tx_sigs(const OfdmTxConfig& cfg,
+                         bool ldpc_extra_sym,
+                         int pre_fec_factor,
+                         EncodedTxSigHeaders& sigs) {
+    if (cfg.is_he_tb) {
+        sigs.extra_sig_syms = 1;
+        sigs.hesiga_coded = bcc_encode(encode_hesiga_tb_bits(cfg.bw), WifiCodeRate::R1_2);
+    } else if (cfg.is_he_mu) {
+        const int sigb_ru =
+            cfg.has_partial_ru
+                ? cfg.ru_tones
+                : (cfg.bw == WifiBandwidth::Bw20 ? 242 : (cfg.bw == WifiBandwidth::Bw40 ? 484 : 996));
+        sigs.hesigb_coded = encode_hesigb_coded_bits(cfg.bw, cfg.mcs, cfg.n_sts, cfg.use_ldpc,
+                                                     sigb_ru, cfg.ru_index, sigs.extra_sig_syms);
+        sigs.hesiga_coded = bcc_encode(
+            encode_hesiga_mu_bits(cfg.bw, cfg.n_ltf, cfg.gi_code, sigs.extra_sig_syms,
+                                  ldpc_extra_sym, pre_fec_factor, cfg.ltf_mult),
+            WifiCodeRate::R1_2);
+    } else {
+        sigs.hesiga_coded = bcc_encode(
+            encode_hesiga_su_bits(cfg.bw, cfg.mcs, cfg.n_sts, cfg.gi_code, cfg.use_ldpc,
+                                  ldpc_extra_sym, pre_fec_factor, cfg.ltf_mult),
+            WifiCodeRate::R1_2);
+    }
 }
 
 [[nodiscard]] EncodedTxSigHeaders build_tx_sig_headers(const OfdmTxConfig& cfg,
@@ -152,27 +182,7 @@ struct EncodedTxSigHeaders {
         sigs.vhtsigb_coded =
             bcc_encode(encode_vhtsigb_bits(cfg.bw, psdu_total_bytes), WifiCodeRate::R1_2);
     } else if (cfg.std == WifiStandard::Dot11ax) {
-        if (cfg.is_he_tb) {
-            sigs.extra_sig_syms = 1;
-            sigs.hesiga_coded = bcc_encode(encode_hesiga_tb_bits(cfg.bw), WifiCodeRate::R1_2);
-        } else if (cfg.is_he_mu) {
-            const int sigb_ru =
-                cfg.has_partial_ru
-                    ? cfg.ru_tones
-                    : (cfg.bw == WifiBandwidth::Bw20 ? 242
-                                                     : (cfg.bw == WifiBandwidth::Bw40 ? 484 : 996));
-            sigs.hesigb_coded = encode_hesigb_coded_bits(cfg.bw, cfg.mcs, cfg.n_sts, cfg.use_ldpc,
-                                                         sigb_ru, cfg.ru_index, sigs.extra_sig_syms);
-            sigs.hesiga_coded = bcc_encode(
-                encode_hesiga_mu_bits(cfg.bw, cfg.n_ltf, cfg.gi_code, sigs.extra_sig_syms,
-                                      ldpc_extra_sym, pre_fec_factor, cfg.ltf_mult),
-                WifiCodeRate::R1_2);
-        } else {
-            sigs.hesiga_coded = bcc_encode(
-                encode_hesiga_su_bits(cfg.bw, cfg.mcs, cfg.n_sts, cfg.gi_code, cfg.use_ldpc,
-                                      ldpc_extra_sym, pre_fec_factor, cfg.ltf_mult),
-                WifiCodeRate::R1_2);
-        }
+        populate_he_tx_sigs(cfg, ldpc_extra_sym, pre_fec_factor, sigs);
     } else if (cfg.std == WifiStandard::Dot11be) {
         sigs.ehtsig_coded = encode_ehtsig_coded_bits(
             cfg.bw, cfg.mcs, cfg.n_sts, cfg.n_ltf, cfg.gi_code, cfg.use_ldpc,
@@ -229,19 +239,71 @@ struct EncodedTxSigHeaders {
     };
 }
 
+void extract_stream_symbol_bits(std::span<const std::uint8_t> sym_coded,
+                                std::size_t n_sts,
+                                std::size_t stream_idx,
+                                std::size_t stream_bits,
+                                std::size_t n_bpsc,
+                                std::vector<std::uint8_t>& out) noexcept {
+    if (n_sts <= 1) {
+        std::copy_n(sym_coded.begin(), stream_bits, out.begin());
+        return;
+    }
+    const std::size_t s_blk = std::max<std::size_t>(1, n_bpsc / 2);
+    const std::size_t n_blocks = stream_bits / s_blk;
+    for (std::size_t blk = 0; blk < n_blocks; ++blk) {
+        const std::size_t src_base = (blk * n_sts + stream_idx) * s_blk;
+        const std::size_t dst_base = blk * s_blk;
+        for (std::size_t b = 0; b < s_blk; ++b) {
+            out[dst_base + b] = sym_coded[src_base + b] & 1u;
+        }
+    }
+}
+
+void populate_data_symbol_bins(const OfdmTxConfig& cfg,
+                               std::size_t sym_idx,
+                               std::size_t pilot_sym_offset,
+                               std::size_t stream_idx,
+                               std::span<const std::uint8_t> mapped_bits,
+                               std::span<const std::size_t> data_fft_bins,
+                               std::span<const std::size_t> pilot_fft_bins,
+                               std::span<const ComplexF> data_csd,
+                               std::span<const ComplexF> pilot_csd,
+                               std::vector<ComplexF>& bins) noexcept {
+    const std::size_t n_sd = cfg.layout.data_indices.size();
+    const std::size_t n_pilots = cfg.layout.pilot_indices.size();
+    std::fill(bins.begin(), bins.end(), ComplexF{0.0f, 0.0f});
+    for (std::size_t d = 0; d < n_sd; ++d) {
+        std::uint32_t grp = 0;
+        const std::size_t bpos = d * cfg.mcs_spec.bits_per_sc;
+        for (std::size_t b = 0; b < cfg.mcs_spec.bits_per_sc; ++b) {
+            grp |= (static_cast<std::uint32_t>(mapped_bits[bpos + b] & 1u) << b);
+        }
+        bins[data_fft_bins[d]] = map_qam_symbol(cfg.mcs_spec.mod, grp) * data_csd[d];
+    }
+    for (std::size_t p = 0; p < n_pilots; ++p) {
+        const float pv = ieee_data_pilot_sign(cfg.std, n_pilots, sym_idx, p, pilot_sym_offset,
+                                              cfg.n_sts, stream_idx);
+        bins[pilot_fft_bins[p]] = pilot_csd[p] * pv;
+    }
+}
+
 [[nodiscard]] Result<void> append_stream_data_symbols(
     const OfdmTxConfig& cfg,
     std::size_t stream_idx,
     double csd_ns,
     std::size_t num_data_syms,
     std::size_t extra_sig_syms,
-    const std::vector<std::array<std::vector<std::uint8_t>, 4>>& per_sym_stream_bits,
+    std::span<const std::uint8_t> coded_bits,
     std::span<const std::size_t> data_fft_bins,
     std::span<const std::size_t> pilot_fft_bins,
     std::vector<ComplexF>& out_td,
     dsp::IFftBackend& fft) {
     const std::size_t n_sd = cfg.layout.data_indices.size();
-    const std::size_t n_pilots = cfg.layout.pilot_indices.size();
+    const std::size_t stream_sym_bits = n_sd * cfg.mcs_spec.bits_per_sc;
+    const std::size_t n_cbps = stream_sym_bits * cfg.n_sts;
+    const bool is_vht = (cfg.std == WifiStandard::Dot11ac);
+    const bool multi_seg = (n_sd == 3920) || (n_sd == 1960) || (is_vht && n_sd == 468);
     const double active_norm = static_cast<double>(cfg.layout.active_indices.size());
     const std::size_t pilot_extra = (cfg.is_he_eht && !cfg.is_he_tb) ? extra_sig_syms : 0;
     const std::size_t pilot_sym_offset =
@@ -254,33 +316,33 @@ struct EncodedTxSigHeaders {
 
     std::vector<ComplexF> bins(cfg.n_fft_data);
     std::vector<ComplexF> td_scratch(cfg.n_fft_data);
-    std::vector<std::uint8_t> mapped_bits(n_sd * cfg.mcs_spec.bits_per_sc);
+    std::vector<std::uint8_t> raw_sym_bits(stream_sym_bits);
+    std::vector<std::uint8_t> seg_bits(stream_sym_bits);
+    std::vector<std::uint8_t> mapped_bits(stream_sym_bits);
 
     for (std::size_t l = 0; l < num_data_syms; ++l) {
-        std::fill(bins.begin(), bins.end(), ComplexF{0.0f, 0.0f});
-        std::span<const std::uint8_t> sym_bits = per_sym_stream_bits[l][stream_idx];
+        const auto coded_sym = coded_bits.subspan(l * n_cbps, n_cbps);
+        std::span<const std::uint8_t> sym_bits = coded_sym;
+        if (cfg.n_sts > 1) {
+            extract_stream_symbol_bits(coded_sym, cfg.n_sts, stream_idx, stream_sym_bits,
+                                       cfg.mcs_spec.bits_per_sc, raw_sym_bits);
+            sym_bits = raw_sym_bits;
+        }
+        if (multi_seg) {
+            segment_parse_stream_bits(sym_bits, n_sd, cfg.mcs_spec.bits_per_sc, seg_bits, is_vht);
+            sym_bits = seg_bits;
+        }
         if (!cfg.use_ldpc) {
             bcc_interleave_symbol_into(sym_bits, n_sd, cfg.mcs_spec.bits_per_sc, stream_idx,
                                        mapped_bits);
             sym_bits = mapped_bits;
-        } else if (cfg.is_he_eht) {
-            ldpc_tone_map_symbol_into(sym_bits, n_sd, cfg.mcs_spec.bits_per_sc, false, mapped_bits);
+        } else if (cfg.is_he_eht || is_vht) {
+            ldpc_tone_map_symbol_into(sym_bits, n_sd, cfg.mcs_spec.bits_per_sc, false, mapped_bits,
+                                      is_vht);
             sym_bits = mapped_bits;
         }
-
-        for (std::size_t d = 0; d < n_sd; ++d) {
-            std::uint32_t grp = 0;
-            const std::size_t bpos = d * cfg.mcs_spec.bits_per_sc;
-            for (std::size_t b = 0; b < cfg.mcs_spec.bits_per_sc; ++b) {
-                grp |= (static_cast<std::uint32_t>(sym_bits[bpos + b] & 1u) << b);
-            }
-            bins[data_fft_bins[d]] = map_qam_symbol(cfg.mcs_spec.mod, grp) * data_csd[d];
-        }
-        for (std::size_t p = 0; p < n_pilots; ++p) {
-            const float pv = ieee_data_pilot_sign(cfg.std, n_pilots, l, p, pilot_sym_offset,
-                                                  cfg.n_sts, stream_idx);
-            bins[pilot_fft_bins[p]] = pilot_csd[p] * pv;
-        }
+        populate_data_symbol_bins(cfg, l, pilot_sym_offset, stream_idx, sym_bits, data_fft_bins,
+                                  pilot_fft_bins, data_csd, pilot_csd, bins);
         if (auto r = append_ofdm_symbol_from_bins(bins, cfg.n_cp_data, active_norm, td_scratch,
                                                   out_td, fft);
             !r) {
@@ -347,14 +409,6 @@ Result<IdealBasebandWaveform> generate_ofdm_waveform(const ParameterMap& params,
 
     const std::size_t n_sd = cfg.layout.data_indices.size();
     const std::size_t n_pilots = cfg.layout.pilot_indices.size();
-    const std::size_t n_cbps = n_sd * cfg.mcs_spec.bits_per_sc * cfg.n_sts;
-    std::vector<std::array<std::vector<std::uint8_t>, 4>> per_sym_stream_bits(num_data_syms);
-    for (std::size_t l = 0; l < num_data_syms; ++l) {
-        per_sym_stream_bits[l] = stream_parse_symbol(
-            std::span<const std::uint8_t>(coded_bits.data() + l * n_cbps, n_cbps), cfg.n_sts, n_sd,
-            cfg.mcs_spec.bits_per_sc);
-    }
-
     std::vector<std::size_t> data_fft_bins(n_sd);
     for (std::size_t d = 0; d < n_sd; ++d) {
         data_fft_bins[d] = sc_to_fft_bin(cfg.layout.data_indices[d], cfg.n_fft_data);
@@ -371,13 +425,16 @@ Result<IdealBasebandWaveform> generate_ofdm_waveform(const ParameterMap& params,
         num_data_syms * (cfg.n_fft_data + cfg.n_cp_data);
     std::vector<std::vector<ComplexF>> stream_td(cfg.n_sts);
     for (std::size_t s = 0; s < cfg.n_sts; ++s) {
+        const double legacy_csd_ns = ieee_legacy_csd_ns(cfg.n_sts, s);
         const double csd_ns = ieee_csd_ns(cfg.n_sts, s);
         stream_td[s].reserve(reserve_samples);
-        if (auto pre = append_ofdm_tx_preamble(stream_td[s], pre_in, s, csd_ns, fft); !pre) {
+        if (auto pre =
+                append_ofdm_tx_preamble(stream_td[s], pre_in, s, legacy_csd_ns, csd_ns, fft);
+            !pre) {
             return std::unexpected(pre.error());
         }
         if (auto dr = append_stream_data_symbols(cfg, s, csd_ns, num_data_syms, sigs.extra_sig_syms,
-                                                 per_sym_stream_bits, data_fft_bins, pilot_fft_bins,
+                                                 coded_bits, data_fft_bins, pilot_fft_bins,
                                                  stream_td[s], fft);
             !dr) {
             return std::unexpected(dr.error());

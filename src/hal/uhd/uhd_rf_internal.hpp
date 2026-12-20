@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -106,82 +107,6 @@ inline void populate_uhd_profile_caps(const std::string& mboard, HardwareCapabil
     return {};
 }
 
-[[nodiscard]] inline Result<void> validate_uhd_unique_channels(
-    std::span<const std::size_t> channels,
-    std::size_t max_channels,
-    bool allow_empty,
-    const char* dir_label) {
-    if ((!allow_empty && channels.empty()) || channels.size() > max_channels) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          std::string("Invalid ") + dir_label + " channel selection for USRP");
-    }
-    std::vector<bool> seen(max_channels, false);
-    for (std::size_t ch : channels) {
-        if (ch >= max_channels || seen[ch]) {
-            return make_error(
-                ErrorCode::HardwareCapabilityExceeded,
-                std::string("Invalid or duplicate ") + dir_label + " channel index for USRP");
-        }
-        seen[ch] = true;
-    }
-    return {};
-}
-
-[[nodiscard]] inline Result<void> validate_uhd_loss_and_gain_overrides(
-    const std::optional<double>& path_loss_override_db,
-    std::span<const std::optional<double>> channel_loss_override_db,
-    const std::optional<double>& hw_gain_override_db,
-    double min_gain_db,
-    double max_gain_db,
-    const char* role_label,
-    const char* dir_label) {
-    if (path_loss_override_db && !std::isfinite(*path_loss_override_db)) {
-        return make_error(ErrorCode::InvalidArgument,
-                          std::string("Non-finite ") + role_label + " path_loss_override_db");
-    }
-    for (const auto& ov : channel_loss_override_db) {
-        if (ov && !std::isfinite(*ov)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              std::string("Non-finite ") + role_label +
-                                  " channel_loss_override_db");
-        }
-    }
-    if (hw_gain_override_db) {
-        if (!std::isfinite(*hw_gain_override_db)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              std::string("Non-finite ") + role_label + " hw_gain_override_db");
-        }
-        if (*hw_gain_override_db < min_gain_db || *hw_gain_override_db > max_gain_db) {
-            return make_error(ErrorCode::HardwareCapabilityExceeded,
-                              std::string("Requested ") + role_label +
-                                  " hardware gain outside USRP " + dir_label + " gain range");
-        }
-    }
-    return {};
-}
-
-[[nodiscard]] inline std::vector<std::size_t> resolve_uhd_tx_channels(
-    const HardwareCapabilities& caps,
-    const VsgConfig& cfg,
-    std::size_t wf_ch) {
-    std::vector<std::size_t> tx_chs;
-    if (cfg.channels.empty()) {
-        const std::size_t cnt = std::min(wf_ch, caps.num_tx_channels);
-        for (std::size_t i = 0; i < cnt; ++i) {
-            tx_chs.push_back(i);
-        }
-    } else if (!cfg.channels_explicit && cfg.channels.size() == 1 && wf_ch > 1) {
-        const std::size_t base = cfg.channels[0];
-        const std::size_t cnt = std::min(wf_ch, caps.num_tx_channels - base);
-        for (std::size_t i = 0; i < cnt; ++i) {
-            tx_chs.push_back(base + i);
-        }
-    } else {
-        tx_chs = cfg.channels;
-    }
-    return tx_chs;
-}
-
 inline void abort_and_drain_rx_stream(const uhd::rx_streamer::sptr& rx_stream,
                                       std::size_t num_ch) noexcept {
     if (!rx_stream || num_ch == 0) return;
@@ -261,6 +186,8 @@ struct UhdRfDevice::Impl {
     AtomicSnapshot<ICalibrationSnapshot> active_cal;
     std::vector<std::unique_ptr<TxRunner>> tx_runners;
     std::vector<std::uint64_t> ch_stop_epoch;
+    std::vector<std::size_t> ch_stopping_count;
+    std::condition_variable tx_teardown_cv;
 
     [[nodiscard]] static bool channels_overlap(const std::vector<std::size_t>& a,
                                                std::span<const std::size_t> b) noexcept {
@@ -302,15 +229,18 @@ struct UhdRfDevice::Impl {
         return {};
     }
 
-    // Extracts runners to stop while holding tx_ctrl_mu; caller MUST stop/join AFTER unlocking.
+    // Extracts runners to stop while holding tx_ctrl_mu; caller MUST call
+    // teardown_extracted_runners() AFTER unlocking tx_ctrl_mu.
     [[nodiscard]] std::vector<std::unique_ptr<TxRunner>> extract_overlapping_locked(
         std::span<const std::size_t> channels) {
         std::vector<std::unique_ptr<TxRunner>> to_stop;
         auto it = tx_runners.begin();
         while (it != tx_runners.end()) {
-            const bool done = !(*it)->active.load(std::memory_order_acquire);
             const bool hit = channels.empty() || channels_overlap((*it)->channels, channels);
-            if (done || hit) {
+            if (hit) {
+                for (std::size_t ch : (*it)->channels) {
+                    if (ch < ch_stopping_count.size()) ++ch_stopping_count[ch];
+                }
                 to_stop.push_back(std::move(*it));
                 it = tx_runners.erase(it);
             } else {
@@ -318,6 +248,32 @@ struct UhdRfDevice::Impl {
             }
         }
         return to_stop;
+    }
+
+    [[nodiscard]] bool any_channel_stopping_locked(std::span<const std::size_t> tx_chs) const noexcept {
+        for (std::size_t ch : tx_chs) {
+            if (ch < ch_stopping_count.size() && ch_stopping_count[ch] > 0) return true;
+        }
+        return false;
+    }
+
+    void teardown_extracted_runners(std::vector<std::unique_ptr<TxRunner>>& to_stop) noexcept {
+        if (to_stop.empty()) return;
+        std::vector<std::size_t> stopped_chs;
+        for (const auto& r : to_stop) {
+            if (r) stopped_chs.insert(stopped_chs.end(), r->channels.begin(), r->channels.end());
+        }
+        stop_runners(to_stop);
+        to_stop.clear(); // Destroys captured uhd::tx_streamer::sptr outside tx_ctrl_mu
+        {
+            std::lock_guard<std::mutex> ctrl_lock(tx_ctrl_mu);
+            for (std::size_t ch : stopped_chs) {
+                if (ch < ch_stopping_count.size() && ch_stopping_count[ch] > 0) {
+                    --ch_stopping_count[ch];
+                }
+            }
+        }
+        tx_teardown_cv.notify_all();
     }
 
     [[nodiscard]] Result<std::vector<std::uint64_t>> prepare_tx_start_channels(
@@ -335,13 +291,13 @@ struct UhdRfDevice::Impl {
                 return std::unexpected(bank_ok.error());
             }
             for (std::size_t c = 0; c < tx_chs.size(); ++c) {
-                if (tx_chs[c] < ch_stop_epoch.size()) {
-                    start_epochs[c] = ch_stop_epoch[tx_chs[c]];
-                }
+                if (tx_chs[c] < ch_stop_epoch.size()) start_epochs[c] = ch_stop_epoch[tx_chs[c]];
             }
             to_stop = extract_overlapping_locked(tx_chs);
         }
-        stop_runners(to_stop);
+        teardown_extracted_runners(to_stop);
+        std::unique_lock<std::mutex> ctrl_lock(tx_ctrl_mu);
+        tx_teardown_cv.wait(ctrl_lock, [&]() { return !any_channel_stopping_locked(tx_chs); });
         return start_epochs;
     }
 

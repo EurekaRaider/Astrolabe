@@ -218,6 +218,7 @@
     showMaskOverlay: true,
     rbHover: -1,
     vsaDirty: false,
+    vsgDirty: false,
     rxParamsDirty: false,
     lastDriveAlertCode: '',
     lastCalSatReport: null,
@@ -229,7 +230,10 @@
     traceReqId: 0,
     refreshPending: false,
     refreshInFlight: false,
-    queuedRefreshEv: null
+    queuedRefreshEv: null,
+    es: null,
+    sseRetryTimer: null,
+    sseBackoffMs: 500
   };
 
   const $ = (id) => document.getElementById(id);

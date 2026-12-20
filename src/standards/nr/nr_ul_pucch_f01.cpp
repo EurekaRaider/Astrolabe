@@ -138,15 +138,68 @@ void compute_f0_vector_metrics(std::span<const ComplexF, 12> h,
     return {};
 }
 
+[[nodiscard]] Result<std::pair<double, double>> eval_f0_window_evm(
+    const threegpp::SlotGridSpec& grid_spec, std::span<const ComplexF> synced_slot,
+    std::size_t slot_in_sf, std::size_t sc_start, std::span<const ComplexF> s12,
+    std::span<const ComplexF, 12> best_cand, int cp_off, dsp::IFftBackend& fft) {
+    auto grid = threegpp::demodulate_slot_grid(grid_spec, synced_slot, slot_in_sf, cp_off, fft);
+    if (!grid) return std::unexpected(grid.error());
+    std::array<ComplexF, 12> h{};
+    double e12 = 0.0, e13 = 0.0;
+    std::complex<double> corr{0.0, 0.0};
+    const auto r12 = grid->symbol_row(12);
+    const auto r13 = grid->symbol_row(13).subspan(sc_start, 12);
+    for (std::size_t k = 0; k < 12; ++k) {
+        h[k] = r12[sc_start + k] * std::conj(s12[k]);
+        e12 += static_cast<double>(std::norm(h[k]));
+        e13 += static_cast<double>(std::norm(r13[k]));
+        const ComplexF pred = h[k] * best_cand[k];
+        corr += std::complex<double>(r13[k].real(), r13[k].imag()) *
+                std::conj(std::complex<double>(pred.real(), pred.imag()));
+    }
+    if (!(e12 > 1e-20)) return std::make_pair(100.0, 0.0);
+    Format0Match m{std::abs(corr), corr, {}, 0};
+    std::copy_n(best_cand.begin(), 12, m.best_cand.begin());
+    NrPucchRxEval tmp;
+    compute_f0_vector_metrics(h, r13, m, e12, e13, tmp);
+    return std::make_pair(tmp.evm_pct, tmp.evm_peak_db);
+}
+
+[[nodiscard]] Result<std::pair<double, double>> eval_f1_window_evm(
+    const threegpp::SlotGridSpec& grid_spec, std::span<const ComplexF> synced_slot,
+    std::size_t slot_in_sf, const NrResolvedConfig& cfg, const std::array<double, 14>& alphas_rad,
+    std::span<const threegpp::DmrsSymbolPilot> pilots, std::size_t sc_start,
+    threegpp::ModScheme mod, int cp_off, dsp::IFftBackend& fft) {
+    auto grid = threegpp::demodulate_slot_grid(grid_spec, synced_slot, slot_in_sf, cp_off, fft);
+    if (!grid) return std::unexpected(grid.error());
+    std::array<ComplexF, 12> h_mean{};
+    for (const auto& p : pilots) {
+        const auto row = grid->symbol_row(p.symbol_idx);
+        for (std::size_t k = 0; k < 12; ++k) {
+            h_mean[k] += (row[sc_start + k] * std::conj(p.ref_symbols[k])) / 7.0f;
+        }
+    }
+    NrPucchRxEval tmp;
+    ComplexF avg_sym{};
+    if (auto r = evaluate_f1_data_symbols(*grid, cfg, alphas_rad, h_mean, sc_start, mod, tmp,
+                                          avg_sym); !r) {
+        return std::unexpected(r.error());
+    }
+    return std::make_pair(tmp.evm_pct, tmp.evm_peak_db);
+}
+
 } // namespace
 
 std::array<double, 14> compute_nr_pucch_hop_alphas_rad(std::uint16_t cell_id,
-                                                       std::size_t slot_idx) {
-    const std::size_t slot_base_bit = 8u * 14u * (slot_idx % 20u);
-    const auto bits = threegpp::generate_gold_bits(cell_id, slot_base_bit + 8u * 14u);
+                                                       std::size_t slot_idx,
+                                                       std::size_t mu) {
+    // 3GPP TS 38.211 §6.3.2.2.2: slot index n_{s,f}^mu wraps over 10 * 2^mu slots per radio frame.
+    const std::size_t slot_in_frame = slot_idx % nr_slots_per_frame(mu);
+    const std::size_t slot_base_bit = 8u * 14u * slot_in_frame;
+    const auto bits = threegpp::generate_gold_slice(cell_id, slot_base_bit, 8u * 14u);
     std::array<double, 14> alphas_rad{};
     for (std::size_t sym_l = 0; sym_l < 14; ++sym_l) {
-        const std::size_t base = slot_base_bit + 8u * sym_l;
+        const std::size_t base = 8u * sym_l;
         std::size_t n_cs = 0;
         for (std::size_t i = 0; i < 8; ++i) {
             n_cs |= (static_cast<std::size_t>(bits[base + i] & 1u) << i);
@@ -165,7 +218,8 @@ std::vector<std::uint8_t> build_pucch_info_bits(const NrResolvedConfig& cfg) {
 Result<void> tx_nr_pucch_f0(const NrResolvedConfig& cfg, std::span<const std::uint8_t> uci_info,
                             std::size_t sc_start, std::size_t /*m_sc*/,
                             threegpp::ResourceGrid& grid, dsp::IFftBackend& /*fft*/) {
-    const auto alphas_rad = compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx);
+    const auto alphas_rad =
+        compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
     const std::size_t m_cs = format0_mcs_from_bits(uci_info);
     const double alpha13_rad =
         alphas_rad[13] + (2.0 * std::numbers::pi * static_cast<double>(m_cs)) / 12.0;
@@ -182,7 +236,8 @@ Result<void> tx_nr_pucch_f0(const NrResolvedConfig& cfg, std::span<const std::ui
 Result<void> tx_nr_pucch_f1(const NrResolvedConfig& cfg, std::span<const std::uint8_t> uci_info,
                             std::size_t sc_start, std::size_t /*m_sc*/,
                             threegpp::ResourceGrid& grid, dsp::IFftBackend& /*fft*/) {
-    const auto alphas_rad = compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx);
+    const auto alphas_rad =
+        compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
     const auto mod =
         (uci_info.size() == 2) ? threegpp::ModScheme::Qpsk : threegpp::ModScheme::Bpsk;
     auto d_vec = threegpp::modulate_3gpp_bits(uci_info, mod);
@@ -203,14 +258,16 @@ Result<NrPucchRxEval> rx_nr_pucch_f0(std::span<const ComplexF> iq,
                                      std::span<const std::uint8_t> expected_uci,
                                      std::size_t sc_start, std::size_t /*m_sc*/,
                                      dsp::IFftBackend& fft) {
-    const auto alphas_rad = compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx);
+    const auto alphas_rad =
+        compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
+    const std::size_t slot_in_sf = nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu);
     auto s12 = threegpp::generate_low_papr_sequence(12, cfg.cell_id % 30, 0, alphas_rad[12]);
     if (!s12) return std::unexpected(s12.error());
     const std::vector<threegpp::DmrsSymbolPilot> p0{{12, 0, 1, *s12}};
-    auto sync = threegpp::acquire_slot_sync(iq, grid_spec, cfg.slot_idx, sc_start, 12, p0, fft);
+    auto sync = threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, 12, p0, fft);
     if (!sync) return std::unexpected(sync.error());
     auto grid =
-        threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, cfg.slot_idx, 0, fft);
+        threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, slot_in_sf, 0, fft);
     if (!grid) return std::unexpected(grid.error());
 
     std::array<ComplexF, 12> h{};
@@ -231,6 +288,16 @@ Result<NrPucchRxEval> rx_nr_pucch_f0(std::span<const ComplexF> iq,
 
     NrPucchRxEval out;
     compute_f0_vector_metrics(h, row13_alloc, match, e12, e13, out);
+    const std::size_t w = threegpp::annex_f_evm_window_samples(grid_spec, false);
+    auto low_ev = eval_f0_window_evm(grid_spec, sync->cfo_corrected_slot, slot_in_sf, sc_start,
+                                     *s12, match.best_cand, -static_cast<int>(w / 2), fft);
+    auto high_ev = eval_f0_window_evm(grid_spec, sync->cfo_corrected_slot, slot_in_sf, sc_start,
+                                      *s12, match.best_cand, static_cast<int>((w + 1) / 2), fft);
+    if (low_ev && high_ev) {
+        out.evm_pct = std::max(low_ev->first, high_ev->first);
+        out.evm_peak_db = std::max({out.evm_peak_db, low_ev->second, high_ev->second});
+    }
+
     const auto dec_bits = format0_bits_from_mcs(match.best_mcs, expected_uci.size());
     const bool sig_ok =
         (rho >= 0.85) && (out.evm_pct < 55.0) && (sync->correlation_metric >= 0.35);
@@ -249,7 +316,9 @@ Result<NrPucchRxEval> rx_nr_pucch_f1(std::span<const ComplexF> iq,
                                      std::span<const std::uint8_t> expected_uci,
                                      std::size_t sc_start, std::size_t /*m_sc*/,
                                      dsp::IFftBackend& fft) {
-    const auto alphas_rad = compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx);
+    const auto alphas_rad =
+        compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
+    const std::size_t slot_in_sf = nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu);
     std::vector<threegpp::DmrsSymbolPilot> pilots;
     pilots.reserve(7);
     for (std::size_t l = 0; l < 14; l += 2) {
@@ -257,10 +326,10 @@ Result<NrPucchRxEval> rx_nr_pucch_f1(std::span<const ComplexF> iq,
         if (!seq) return std::unexpected(seq.error());
         pilots.push_back(threegpp::DmrsSymbolPilot{l, 0, 1, std::move(*seq)});
     }
-    auto sync = threegpp::acquire_slot_sync(iq, grid_spec, cfg.slot_idx, sc_start, 12, pilots, fft);
+    auto sync = threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, 12, pilots, fft);
     if (!sync) return std::unexpected(sync.error());
     auto grid =
-        threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, cfg.slot_idx, 0, fft);
+        threegpp::demodulate_slot_grid(grid_spec, sync->cfo_corrected_slot, slot_in_sf, 0, fft);
     if (!grid) return std::unexpected(grid.error());
 
     std::array<ComplexF, 12> h_mean{};
@@ -276,6 +345,18 @@ Result<NrPucchRxEval> rx_nr_pucch_f1(std::span<const ComplexF> iq,
     ComplexF avg_sym{0.0f, 0.0f};
     if (auto r = evaluate_f1_data_symbols(*grid, cfg, alphas_rad, h_mean, sc_start, mod, out,
                                           avg_sym); !r) return std::unexpected(r.error());
+    const std::size_t w = threegpp::annex_f_evm_window_samples(grid_spec, false);
+    auto low_ev = eval_f1_window_evm(grid_spec, sync->cfo_corrected_slot, slot_in_sf, cfg,
+                                     alphas_rad, pilots, sc_start, mod,
+                                     -static_cast<int>(w / 2), fft);
+    auto high_ev = eval_f1_window_evm(grid_spec, sync->cfo_corrected_slot, slot_in_sf, cfg,
+                                      alphas_rad, pilots, sc_start, mod,
+                                      static_cast<int>((w + 1) / 2), fft);
+    if (low_ev && high_ev) {
+        out.evm_pct = std::max(low_ev->first, high_ev->first);
+        out.evm_peak_db = std::max({out.evm_peak_db, low_ev->second, high_ev->second});
+    }
+
     const auto sl_final = threegpp::slice_3gpp_symbol(avg_sym, mod, 0);
     const bool sig_ok = (out.evm_pct < 50.0) && (sync->correlation_metric >= 0.35);
     out.uci_ok = sig_ok && (!cfg.expected_uci_payload.has_value() ||

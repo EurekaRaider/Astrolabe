@@ -171,23 +171,22 @@ OfdmaRuPlan build_ieee_ofdma_ru_plan(WifiBandwidth bw,
 }
 
 SubblockUsersDesc describe_subblock_code(std::uint16_t code, bool is_eht) noexcept {
-    if (is_eht) {
-        if (code == 28u || code == 29u) return {0, 0};
-        if (code == 0u) return {26, 9};
-        if (code == 16u) return {52, 5};
-        if (code == 24u) return {106, 3};
-        if (code == 36u) return {242, 1};
-        if (code == 44u) return {484, 1};
-        if (code == 52u) return {996, 1};
-        return {0, 0};
+    struct SubblockEntry {
+        std::uint16_t code;
+        SubblockUsersDesc desc;
+    };
+    static constexpr std::array<SubblockEntry, 6> kEhtMap{{
+        {0u, {26, 9}}, {16u, {52, 5}}, {24u, {106, 3}},
+        {36u, {242, 1}}, {44u, {484, 1}}, {52u, {996, 1}},
+    }};
+    static constexpr std::array<SubblockEntry, 6> kHeMap{{
+        {0u, {26, 9}}, {16u, {52, 5}}, {96u, {106, 3}},
+        {192u, {242, 1}}, {200u, {484, 1}}, {208u, {996, 1}},
+    }};
+    const auto& tbl = is_eht ? kEhtMap : kHeMap;
+    for (const auto& e : tbl) {
+        if (e.code == code) return e.desc;
     }
-    if (code == 113u || code == 114u) return {0, 0};
-    if (code == 0u) return {26, 9};
-    if (code == 16u) return {52, 5};
-    if (code == 96u) return {106, 3};
-    if (code == 192u) return {242, 1};
-    if (code == 200u) return {484, 1};
-    if (code == 208u) return {996, 1};
     return {0, 0};
 }
 
@@ -198,21 +197,25 @@ bool map_subblock_slot_to_ru(WifiBandwidth bw,
                              int& out_ru_tones,
                              int& out_ru_index) noexcept {
     out_ru_tones = sub_ru_tones;
-    if (sub_ru_tones == 996) { out_ru_index = sb / 4; return true; }
-    if (sub_ru_tones == 484) { out_ru_index = sb / 2; return true; }
-    if (sub_ru_tones == 242) { out_ru_index = sb; return true; }
-    if (sub_ru_tones == 106) {
+    switch (sub_ru_tones) {
+    case 996:
+        out_ru_index = sb / 4;
+        return true;
+    case 484:
+        out_ru_index = sb / 2;
+        return true;
+    case 242:
+        out_ru_index = sb;
+        return true;
+    case 106:
         if (slot == 1) return false;
         out_ru_index = sb * 2 + ((slot == 0) ? 0 : 1);
         return true;
-    }
-    if (sub_ru_tones == 52) {
+    case 52:
         if (slot == 2) return false;
-        const int local = (slot < 2) ? static_cast<int>(slot) : static_cast<int>(slot - 1);
-        out_ru_index = sb * 4 + local;
+        out_ru_index = sb * 4 + ((slot < 2) ? static_cast<int>(slot) : static_cast<int>(slot - 1));
         return true;
-    }
-    if (sub_ru_tones == 26) {
+    case 26:
         if (bw < WifiBandwidth::Bw80) {
             out_ru_index = sb * 9 + static_cast<int>(slot);
         } else {
@@ -221,8 +224,9 @@ bool map_subblock_slot_to_ru(WifiBandwidth bw,
             out_ru_index = seg80 * 37 + ((adj < 18) ? adj : (adj + 1));
         }
         return true;
+    default:
+        return false;
     }
-    return false;
 }
 
 void encode_user_blocks_bcc(const std::vector<std::vector<std::uint8_t>>& users,
@@ -274,6 +278,37 @@ bool decode_user_blocks_bcc(std::span<const std::uint8_t> coded,
         out_users.emplace_back(dec.begin(), dec.begin() + static_cast<std::ptrdiff_t>(user_bits_len));
     }
     return true;
+}
+
+std::vector<std::uint8_t> pack_dual_cc_sig52_symbols(std::span<const std::uint8_t> cc1_coded,
+                                                     std::span<const std::uint8_t> cc2_coded,
+                                                     std::size_t& out_num_syms) {
+    const std::size_t s1 = std::max<std::size_t>(1, (cc1_coded.size() + 51) / 52);
+    const std::size_t s2 = std::max<std::size_t>(1, (cc2_coded.size() + 51) / 52);
+    out_num_syms = std::max(s1, s2);
+    std::vector<std::uint8_t> out(out_num_syms * 104, 0u);
+    for (std::size_t m = 0; m < out_num_syms; ++m) {
+        for (std::size_t b = 0; b < 52; ++b) {
+            const std::size_t idx = m * 52 + b;
+            if (idx < cc1_coded.size()) out[m * 104 + b] = cc1_coded[idx] & 1u;
+            if (idx < cc2_coded.size()) out[m * 104 + 52 + b] = cc2_coded[idx] & 1u;
+        }
+    }
+    return out;
+}
+
+void unpack_dual_cc_sig52_symbols(std::span<const std::uint8_t> interleaved,
+                                  std::vector<std::uint8_t>& out_cc1,
+                                  std::vector<std::uint8_t>& out_cc2) {
+    const std::size_t n_syms = interleaved.size() / 104;
+    out_cc1.assign(n_syms * 52, 0u);
+    out_cc2.assign(n_syms * 52, 0u);
+    for (std::size_t m = 0; m < n_syms; ++m) {
+        for (std::size_t b = 0; b < 52; ++b) {
+            out_cc1[m * 52 + b] = interleaved[m * 104 + b] & 1u;
+            out_cc2[m * 52 + b] = interleaved[m * 104 + 52 + b] & 1u;
+        }
+    }
 }
 
 } // namespace astrolabe::standards::wifi::detail::sig_util

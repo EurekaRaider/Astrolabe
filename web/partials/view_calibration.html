@@ -1,0 +1,103 @@
+        <!-- ==================== VIEW 4: CALIBRATION & FIXTURE LOSS ==================== -->
+        <section id="view-calibration" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="cal_title">硬件校准与治具线损</h1>
+              <p class="page-sub" data-i18n="cal_sub">SQLite WAL 版本库支持零重启热切换 (AtomicSnapshot)，修改治具线损表后实时插值生效</p>
+            </div>
+            <div class="head-actions">
+              <span class="pill mono" style="height:30px;padding:0 10px;border:1px solid var(--hairline);background:var(--surface);"><span data-i18n="cal_staged">暂存点</span>: <strong id="cal-staged-n" style="margin-left:4px;color:var(--ink);">0</strong></span>
+              <button type="button" id="btn-cal-clear" class="ctrl-write btn btn-secondary" data-i18n="btn_clear_stage">清空暂存</button>
+              <button type="button" id="btn-cal-commit" class="ctrl-write btn btn-primary" data-i18n="btn_commit">提交热生效</button>
+            </div>
+          </div>
+
+          <div class="grid-5-7">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="cal_vers">校准版本历史</span>
+                <span id="cal-db-label" class="mono faint truncate" style="font-size:11.5px;max-width:260px;">SQLite WAL</span>
+              </div>
+              <div id="cal-ver-list" class="list-divide scroll-y"></div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                <span class="card-title" data-i18n="cal_wizard">自动校准引导工作台</span>
+                <div class="seg-track mono">
+                  <button type="button" class="cal-tab seg-item" data-ctab="vsa" data-active="true">VSA</button>
+                  <button type="button" class="cal-tab seg-item" data-ctab="vsg">VSG</button>
+                  <button type="button" class="cal-tab seg-item" data-ctab="freq">PPM</button>
+                </div>
+              </div>
+              <p id="cal-desc" class="muted" style="margin:0;font-size:12.5px;"></p>
+              <div class="grid-form-2" style="align-items:end;">
+                <div class="field-group">
+                  <label id="cal-l1" class="field-label">--</label>
+                  <input id="in-cal-v1" type="number" step="0.1" value="-10.0" class="ctrl-write field mono" />
+                </div>
+                <div class="field-group" id="cal-loss-wrap">
+                  <label class="field-label" data-i18n="cal_cable">校准线缆外损 dB (留空=AUTO)</label>
+                  <input id="in-cal-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                </div>
+                <div class="field-group" id="cal-gain-wrap">
+                  <label class="field-label" data-i18n="cal_gain">校准硬件增益 dB (留空=当前档位)</label>
+                  <input id="in-cal-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="btn-cal-cw" class="ctrl-write btn btn-secondary hidden" style="height:32px;">CW ON</button>
+                  <button type="button" id="btn-cal-meas" class="ctrl-write btn btn-soft" style="height:32px;flex:1;" data-i18n="btn_cal_stage">采集并暂存</button>
+                </div>
+              </div>
+              <div id="cal-rep" class="well mono muted" style="padding:10px 12px;font-size:12px;">--</div>
+            </div>
+          </div>
+
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="card-title" data-i18n="fix_hd">治具路径损耗曲线 (Fixture Path Loss)</span>
+                <select id="sel-fix" class="field field-sm mono" style="width:auto;"></select>
+                <button type="button" id="btn-set-active-fix" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_activate_fix">设为活跃治具</button>
+                <select id="sel-port" class="field field-sm mono" style="width:auto;">
+                  <option value="PORT1">PORT1</option>
+                  <option value="VSA1">VSA1</option>
+                  <option value="VSG1">VSG1</option>
+                  <option value="PORT2">PORT2</option>
+                  <option value="VSA2">VSA2</option>
+                  <option value="VSG2">VSG2</option>
+                </select>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <input id="in-new-fix" type="text" placeholder="NEW_FIXTURE" class="ctrl-write field field-sm mono" style="width:120px;" />
+                <button type="button" id="btn-new-fix" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_create_fix">新建并切换</button>
+              </div>
+            </div>
+
+            <div class="grid-7-5" style="align-items:start;">
+              <div class="plot-frame"><canvas id="cv-loss" class="plot-canvas plot-loss"></canvas></div>
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <div class="well" style="overflow:hidden;">
+                  <div style="max-height:172px;overflow-y:auto;">
+                    <table class="data-table mono">
+                      <thead>
+                        <tr>
+                          <th data-i18n="th_fmhz">频率 (MHz)</th>
+                          <th data-i18n="th_ldb">损耗 (dB)</th>
+                          <th class="text-right"></th>
+                        </tr>
+                      </thead>
+                      <tbody id="loss-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input id="in-lf" type="number" step="1" placeholder="MHz" value="5180" class="ctrl-write field field-sm mono" style="flex:1;" />
+                  <input id="in-ld" type="number" step="0.05" placeholder="dB" value="1.50" class="ctrl-write field field-sm mono" style="width:88px;" />
+                  <button type="button" id="btn-add-loss" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_add">添加</button>
+                  <button type="button" id="btn-save-loss" class="ctrl-write btn btn-primary btn-sm" data-i18n="btn_save">保存生效</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>

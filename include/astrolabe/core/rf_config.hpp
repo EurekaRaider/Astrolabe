@@ -107,19 +107,10 @@ struct VsgConfigPatch {
     bool clear_hw_gain_override{false};
 };
 
-inline void apply_vsa_config_patch(VsaConfig& cfg, const VsaConfigPatch& p) {
-    if (p.center_freq_hz) cfg.center_freq_hz = *p.center_freq_hz;
-    if (p.sample_rate_hz) cfg.sample_rate_hz = *p.sample_rate_hz;
-    if (p.bandwidth_hz) cfg.bandwidth_hz = *p.bandwidth_hz;
-    if (p.ref_level_dbm) cfg.ref_level_dbm = *p.ref_level_dbm;
-    if (p.capture_time_s) cfg.capture_time_s = *p.capture_time_s;
-    if (p.capture_count) cfg.capture_count = *p.capture_count;
-    if (p.trigger_source) cfg.trigger_source = *p.trigger_source;
-    if (p.trigger_level_dbm) cfg.trigger_level_dbm = *p.trigger_level_dbm;
-    if (p.stitch_mode) cfg.stitch_mode = *p.stitch_mode;
-    if (p.mask_auto_gain) cfg.mask_auto_gain = *p.mask_auto_gain;
-    if (p.channels) cfg.channels = *p.channels;
-    if (p.fixture_id) cfg.fixture_id = *p.fixture_id;
+namespace rf_config_detail {
+
+template <typename ConfigT, typename PatchT>
+inline void apply_loss_and_gain_overrides(ConfigT& cfg, const PatchT& p) {
     if (p.clear_path_loss_override) {
         cfg.path_loss_override_db.reset();
         cfg.channel_loss_override_db.clear();
@@ -137,6 +128,24 @@ inline void apply_vsa_config_patch(VsaConfig& cfg, const VsaConfigPatch& p) {
     }
 }
 
+} // namespace rf_config_detail
+
+inline void apply_vsa_config_patch(VsaConfig& cfg, const VsaConfigPatch& p) {
+    if (p.center_freq_hz) cfg.center_freq_hz = *p.center_freq_hz;
+    if (p.sample_rate_hz) cfg.sample_rate_hz = *p.sample_rate_hz;
+    if (p.bandwidth_hz) cfg.bandwidth_hz = *p.bandwidth_hz;
+    if (p.ref_level_dbm) cfg.ref_level_dbm = *p.ref_level_dbm;
+    if (p.capture_time_s) cfg.capture_time_s = *p.capture_time_s;
+    if (p.capture_count) cfg.capture_count = *p.capture_count;
+    if (p.trigger_source) cfg.trigger_source = *p.trigger_source;
+    if (p.trigger_level_dbm) cfg.trigger_level_dbm = *p.trigger_level_dbm;
+    if (p.stitch_mode) cfg.stitch_mode = *p.stitch_mode;
+    if (p.mask_auto_gain) cfg.mask_auto_gain = *p.mask_auto_gain;
+    if (p.channels) cfg.channels = *p.channels;
+    if (p.fixture_id) cfg.fixture_id = *p.fixture_id;
+    rf_config_detail::apply_loss_and_gain_overrides(cfg, p);
+}
+
 inline void apply_vsg_config_patch(VsgConfig& cfg, const VsgConfigPatch& p) {
     if (p.center_freq_hz) cfg.center_freq_hz = *p.center_freq_hz;
     if (p.power_dbm) cfg.power_dbm = *p.power_dbm;
@@ -146,21 +155,7 @@ inline void apply_vsg_config_patch(VsgConfig& cfg, const VsgConfigPatch& p) {
     if (p.channels) cfg.channels = *p.channels;
     if (p.channels_explicit) cfg.channels_explicit = *p.channels_explicit;
     if (p.fixture_id) cfg.fixture_id = *p.fixture_id;
-    if (p.clear_path_loss_override) {
-        cfg.path_loss_override_db.reset();
-        cfg.channel_loss_override_db.clear();
-    } else if (p.channel_loss_override_db) {
-        cfg.path_loss_override_db.reset();
-        cfg.channel_loss_override_db = *p.channel_loss_override_db;
-    } else if (p.path_loss_override_db) {
-        cfg.path_loss_override_db = *p.path_loss_override_db;
-        cfg.channel_loss_override_db.clear();
-    }
-    if (p.clear_hw_gain_override) {
-        cfg.hw_gain_override_db.reset();
-    } else if (p.hw_gain_override_db) {
-        cfg.hw_gain_override_db = *p.hw_gain_override_db;
-    }
+    rf_config_detail::apply_loss_and_gain_overrides(cfg, p);
 }
 
 } // namespace astrolabe

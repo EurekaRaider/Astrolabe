@@ -214,6 +214,16 @@ namespace {
     return HttpResponse::json(200, "OK", jw.take());
 }
 
+[[nodiscard]] HttpResponse json_cal_version_ok(std::uint64_t ver, std::string_view summary) {
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_bool("ok", true);
+    jw.field_uint("version", ver);
+    jw.field_string("summary", summary);
+    jw.end_object();
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
 [[nodiscard]] HttpResponse handle_cal_routes(scpi::ScpiRouter& router,
                                              const WebServerOptions& opts,
                                              const HttpRequest& req,
@@ -240,23 +250,13 @@ namespace {
         auto ver = engine.commit_calibration();
         if (!ver) return map_engine_error(ver.error());
         router.notify_change("calibration", "GLOBAL");
-        JsonWriter jw;
-        jw.begin_object();
-        jw.field_bool("ok", true);
-        jw.field_uint("version", *ver);
-        jw.field_string("summary", engine.device().active_calibration_summary());
-        jw.end_object();
-        return HttpResponse::json(200, "OK", jw.take());
+        return json_cal_version_ok(*ver, engine.device().active_calibration_summary());
     }
     if (segs.size() == 4 && segs[3] == "clear") {
         auto r = engine.clear_staged_calibration();
         if (!r) return map_engine_error(r.error());
         router.notify_change("calibration", "GLOBAL");
-        JsonWriter jw;
-        jw.begin_object();
-        jw.field_bool("ok", true);
-        jw.end_object();
-        return HttpResponse::json(200, "OK", jw.take());
+        return HttpResponse::json(200, "OK", R"({"ok":true})");
     }
     if (segs.size() == 4 && segs[3] == "activate") {
         const auto ver = parse_json_u64_bounded(body->find("version"), 1, 1000000000ULL);
@@ -267,13 +267,7 @@ namespace {
         auto res = engine.activate_calibration_version(*ver);
         if (!res) return map_engine_error(res.error());
         router.notify_change("calibration", "GLOBAL");
-        JsonWriter jw;
-        jw.begin_object();
-        jw.field_bool("ok", true);
-        jw.field_uint("version", *res);
-        jw.field_string("summary", engine.device().active_calibration_summary());
-        jw.end_object();
-        return HttpResponse::json(200, "OK", jw.take());
+        return json_cal_version_ok(*res, engine.device().active_calibration_summary());
     }
     if (segs.size() == 5 && segs[3] == "vsa" && segs[4] == "measure") {
         return handle_cal_vsa_measure_post(router, inst_id, *body);

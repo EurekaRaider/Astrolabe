@@ -79,45 +79,63 @@ float ht_vht_ltf_20m(int k) noexcept {
     return 1.0f;
 }
 
+consteval std::array<float, 117> make_ht_vht_ltf_40m_table() {
+    // IEEE Std 802.11-2020 Eq. 19-23: HTLTF_{-58,58} compiled into O(1) lookup table.
+    constexpr std::array<int, 4> kNegInner = {-1, -1, -1, 1};
+    constexpr std::array<int, 4> kPosInner = {-1,  1,  1, -1};
+    std::array<float, 117> tbl{};
+    tbl.fill(1.0f);
+    for (int i = 0; i < 26; ++i) {
+        tbl[static_cast<std::size_t>(i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(27 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(64 + i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(91 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        tbl[static_cast<std::size_t>(53 + i)] = static_cast<float>(kNegInner[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(60 + i)] = static_cast<float>(kPosInner[static_cast<std::size_t>(i)]);
+    }
+    return tbl;
+}
+
+consteval std::array<float, 245> make_vht_ltf_80m_table() {
+    // IEEE Std 802.11-2020 Eq. 21-26: VHTLTF_{-122,122} compiled into O(1) lookup table.
+    constexpr std::array<int, 11> kNegBridge = {-1, -1, -1, 1, 1, -1, 1, -1, 1, 1, -1};
+    constexpr std::array<int, 4> kNegDcAdj = {1, -1, 1, -1};
+    constexpr std::array<int, 4> kPosDcAdj = {-1, 1, -1, 1};
+    constexpr std::array<int, 11> kPosBridge = {1, 1, -1, 1, -1, 1, -1, 1, -1, 1, 1};
+    std::array<float, 245> tbl{};
+    tbl.fill(1.0f);
+    for (int i = 0; i < 26; ++i) {
+        tbl[static_cast<std::size_t>(i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(27 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(64 + i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(91 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(128 + i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(155 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(192 + i)] = static_cast<float>(kLltfLeft[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(219 + i)] = static_cast<float>(kLltfRight[static_cast<std::size_t>(i)]);
+    }
+    for (int i = 0; i < 11; ++i) {
+        tbl[static_cast<std::size_t>(53 + i)] = static_cast<float>(kNegBridge[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(181 + i)] = static_cast<float>(kPosBridge[static_cast<std::size_t>(i)]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        tbl[static_cast<std::size_t>(117 + i)] = static_cast<float>(kNegDcAdj[static_cast<std::size_t>(i)]);
+        tbl[static_cast<std::size_t>(124 + i)] = static_cast<float>(kPosDcAdj[static_cast<std::size_t>(i)]);
+    }
+    return tbl;
+}
+
+constexpr auto kHtVhtLtf40Table = make_ht_vht_ltf_40m_table();
+constexpr auto kVhtLtf80Table = make_vht_ltf_80m_table();
+
 float ht_vht_ltf_40m(int k) noexcept {
-    // IEEE Std 802.11-2020 Eq. 19-23: HTLTF_{-58,58}
-    static constexpr std::array<int, 4> kNegInner = {-1, -1, -1, 1};
-    static constexpr std::array<int, 4> kPosInner = {-1,  1,  1, -1};
-    if (k >= -58 && k <= -33) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k + 58)]);
-    if (k == -32) return 1.0f;
-    if (k >= -31 && k <= -6) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k + 31)]);
-    if (k >= -5 && k <= -2) return static_cast<float>(kNegInner[static_cast<std::size_t>(k + 5)]);
-    if (k >= 2 && k <= 5) return static_cast<float>(kPosInner[static_cast<std::size_t>(k - 2)]);
-    if (k >= 6 && k <= 31) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k - 6)]);
-    if (k == 32) return 1.0f;
-    if (k >= 33 && k <= 58) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k - 33)]);
-    return 1.0f;
+    return (k >= -58 && k <= 58) ? kHtVhtLtf40Table[static_cast<std::size_t>(k + 58)] : 1.0f;
 }
 
 float vht_ltf_80m(int k) noexcept {
-    // IEEE Std 802.11-2020 Eq. 21-26: VHTLTF_{-122,122}
-    static constexpr std::array<int, 11> kNegBridge = {-1, -1, -1, 1, 1, -1, 1, -1, 1, 1, -1};
-    static constexpr std::array<int, 4> kNegDcAdj = {1, -1, 1, -1};
-    static constexpr std::array<int, 4> kPosDcAdj = {-1, 1, -1, 1};
-    static constexpr std::array<int, 11> kPosBridge = {1, 1, -1, 1, -1, 1, -1, 1, -1, 1, 1};
-
-    if (k >= -122 && k <= -97) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k + 122)]);
-    if (k == -96) return 1.0f;
-    if (k >= -95 && k <= -70) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k + 95)]);
-    if (k >= -69 && k <= -59) return static_cast<float>(kNegBridge[static_cast<std::size_t>(k + 69)]);
-    if (k >= -58 && k <= -33) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k + 58)]);
-    if (k == -32) return 1.0f;
-    if (k >= -31 && k <= -6) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k + 31)]);
-    if (k >= -5 && k <= -2) return static_cast<float>(kNegDcAdj[static_cast<std::size_t>(k + 5)]);
-    if (k >= 2 && k <= 5) return static_cast<float>(kPosDcAdj[static_cast<std::size_t>(k - 2)]);
-    if (k >= 6 && k <= 31) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k - 6)]);
-    if (k == 32) return 1.0f;
-    if (k >= 33 && k <= 58) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k - 33)]);
-    if (k >= 59 && k <= 69) return static_cast<float>(kPosBridge[static_cast<std::size_t>(k - 59)]);
-    if (k >= 70 && k <= 95) return static_cast<float>(kLltfLeft[static_cast<std::size_t>(k - 70)]);
-    if (k == 96) return 1.0f;
-    if (k >= 97 && k <= 122) return static_cast<float>(kLltfRight[static_cast<std::size_t>(k - 97)]);
-    return 1.0f;
+    return (k >= -122 && k <= 122) ? kVhtLtf80Table[static_cast<std::size_t>(k + 122)] : 1.0f;
 }
 
 float he_ltf_484_4x(int k) noexcept {
@@ -154,7 +172,8 @@ float he_ltf_996_2x(int k) noexcept {
 
 float he_eht_ltf_2x_tone(WifiBandwidth bw, int k) noexcept {
     if ((k & 1) != 0) return 0.0f;
-    if (bw == WifiBandwidth::Bw20) {
+    switch (bw) {
+    case WifiBandwidth::Bw20:
         if (k >= -122 && k <= -2) {
             return static_cast<float>(golay_seq(128, static_cast<std::size_t>((k + 122) / 2), false));
         }
@@ -163,8 +182,7 @@ float he_eht_ltf_2x_tone(WifiBandwidth bw, int k) noexcept {
                 golay_seq(128, static_cast<std::size_t>(64 + (k - 2) / 2), false));
         }
         return 1.0f;
-    }
-    if (bw == WifiBandwidth::Bw40) {
+    case WifiBandwidth::Bw40:
         if (k >= -244 && k <= -4) {
             return static_cast<float>(golay_seq(256, static_cast<std::size_t>((k + 244) / 2), true));
         }
@@ -173,15 +191,15 @@ float he_eht_ltf_2x_tone(WifiBandwidth bw, int k) noexcept {
                 golay_seq(256, static_cast<std::size_t>(128 + (k - 4) / 2), true));
         }
         return 1.0f;
-    }
-    if (bw == WifiBandwidth::Bw80) return he_ltf_996_2x(k);
-    if (bw == WifiBandwidth::Bw160) {
+    case WifiBandwidth::Bw80:
+        return he_ltf_996_2x(k);
+    case WifiBandwidth::Bw160:
         return (k < 0) ? he_ltf_996_2x(k + 512) : -he_ltf_996_2x(k - 512);
+    case WifiBandwidth::Bw320:
+        break;
     }
     if (k < -1024) return he_ltf_996_2x(k + 1536);
-    if (k < 0) return -he_ltf_996_2x(k + 512);
-    if (k < 1024) return -he_ltf_996_2x(k - 512);
-    return -he_ltf_996_2x(k - 1536);
+    return -he_ltf_996_2x((k < 0) ? (k + 512) : ((k < 1024) ? (k - 512) : (k - 1536)));
 }
 
 float he_eht_ltf_tone(WifiBandwidth bw, int k, int ltf_mult) noexcept {
@@ -190,29 +208,24 @@ float he_eht_ltf_tone(WifiBandwidth bw, int k, int ltf_mult) noexcept {
         const auto idx = static_cast<std::size_t>((k + 2048) / 4) & 511u;
         return static_cast<float>(golay_seq(512, idx, false));
     }
-    if (ltf_mult == 2) {
-        return he_eht_ltf_2x_tone(bw, k);
-    }
+    if (ltf_mult == 2) return he_eht_ltf_2x_tone(bw, k);
 
-    // 4x HE-LTF / 4x EHT-LTF
-    if (bw == WifiBandwidth::Bw20) {
-        if (k >= -122 && k <= -2) {
-            return static_cast<float>(kHeLtf242[static_cast<std::size_t>(k + 122)]);
-        }
-        if (k >= 2 && k <= 122) {
-            return static_cast<float>(kHeLtf242[static_cast<std::size_t>(121 + (k - 2))]);
-        }
+    switch (bw) {
+    case WifiBandwidth::Bw20:
+        if (k >= -122 && k <= -2) return static_cast<float>(kHeLtf242[static_cast<std::size_t>(k + 122)]);
+        if (k >= 2 && k <= 122) return static_cast<float>(kHeLtf242[static_cast<std::size_t>(121 + (k - 2))]);
         return 1.0f;
-    }
-    if (bw == WifiBandwidth::Bw40) return he_ltf_484_4x(k);
-    if (bw == WifiBandwidth::Bw80) return he_ltf_996_4x(k);
-    if (bw == WifiBandwidth::Bw160) {
+    case WifiBandwidth::Bw40:
+        return he_ltf_484_4x(k);
+    case WifiBandwidth::Bw80:
+        return he_ltf_996_4x(k);
+    case WifiBandwidth::Bw160:
         return (k < 0) ? he_ltf_996_4x(k + 512) : -he_ltf_996_4x(k - 512);
+    case WifiBandwidth::Bw320:
+        break;
     }
     if (k < -1024) return he_ltf_996_4x(k + 1536);
-    if (k < 0) return -he_ltf_996_4x(k + 512);
-    if (k < 1024) return -he_ltf_996_4x(k - 512);
-    return -he_ltf_996_4x(k - 1536);
+    return -he_ltf_996_4x((k < 0) ? (k + 512) : ((k < 1024) ? (k - 512) : (k - 1536)));
 }
 } // namespace
 

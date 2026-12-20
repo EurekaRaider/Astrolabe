@@ -75,28 +75,28 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
     return std::nullopt;
 }
 
-[[nodiscard]] Result<bool> parse_bool_flag(std::string_view raw, std::string_view field) {
-    const std::string u = to_upper(trim(raw));
-    if (u == "1" || u == "ON" || u == "TRUE") return true;
-    if (u == "0" || u == "OFF" || u == "FALSE") return false;
-    return make_error(ErrorCode::InvalidArgument, "Invalid NR " + std::string(field) + ": " + u);
-}
+struct NrMcsEntry {
+    threegpp::ModScheme mod;
+    std::uint16_t rate_x1024;
+};
 
-[[nodiscard]] Result<std::uint32_t> parse_u32_auto_base(std::string_view sv) {
-    sv = trim_view(sv);
-    if (sv.empty()) return make_error(ErrorCode::InvalidArgument, "Empty NR uci_payload");
-    int base = 10;
-    if (sv.size() > 2 && sv[0] == '0' && (sv[1] == 'x' || sv[1] == 'X')) {
-        base = 16;
-        sv.remove_prefix(2);
-    }
-    std::uint64_t val = 0;
-    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val, base);
-    if (ec != std::errc{} || ptr != sv.data() + sv.size() || val > 0xFFFFFFFFULL) {
-        return make_error(ErrorCode::InvalidArgument, "Invalid NR uci_payload");
-    }
-    return static_cast<std::uint32_t>(val);
-}
+// 3GPP TS 38.214 Table 5.1.3.1-2 (256-QAM MCS index table 2) target code rate R * 1024.
+constexpr std::array<NrMcsEntry, 28> kNrMcsTable2{{
+    {threegpp::ModScheme::Qpsk, 120},   {threegpp::ModScheme::Qpsk, 193},
+    {threegpp::ModScheme::Qpsk, 308},   {threegpp::ModScheme::Qpsk, 449},
+    {threegpp::ModScheme::Qpsk, 602},   {threegpp::ModScheme::Qam16, 378},
+    {threegpp::ModScheme::Qam16, 434},  {threegpp::ModScheme::Qam16, 490},
+    {threegpp::ModScheme::Qam16, 553},  {threegpp::ModScheme::Qam16, 616},
+    {threegpp::ModScheme::Qam16, 658},  {threegpp::ModScheme::Qam64, 466},
+    {threegpp::ModScheme::Qam64, 517},  {threegpp::ModScheme::Qam64, 567},
+    {threegpp::ModScheme::Qam64, 616},  {threegpp::ModScheme::Qam64, 666},
+    {threegpp::ModScheme::Qam64, 719},  {threegpp::ModScheme::Qam64, 772},
+    {threegpp::ModScheme::Qam64, 822},  {threegpp::ModScheme::Qam64, 873},
+    {threegpp::ModScheme::Qam256, 683}, {threegpp::ModScheme::Qam256, 711},
+    {threegpp::ModScheme::Qam256, 754}, {threegpp::ModScheme::Qam256, 797},
+    {threegpp::ModScheme::Qam256, 841}, {threegpp::ModScheme::Qam256, 885},
+    {threegpp::ModScheme::Qam256, 917}, {threegpp::ModScheme::Qam256, 948},
+}};
 
 [[nodiscard]] Result<bool> parse_size_range(const ParameterMap& pm,
                                             std::string_view pfx,
@@ -107,10 +107,8 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
                                             std::size_t& dst) {
     const auto raw = find_nr_key(pm, pfx, key);
     if (!raw) return false;
-    auto v = parse_size(*raw);
-    if (!v || *v < min_v || *v > max_v) {
-        return make_error(ErrorCode::InvalidArgument, std::string(err_msg));
-    }
+    auto v = threegpp::parse_3gpp_size_range(*raw, err_msg, min_v, max_v);
+    if (!v) return std::unexpected(v.error());
     dst = *v;
     return true;
 }
@@ -135,11 +133,13 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
                                               threegpp::ModScheme mod,
                                               int mcs) noexcept {
     const std::size_t qm = threegpp::bits_per_symbol(mod);
-    const double rate =
-        std::clamp(0.18 + 0.024 * static_cast<double>(std::clamp(mcs, 0, 27)), 0.15, 0.82);
+    const auto idx = static_cast<std::size_t>(std::clamp(mcs, 0, 27));
+    const double rate = std::clamp(static_cast<double>(kNrMcsTable2[idx].rate_x1024) / 1024.0,
+                                   0.10, 0.85);
     const double est = static_cast<double>(rb_num * 12 * 10 * qm) * rate;
-    // Keep within single QC-LDPC codeblock ceiling (8424 payload + 24 CRC = 8448 = 22 * 384).
-    const auto clamped = static_cast<std::size_t>(std::clamp(est, 48.0, 7936.0));
+    // Default auto-TBS stays within single BG1 CB ceiling (8400 + 24 <= 8448); explicit `tbs`
+    // overrides up to 65536 bits exercise multi-CB CRC-24B segmentation.
+    const auto clamped = static_cast<std::size_t>(std::clamp(est, 48.0, 8400.0));
     return (clamped / 8) * 8;
 }
 
@@ -202,6 +202,12 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
         auto v = parse_size(*rb_len_opt);
         if (!v || *v == 0) return make_error(ErrorCode::InvalidArgument, "NR rb_num must be >= 1");
         cfg.rb_num = *v;
+    } else if (cfg.ul_ch == NrUlChannel::Pucch) {
+        cfg.rb_num = 1;
+    }
+    if (cfg.ul_ch == NrUlChannel::Pucch &&
+        (cfg.pucch_format == 0 || cfg.pucch_format == 1 || cfg.pucch_format == 4)) {
+        cfg.rb_num = 1;
     }
     if (cfg.rb_start + cfg.rb_num > cfg.grid.max_rb) {
         return make_error(ErrorCode::InvalidArgument,
@@ -263,19 +269,21 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
         if (u != "A" && u != "B") return make_error(ErrorCode::InvalidArgument, "dmrs_type_map A/B");
         cfg.dmrs_mapping_type = u[0];
     }
+    if (auto dt = find_nr_key(pm, pfx, "dmrs_type")) {
+        auto v = threegpp::parse_3gpp_int_range(*dt, "dmrs_type", 1, 2);
+        if (!v) return std::unexpected(v.error());
+        cfg.dmrs_config_type = *v;
+    }
     if (auto dd = find_nr_key(pm, pfx, "dual_dmrs")) {
-        auto v = parse_bool_flag(*dd, "dual_dmrs");
+        auto v = threegpp::parse_3gpp_bool(*dd, "dual_dmrs");
         if (!v) return std::unexpected(v.error());
         cfg.dual_dmrs = *v;
     }
     if (auto ms = find_nr_key(pm, pfx, "mcs")) {
-        auto v = parse_int(*ms);
-        if (!v || *v < 0 || *v > 27) return make_error(ErrorCode::InvalidArgument, "NR MCS 0..27");
+        auto v = threegpp::parse_3gpp_int_range(*ms, "mcs", 0, 27);
+        if (!v) return std::unexpected(v.error());
         cfg.mcs = *v;
-        cfg.mod = (*v <= 4) ? threegpp::ModScheme::Qpsk
-                            : (*v <= 10 ? threegpp::ModScheme::Qam16
-                                        : (*v <= 19 ? threegpp::ModScheme::Qam64
-                                                    : threegpp::ModScheme::Qam256));
+        cfg.mod = kNrMcsTable2[static_cast<std::size_t>(*v)].mod;
     }
     if (auto mod_s = find_nr_key(pm, pfx, "mod")) {
         auto m = threegpp::parse_mod_scheme(*mod_s);
@@ -284,7 +292,7 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
     }
     if (cfg.mod == threegpp::ModScheme::Pi2Bpsk) cfg.transform_precoding = true;
     cfg.tbs_bits = compute_nr_tbs_bits(cfg.rb_num, cfg.mod, cfg.mcs);
-    if (auto r = parse_size_range(pm, pfx, "tbs", 24, 7936, "Invalid tbs", cfg.tbs_bits); !r) {
+    if (auto r = parse_size_range(pm, pfx, "tbs", 24, 65536, "Invalid tbs", cfg.tbs_bits); !r) {
         return std::unexpected(r.error());
     }
     return {};
@@ -302,7 +310,7 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
         return std::unexpected(r.error());
     }
     if (auto up = find_nr_key(pm, pfx, "uci_payload")) {
-        auto v = parse_u32_auto_base(*up);
+        auto v = threegpp::parse_3gpp_u32(*up, "uci_payload");
         if (!v) return std::unexpected(v.error());
         cfg.expected_uci_payload = *v;
     }
@@ -319,11 +327,22 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
         return std::unexpected(r.error());
     }
     if (auto mux = find_nr_key(pm, pfx, "mux_uci")) {
-        auto v = parse_bool_flag(*mux, "mux_uci");
+        auto v = threegpp::parse_3gpp_bool(*mux, "mux_uci");
         if (!v) return std::unexpected(v.error());
         cfg.pusch_mux_uci = *v;
     }
     return {};
+}
+
+// 3GPP TS 38.211 Table 6.3.3.2-1 PRACH occupied resource blocks N_RB^RA (0 if unknown format).
+[[nodiscard]] std::size_t nr_prach_occupied_rbs(std::string_view fmt, int scs_khz) noexcept {
+    const std::size_t rb_bw_khz = static_cast<std::size_t>(std::max(15, scs_khz)) * 12u;
+    if (fmt == "0" || fmt == "1" || fmt == "2") return (1080u + rb_bw_khz - 1u) / rb_bw_khz;
+    if (fmt == "3") return (4320u + rb_bw_khz - 1u) / rb_bw_khz;
+    for (std::string_view s : {"A1", "A2", "A3", "B1", "B4", "C0", "C2"}) {
+        if (fmt == s) return 12u;
+    }
+    return 0u;
 }
 
 [[nodiscard]] Result<void> parse_nr_prach_and_srs(const ParameterMap& pm,
@@ -375,6 +394,8 @@ constexpr std::array<NrUlChAlias, 6> kNrUlChAliases{{
     if (auto r = parse_size_range(pm, pfx, "rnti", 0, 65535, "Invalid NR RNTI", rnti_sz);
         !r) return std::unexpected(r.error());
     cfg.rnti = static_cast<std::uint16_t>(rnti_sz);
+    if (auto r = parse_size_range(pm, pfx, "slot", 0, 79, "NR slot 0..79", cfg.slot_idx);
+        !r) return std::unexpected(r.error());
     if (auto r = parse_size_range(pm, pfx, "slot_idx", 0, 79, "NR slot_idx 0..79", cfg.slot_idx);
         !r) return std::unexpected(r.error());
     if (auto pc_s = find_nr_key(pm, pfx, "pc")) {
@@ -407,16 +428,16 @@ Result<NrResolvedConfig> resolve_nr_config(const ParameterMap& params,
     NrResolvedConfig cfg;
     if (auto def_g = lookup_nr_fr1_grid(20, 30)) cfg.grid = *def_g;
     if (auto r = apply_nr_preset(params, cc_prefix, cfg); !r) return std::unexpected(r.error());
-    if (auto r = parse_nr_numerology_and_alloc(params, cc_prefix, cfg); !r) {
-        return std::unexpected(r.error());
-    }
     if (auto r = parse_nr_channel_and_dir(params, cc_prefix, cfg); !r) {
         return std::unexpected(r.error());
     }
-    if (auto r = parse_nr_waveform_and_mcs(params, cc_prefix, cfg); !r) {
+    if (auto r = parse_nr_pucch_and_uci(params, cc_prefix, cfg); !r) {
         return std::unexpected(r.error());
     }
-    if (auto r = parse_nr_pucch_and_uci(params, cc_prefix, cfg); !r) {
+    if (auto r = parse_nr_numerology_and_alloc(params, cc_prefix, cfg); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = parse_nr_waveform_and_mcs(params, cc_prefix, cfg); !r) {
         return std::unexpected(r.error());
     }
     bool explicit_prach_rb_off = false;
@@ -426,8 +447,19 @@ Result<NrResolvedConfig> resolve_nr_config(const ParameterMap& params,
     if (auto r = parse_nr_ids_timing_and_limits(params, cc_prefix, cfg); !r) {
         return std::unexpected(r.error());
     }
-    const std::size_t max_safe_off = (cfg.grid.max_rb >= 12) ? (cfg.grid.max_rb - 12) : 0;
+    const std::size_t n_rb_ra = nr_prach_occupied_rbs(cfg.prach_format, cfg.grid.scs_khz);
+    if (cfg.dir == NrLinkDir::Uplink && cfg.ul_ch == NrUlChannel::Prach && n_rb_ra == 0u) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Unsupported NR PRACH format: " + cfg.prach_format);
+    }
+    const std::size_t eff_ra = std::max<std::size_t>(1u, n_rb_ra);
+    const std::size_t max_safe_off = (cfg.grid.max_rb >= eff_ra) ? (cfg.grid.max_rb - eff_ra) : 0;
     if (!explicit_prach_rb_off) cfg.prach_rb_offset = std::min(cfg.prach_rb_offset, max_safe_off);
+    if (cfg.dir == NrLinkDir::Uplink && cfg.ul_ch == NrUlChannel::Prach &&
+        cfg.prach_rb_offset + n_rb_ra > cfg.grid.max_rb) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "NR5G PRACH allocation (rb_offset + N_RB_RA) exceeds BWP max_rb");
+    }
     return cfg;
 }
 

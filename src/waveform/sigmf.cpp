@@ -1,181 +1,22 @@
+#include "sigmf_io.hpp"
 #include "sigmf_json.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/waveform/sigmf.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
-static_assert(std::endian::native == std::endian::little,
-              "SigMfCodec cf32_le/ci16_le requires a little-endian host");
-
 namespace astrolabe::waveform {
 
 namespace {
-
-constexpr std::streamoff kMaxMetaBytes = 16LL * 1024LL * 1024LL;    // 16 MiB safety cap
-constexpr std::streamoff kMaxDataBytes = 1024LL * 1024LL * 1024LL;  // 1 GiB safety cap
-
-[[nodiscard]] bool all_samples_finite(std::span<const ComplexF> samples) noexcept {
-    for (const auto& s : samples) {
-        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) return false;
-    }
-    return true;
-}
-
-[[nodiscard]] float compute_peak_component(std::span<const ComplexF> samples) noexcept {
-    float peak = 0.0f;
-    for (const auto& s : samples) {
-        peak = std::max(peak, std::max(std::abs(s.real()), std::abs(s.imag())));
-    }
-    return peak > 1e-12f ? peak : 1.0f;
-}
-
-[[nodiscard]] std::vector<ComplexF> interleave_channels(std::span<const ComplexF> planar,
-                                                        std::size_t num_channels) {
-    const std::size_t per_ch = planar.size() / num_channels;
-    std::vector<ComplexF> out(planar.size());
-    for (std::size_t i = 0; i < per_ch; ++i) {
-        for (std::size_t ch = 0; ch < num_channels; ++ch) {
-            out[i * num_channels + ch] = planar[ch * per_ch + i];
-        }
-    }
-    return out;
-}
-
-[[nodiscard]] std::vector<ComplexF> deinterleave_channels(std::span<const ComplexF> interleaved,
-                                                          std::size_t num_channels) {
-    const std::size_t per_ch = interleaved.size() / num_channels;
-    std::vector<ComplexF> out(interleaved.size());
-    for (std::size_t i = 0; i < per_ch; ++i) {
-        for (std::size_t ch = 0; ch < num_channels; ++ch) {
-            out[ch * per_ch + i] = interleaved[i * num_channels + ch];
-        }
-    }
-    return out;
-}
-
-[[nodiscard]] Result<double> write_iq_payload(const std::string& path,
-                                              std::span<const ComplexF> samples,
-                                              SampleEncoding encoding) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        return make_error(ErrorCode::StorageError, "Failed to open IQ output file: " + path);
-    }
-    double ci16_scale = 1.0;
-    if (encoding == SampleEncoding::Cf32Le) {
-        out.write(reinterpret_cast<const char*>(samples.data()),
-                  static_cast<std::streamsize>(samples.size() * sizeof(ComplexF)));
-    } else {
-        const float peak = compute_peak_component(samples);
-        ci16_scale = static_cast<double>(peak) / 32767.0;
-        const float inv_scale = 32767.0f / peak;
-        std::vector<std::int16_t> buf(samples.size() * 2);
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            buf[2 * i] = static_cast<std::int16_t>(
-                std::clamp(std::round(samples[i].real() * inv_scale), -32767.0f, 32767.0f));
-            buf[2 * i + 1] = static_cast<std::int16_t>(
-                std::clamp(std::round(samples[i].imag() * inv_scale), -32767.0f, 32767.0f));
-        }
-        out.write(reinterpret_cast<const char*>(buf.data()),
-                  static_cast<std::streamsize>(buf.size() * sizeof(std::int16_t)));
-    }
-    if (!out) {
-        return make_error(ErrorCode::StorageError, "Failed writing IQ payload: " + path);
-    }
-    return ci16_scale;
-}
-
-[[nodiscard]] Result<std::vector<ComplexF>> read_cf32_payload(std::ifstream& in,
-                                                              std::size_t file_size_bytes) {
-    if (file_size_bytes % sizeof(ComplexF) != 0) {
-        return make_error(ErrorCode::StorageError, "Corrupt cf32_le IQ data length");
-    }
-    std::vector<ComplexF> samples(file_size_bytes / sizeof(ComplexF));
-    in.read(reinterpret_cast<char*>(samples.data()), static_cast<std::streamsize>(file_size_bytes));
-    if (!in) {
-        return make_error(ErrorCode::StorageError, "Failed reading cf32_le IQ data");
-    }
-    return samples;
-}
-
-[[nodiscard]] Result<std::vector<ComplexF>> read_ci16_payload(std::ifstream& in,
-                                                              std::size_t file_size_bytes,
-                                                              double ci16_scale) {
-    if (file_size_bytes % (2 * sizeof(std::int16_t)) != 0) {
-        return make_error(ErrorCode::StorageError, "Corrupt ci16_le IQ data length");
-    }
-    constexpr double kMaxCi16Scale =
-        static_cast<double>(std::numeric_limits<float>::max()) / 32768.0;
-    if (!std::isfinite(ci16_scale) || ci16_scale <= 0.0 || ci16_scale > kMaxCi16Scale) {
-        return make_error(ErrorCode::StorageError, "Out-of-range ci16_scale in IQ metadata");
-    }
-    const std::size_t n = file_size_bytes / (2 * sizeof(std::int16_t));
-    std::vector<std::int16_t> raw(n * 2);
-    in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(file_size_bytes));
-    if (!in) {
-        return make_error(ErrorCode::StorageError, "Failed reading ci16_le IQ data");
-    }
-    std::vector<ComplexF> samples(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        samples[i] = ComplexF(static_cast<float>(static_cast<double>(raw[2 * i]) * ci16_scale),
-                              static_cast<float>(static_cast<double>(raw[2 * i + 1]) * ci16_scale));
-    }
-    return samples;
-}
-
-[[nodiscard]] Result<std::vector<ComplexF>> read_iq_payload(const std::string& path,
-                                                            SampleEncoding encoding,
-                                                            double ci16_scale) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) {
-        return make_error(ErrorCode::StorageError, "Cannot open IQ data file: " + path);
-    }
-    const auto end_pos = in.tellg();
-    if (end_pos <= 0 || end_pos > kMaxDataBytes) {
-        return make_error(ErrorCode::StorageError, "Empty or oversized IQ data file: " + path);
-    }
-    const auto file_size_bytes = static_cast<std::size_t>(end_pos);
-    in.seekg(0, std::ios::beg);
-
-    auto samples_res = (encoding == SampleEncoding::Cf32Le)
-                           ? read_cf32_payload(in, file_size_bytes)
-                           : read_ci16_payload(in, file_size_bytes, ci16_scale);
-    if (!samples_res) return samples_res;
-    if (!all_samples_finite(*samples_res)) {
-        return make_error(ErrorCode::StorageError, "IQ payload contains non-finite samples");
-    }
-    return samples_res;
-}
-
-[[nodiscard]] Result<std::string> read_meta_file(const std::string& meta_path) {
-    std::ifstream meta_in(meta_path, std::ios::binary | std::ios::ate);
-    if (!meta_in) {
-        return make_error(ErrorCode::StorageError, "Cannot open SigMF metadata: " + meta_path);
-    }
-    const auto meta_end = meta_in.tellg();
-    if (meta_end <= 0 || meta_end > kMaxMetaBytes) {
-        return make_error(ErrorCode::StorageError,
-                          "Empty or oversized SigMF metadata file: " + meta_path);
-    }
-    std::string json(static_cast<std::size_t>(meta_end), '\0');
-    meta_in.seekg(0, std::ios::beg);
-    meta_in.read(json.data(), static_cast<std::streamsize>(json.size()));
-    if (!meta_in || meta_in.gcount() != static_cast<std::streamsize>(json.size())) {
-        return make_error(ErrorCode::StorageError, "Failed reading SigMF metadata: " + meta_path);
-    }
-    return json;
-}
 
 struct ParsedSigMfMeta {
     IdealBasebandWaveform wf;
@@ -195,6 +36,27 @@ struct SigMfCountFields {
 
 [[nodiscard]] bool is_valid_count_field(double v, double min_v, double max_v) noexcept {
     return std::isfinite(v) && std::trunc(v) == v && v >= min_v && v <= max_v;
+}
+
+[[nodiscard]] bool validate_waveform_for_write(const IdealBasebandWaveform& waveform,
+                                               bool check_rates_and_counts) noexcept {
+    if (waveform.samples.empty() || waveform.num_channels == 0 || waveform.num_channels > 16 ||
+        (waveform.samples.size() % waveform.num_channels != 0) ||
+        !detail::all_samples_finite(waveform.samples)) {
+        return false;
+    }
+    if (!check_rates_and_counts) return true;
+    if (!std::isfinite(waveform.sample_rate_hz) || waveform.sample_rate_hz <= 0.0 ||
+        !std::isfinite(waveform.occupied_bw_hz) || waveform.occupied_bw_hz < 0.0 ||
+        !std::isfinite(waveform.papr_db)) {
+        return false;
+    }
+    const std::size_t per_ch = waveform.samples.size() / waveform.num_channels;
+    if (waveform.packet_samples > per_ch) return false;
+    if (waveform.packet_samples > 0 && waveform.idle_samples > per_ch - waveform.packet_samples) {
+        return false;
+    }
+    return !(waveform.packet_samples == 0 && waveform.idle_samples > per_ch);
 }
 
 [[nodiscard]] Result<SigMfCountFields> parse_sigmf_count_fields(
@@ -292,7 +154,7 @@ struct SigMfCountFields {
     if (normalize_unit_rms) {
         const auto inv_rms = static_cast<float>(1.0 / std::sqrt(mean_p));
         for (auto& s : wf.samples) s *= inv_rms;
-        if (!all_samples_finite(wf.samples)) {
+        if (!detail::all_samples_finite(wf.samples)) {
             return make_error(ErrorCode::InvalidArgument,
                               "Normalized waveform exceeded float dynamic range");
         }
@@ -326,14 +188,9 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
     if (stem.empty()) {
         return make_error(ErrorCode::InvalidArgument, "SigMF output path cannot be empty");
     }
-    if (waveform.samples.empty() || !std::isfinite(waveform.sample_rate_hz) ||
-        waveform.sample_rate_hz <= 0.0 || !std::isfinite(waveform.occupied_bw_hz) ||
-        waveform.occupied_bw_hz < 0.0 || !std::isfinite(waveform.papr_db) ||
-        waveform.num_channels == 0 || waveform.num_channels > 16 ||
-        (waveform.samples.size() % waveform.num_channels != 0) ||
-        !all_samples_finite(waveform.samples)) {
+    if (!validate_waveform_for_write(waveform, /*check_rates_and_counts=*/true)) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Cannot save invalid, non-finite, or empty waveform to SigMF");
+                          "Cannot save invalid, non-finite, or misaligned waveform to SigMF");
     }
 
     const std::string meta_path = stem + ".sigmf-meta";
@@ -346,10 +203,10 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
     std::vector<ComplexF> interleaved_buf;
     std::span<const ComplexF> disk_samples(waveform.samples);
     if (waveform.num_channels > 1) {
-        interleaved_buf = interleave_channels(waveform.samples, waveform.num_channels);
+        interleaved_buf = detail::interleave_channels(waveform.samples, waveform.num_channels);
         disk_samples = interleaved_buf;
     }
-    auto scale_res = write_iq_payload(data_path, disk_samples, encoding);
+    auto scale_res = detail::write_iq_payload(data_path, disk_samples, encoding);
     if (!scale_res) return std::unexpected(scale_res.error());
 
     const std::size_t pkt_samples =
@@ -376,7 +233,7 @@ Result<IdealBasebandWaveform> SigMfCodec::load(const std::string& path_or_stem) 
     const std::string meta_path = stem + ".sigmf-meta";
     const std::string data_path = stem + ".sigmf-data";
 
-    auto json_res = read_meta_file(meta_path);
+    auto json_res = detail::read_meta_file(meta_path);
     if (!json_res) return std::unexpected(json_res.error());
     detail::SigMfGlobalFields fields;
     if (!detail::parse_sigmf_global_json(*json_res, fields)) {
@@ -386,7 +243,7 @@ Result<IdealBasebandWaveform> SigMfCodec::load(const std::string& path_or_stem) 
     if (!parsed_res) return std::unexpected(parsed_res.error());
     auto parsed = std::move(*parsed_res);
 
-    auto samples_res = read_iq_payload(data_path, parsed.encoding, parsed.ci16_scale);
+    auto samples_res = detail::read_iq_payload(data_path, parsed.encoding, parsed.ci16_scale);
     if (!samples_res) return std::unexpected(samples_res.error());
     if (samples_res->size() < parsed.wf.num_channels ||
         (samples_res->size() % parsed.wf.num_channels != 0)) {
@@ -394,18 +251,22 @@ Result<IdealBasebandWaveform> SigMfCodec::load(const std::string& path_or_stem) 
                           "SigMF sample count is not a non-zero multiple of num_channels");
     }
     parsed.wf.samples = (parsed.wf.num_channels > 1 && !parsed.planar_layout)
-                            ? deinterleave_channels(*samples_res, parsed.wf.num_channels)
+                            ? detail::deinterleave_channels(*samples_res, parsed.wf.num_channels)
                             : std::move(*samples_res);
 
     const std::size_t samples_per_channel = parsed.wf.samples.size() / parsed.wf.num_channels;
     if (parsed.wf.packet_samples > samples_per_channel ||
         (parsed.wf.packet_samples > 0 &&
          parsed.wf.idle_samples > samples_per_channel - parsed.wf.packet_samples) ||
-        (parsed.wf.packet_samples == 0 && parsed.wf.idle_samples > samples_per_channel)) {
+        (parsed.wf.packet_samples == 0 && parsed.wf.idle_samples >= samples_per_channel)) {
         return make_error(ErrorCode::StorageError,
                           "SigMF packet_samples/idle_samples exceed per-channel sample count");
     }
-    if (parsed.wf.packet_samples == 0) parsed.wf.packet_samples = samples_per_channel;
+    if (parsed.wf.packet_samples == 0) {
+        parsed.wf.packet_samples = samples_per_channel - parsed.wf.idle_samples;
+    } else {
+        parsed.wf.idle_samples = samples_per_channel - parsed.wf.packet_samples;
+    }
     if (auto pwr_ok = finalize_active_waveform_power(
             parsed.wf, samples_per_channel, parsed.is_external_sigmf, !parsed.has_papr_db);
         !pwr_ok) {
@@ -417,11 +278,17 @@ Result<IdealBasebandWaveform> SigMfCodec::load(const std::string& path_or_stem) 
 Result<void> SigMfCodec::export_raw(const std::string& raw_path,
                                     const IdealBasebandWaveform& waveform,
                                     SampleEncoding encoding) {
-    if (trim(raw_path).empty() || waveform.samples.empty() ||
-        !all_samples_finite(waveform.samples)) {
+    if (trim(raw_path).empty() ||
+        !validate_waveform_for_write(waveform, /*check_rates_and_counts=*/false)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid path or non-finite/empty waveform");
     }
-    auto r = write_iq_payload(raw_path, waveform.samples, encoding);
+    std::vector<ComplexF> interleaved_buf;
+    std::span<const ComplexF> disk_samples(waveform.samples);
+    if (waveform.num_channels > 1) {
+        interleaved_buf = detail::interleave_channels(waveform.samples, waveform.num_channels);
+        disk_samples = interleaved_buf;
+    }
+    auto r = detail::write_iq_payload(raw_path, disk_samples, encoding);
     if (!r) return std::unexpected(r.error());
     return {};
 }
@@ -434,7 +301,7 @@ Result<IdealBasebandWaveform> SigMfCodec::import_raw(const std::string& raw_path
         return make_error(ErrorCode::InvalidArgument,
                           "Valid raw path and positive sample_rate_hz required");
     }
-    auto samples_res = read_iq_payload(raw_path, encoding, 1.0 / 32767.0);
+    auto samples_res = detail::read_iq_payload(raw_path, encoding, 1.0 / 32767.0);
     if (!samples_res) return std::unexpected(samples_res.error());
 
     IdealBasebandWaveform wf;

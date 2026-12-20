@@ -313,6 +313,58 @@
     return next;
   }
 
+  const FIELD_MUTATORS = {
+    bw: (u, next, key, _val, pfx, maxRb) => {
+      if (u === 'LTE') {
+        next[`${pfx}rb_start`] = '0';
+        next[`${pfx}rb_num`] = (!pfx && next.ch === 'PUCCH')
+          ? (String(next.pucch_fmt || '').toUpperCase() === '4' ? String(Math.min(2, maxRb)) : '1')
+          : String(maxRb);
+      } else if (u === 'NR5G') {
+        const g = nrGridInfo(next[`${pfx}bw`] || 20, next[`${pfx}scs`] || '30');
+        next[`${pfx}bw`] = String(g[0]);
+        next[`${pfx}rb_start`] = '0';
+        next[`${pfx}rb_num`] = String(next.ch === 'SRS' ? Math.max(4, Math.floor(g[1] / 4) * 4) : g[1]);
+      }
+    },
+    scs: (u, next, _key, _val, pfx) => {
+      if (u !== 'NR5G') return;
+      const g = nrGridInfo(next[`${pfx}bw`] || 20, next[`${pfx}scs`] || '30');
+      next[`${pfx}bw`] = String(g[0]);
+      next[`${pfx}rb_start`] = '0';
+      next[`${pfx}rb_num`] = String(next.ch === 'SRS' ? Math.max(4, Math.floor(g[1] / 4) * 4) : g[1]);
+    },
+    rb_start: (u, next, key, val, pfx, maxRb) => {
+      const rb0 = Math.max(0, Math.min(maxRb - 1, parseInt(val, 10) || 0));
+      next[key] = String(rb0);
+      const rem = (!pfx && u === 'LTE' && next.ch === 'PUCCH')
+        ? (String(next.pucch_fmt || '').toUpperCase() === '4' ? Math.min(4, Math.max(1, maxRb - rb0)) : 1)
+        : Math.max(1, maxRb - rb0);
+      const curN = parseInt(next[`${pfx}rb_num`] ?? String(rem), 10) || rem;
+      next[`${pfx}rb_num`] = String(Math.max(1, Math.min(rem, curN)));
+    },
+    mcs: (u, next, _key, val, pfx) => {
+      next[`${pfx}mod`] = u === 'LTE' ? lteMcsToMod(val) : nrMcsToMod(val);
+    },
+    mod: (u, next, key, val, pfx) => {
+      next[`${pfx}mcs`] = u === 'LTE' ? lteModToMcs(val) : nrModToMcs(val);
+      if (key === 'mod' && val === 'PI2BPSK') next.tp = '1';
+    },
+    pucch_fmt: (u, next, _key, val, _pfx, maxRb) => {
+      if (u === 'NR5G') {
+        const pf = parseInt(val, 10) || 0;
+        next.uci_bits = pf <= 1 ? '2' : '16';
+        next.rb_num = (pf === 2 || pf === 3) ? '4' : '1';
+      } else if (u === 'LTE') {
+        const pfU = String(val).toUpperCase();
+        if (['1', '1A', '1B'].includes(pfU)) delete next.uci_bits;
+        else next.uci_bits = ['2', '2A', '2B'].includes(pfU) ? '4' : '16';
+        const rem = Math.max(1, maxRb - (parseInt(next.rb_start || '0', 10) || 0));
+        next.rb_num = pfU === '4' ? String(Math.min(2, rem)) : '1';
+      }
+    }
+  };
+
   function applyControlChange(std, pm, key, val, isTx) {
     const u = String(std || '').toUpperCase();
     const next = Object.assign({}, pm);
@@ -327,44 +379,12 @@
       next.preset = 'NONE';
     }
     const pfx = key.startsWith('cc') ? key.slice(0, 4) : '';
+    const baseKey = pfx ? key.slice(4) : key;
     const maxRb = u === 'LTE'
       ? lteMaxRb(next[`${pfx}bw`] || '20')
       : nrGridInfo(next[`${pfx}bw`] || 20, next[`${pfx}scs`] || '30')[1];
 
-    if (u === 'LTE' && (key === 'bw' || key.endsWith('.bw'))) {
-      next[`${pfx}rb_start`] = '0';
-      next[`${pfx}rb_num`] = (!pfx && next.ch === 'PUCCH')
-        ? (String(next.pucch_fmt || '').toUpperCase() === '4' ? String(Math.min(2, maxRb)) : '1')
-        : String(maxRb);
-    } else if (u === 'NR5G' && (key === 'scs' || key === 'bw' || key.endsWith('.scs') || key.endsWith('.bw'))) {
-      const g = nrGridInfo(next[`${pfx}bw`] || 20, next[`${pfx}scs`] || '30');
-      next[`${pfx}bw`] = String(g[0]); next[`${pfx}rb_start`] = '0';
-      next[`${pfx}rb_num`] = String(next.ch === 'SRS' ? Math.max(4, Math.floor(g[1] / 4) * 4) : g[1]);
-    } else if (key === 'rb_start' || key.endsWith('.rb_start')) {
-      const rb0 = Math.max(0, Math.min(maxRb - 1, parseInt(val, 10) || 0));
-      next[key] = String(rb0);
-      const rem = (!pfx && u === 'LTE' && next.ch === 'PUCCH')
-        ? (String(next.pucch_fmt || '').toUpperCase() === '4' ? Math.min(4, Math.max(1, maxRb - rb0)) : 1)
-        : Math.max(1, maxRb - rb0);
-      const curN = parseInt(next[`${pfx}rb_num`] ?? String(rem), 10) || rem;
-      next[`${pfx}rb_num`] = String(Math.max(1, Math.min(rem, curN)));
-    } else if (key === 'mcs' || key.endsWith('.mcs')) {
-      next[`${pfx}mod`] = u === 'LTE' ? lteMcsToMod(val) : nrMcsToMod(val);
-    } else if (key === 'mod' || key.endsWith('.mod')) {
-      next[`${pfx}mcs`] = u === 'LTE' ? lteModToMcs(val) : nrModToMcs(val);
-      if (key === 'mod' && val === 'PI2BPSK') next.tp = '1';
-    } else if (key === 'pucch_fmt' && u === 'NR5G') {
-      const pf = parseInt(val, 10) || 0;
-      next.uci_bits = pf <= 1 ? '2' : '16';
-      next.rb_num = (pf === 2 || pf === 3) ? '4' : '1';
-    } else if (key === 'pucch_fmt' && u === 'LTE') {
-      const pfU = String(val).toUpperCase();
-      if (['1', '1A', '1B'].includes(pfU)) delete next.uci_bits;
-      else if (['2', '2A', '2B'].includes(pfU)) next.uci_bits = '4';
-      else next.uci_bits = '16';
-      const rem = Math.max(1, maxRb - (parseInt(next.rb_start || '0', 10) || 0));
-      next.rb_num = pfU === '4' ? String(Math.min(2, rem)) : '1';
-    }
+    if (FIELD_MUTATORS[baseKey]) FIELD_MUTATORS[baseKey](u, next, key, val, pfx, maxRb);
     if (key === 'tp' && val === '0' && next.mod === 'PI2BPSK') {
       next.mod = 'QPSK';
       next.mcs = nrModToMcs('QPSK');

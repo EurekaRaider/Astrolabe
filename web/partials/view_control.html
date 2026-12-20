@@ -1,0 +1,225 @@
+        <!-- ==================== VIEW 3: INSTRUMENT CONTROL ==================== -->
+        <section id="view-control" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="ctrl_title">仪表参数与射频控制</h1>
+              <p class="page-sub">
+                <span data-i18n="ctrl_sub">针对当前上下文</span>
+                <span id="ctrl-ctx" class="mono" style="color:var(--ink);font-weight:500;">GLOBAL</span>
+                <span data-i18n="ctrl_sub2">配置 VSA 接收机与 VSG 发射源参数</span>
+              </p>
+            </div>
+            <button type="button" id="btn-rst" class="ctrl-write btn btn-secondary" data-i18n="btn_rst">重置上下文 (*RST)</button>
+          </div>
+
+          <div id="readonly-banner" class="ro-banner">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="color:var(--warn);flex-shrink:0;"><rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+              <span data-i18n="ro_banner">当前处于「只读监控模式」，所有参数写入与射频发射开关已保护锁定，避免干扰产线自动化测试。</span>
+            </div>
+            <button type="button" id="btn-unlock-banner" class="btn btn-primary btn-sm" data-i18n="btn_unlock_now">解锁工程控制</button>
+          </div>
+
+          <div class="grid-2">
+            <!-- VSA Card -->
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                  <div>
+                    <div class="card-title" style="font-size:14px;" data-i18n="vsa_hd">VSA 矢量信号分析仪 (接收)</div>
+                    <div class="mono faint" style="font-size:11.5px;">VSA:FREQ · SRAT · BW · REFL · TRIG</div>
+                  </div>
+                  <span class="pill mono">RX</span>
+                </div>
+
+                <div class="field-group">
+                  <div class="field-label">
+                    <span data-i18n="lbl_cfreq">中心频率 (MHz)</span>
+                    <div style="display:flex;gap:4px;" class="mono">
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="1950">1.95G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="2412">2.4G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="3500">3.5G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5180">5G</button>
+                      <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsa" data-v="5985">6G</button>
+                    </div>
+                  </div>
+                  <input id="in-vsa-f" type="number" step="0.5" value="2412" class="ctrl-write field mono" />
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_srate">采样率 (MHz)</label>
+                    <input id="in-vsa-srate" type="number" step="0.5" value="10" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_bw">分析带宽 (MHz)</label>
+                    <input id="in-vsa-bw" type="number" step="0.5" value="10" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_refl">参考电平 Ref Level (dBm)</label>
+                    <input id="in-vsa-refl" type="number" step="1" value="0" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_cap">捕获时长 (ms) / 次数</label>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                      <input id="in-vsa-time" type="number" step="0.1" value="1.0" class="ctrl-write field mono" />
+                      <input id="in-vsa-count" type="number" min="1" value="1" class="ctrl-write field mono" />
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_trig">触发模式 / 门限 (dBm)</label>
+                    <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;">
+                      <select id="in-vsa-trig" class="ctrl-write field">
+                        <option value="IMMEDIATE">Immediate</option>
+                        <option value="RF_BURST">RF Burst</option>
+                        <option value="EXTERNAL">External</option>
+                      </select>
+                      <input id="in-vsa-trig-lvl" type="number" step="1" value="-30" class="ctrl-write field mono" title="Trigger Level (dBm)" />
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_loss">线损覆写 (留空=AUTO)</label>
+                    <input id="in-vsa-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_vsa_gain">硬件增益 VSA:GAIN dB (留空=AUTO)</label>
+                    <input id="in-vsa-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_channels">物理通道 (如 0 或 0,1)</label>
+                    <input id="in-vsa-ch" type="text" value="0" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" data-i18n="lbl_rx_params">解调制式 / 参数 (&lt;STD&gt;:CONF)</label>
+                  <div style="display:grid;grid-template-columns:88px 1fr;gap:8px;">
+                    <select id="in-rx-std" class="ctrl-write field mono"></select>
+                    <input id="in-rx-params" type="text" placeholder="mode=AUTO;bw=20" class="ctrl-write field mono" />
+                  </div>
+                </div>
+                <div id="rx-std-builder" class="well std-builder hidden"></div>
+
+                <div class="well" style="padding:11px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                  <div class="foot-row">
+                    <span class="muted" data-i18n="vsa_guard">动态范围护栏预检</span>
+                    <span id="guard-txt" class="mono ok">SAFE</span>
+                  </div>
+                  <div class="guard-track"><div id="guard-bar" class="guard-fill" style="width:55%;background:var(--ok);"></div></div>
+                </div>
+              </div>
+
+              <div style="padding-top:14px;border-top:1px solid var(--hairline);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);">
+                    <input id="chk-vsa-stitch" type="checkbox" checked class="ctrl-write" />
+                    <span data-i18n="vsa_stitch">超宽带自动分段拼接</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);">
+                    <input id="chk-vsa-again" type="checkbox" checked class="ctrl-write" />
+                    <span data-i18n="vsa_again">模板边带自动增益</span>
+                  </label>
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" id="btn-save-vsa" class="ctrl-write btn btn-secondary" data-i18n="btn_apply">应用配置</button>
+                  <button type="button" id="btn-apply-vsa" class="ctrl-write btn btn-primary" data-i18n="btn_apply_meas">应用并测试</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- VSG Card -->
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--hairline);">
+                  <div>
+                    <div class="card-title" style="font-size:14px;" data-i18n="vsg_hd">VSG 矢量信号发生器 (发射)</div>
+                    <div class="mono faint" style="font-size:11.5px;">VSG:FREQ · POW · WAVE · PLAY:STAT</div>
+                  </div>
+                  <span id="vsg-pill" class="pill mono">TX OFF</span>
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <div class="field-label">
+                      <span data-i18n="lbl_txfreq">发射频率 (MHz)</span>
+                      <div style="display:flex;gap:4px;" class="mono">
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="1950">1.95G</button>
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="2441">2.4G</button>
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="3500">3.5G</button>
+                        <button type="button" class="ctrl-write qfreq btn-chip" data-t="vsg" data-v="5180">5G</button>
+                      </div>
+                    </div>
+                    <input id="in-vsg-f" type="number" step="0.5" value="2412" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_txpow">DUT 参考面功率 (dBm)</label>
+                    <input id="in-vsg-p" type="number" step="0.5" value="-20" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_repeat">循环发包次数 (0=连续)</label>
+                    <input id="in-vsg-rep" type="number" min="0" value="0" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_loss_tx">发射线损覆写 (留空=AUTO)</label>
+                    <input id="in-vsg-loss" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="grid-form-2">
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_vsg_gain">硬件增益 VSG:GAIN dB (留空=AUTO)</label>
+                    <input id="in-vsg-gain" type="text" placeholder="AUTO" class="ctrl-write field mono" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" data-i18n="lbl_tx_channels">发射物理通道 (如 0 或 0,1)</label>
+                    <input id="in-vsg-ch" type="text" value="0" class="ctrl-write field mono" />
+                  </div>
+                </div>
+
+                <div class="well" style="padding:12px;display:flex;flex-direction:column;gap:10px;">
+                  <div class="foot-row" style="font-size:12px;">
+                    <span style="font-weight:500;" data-i18n="vsg_wf_src">基带波形来源 (Unit-RMS)</span>
+                    <div class="seg-track">
+                      <button type="button" id="wf-gen-btn" class="seg-item" data-active="true" data-i18n="wf_gen">实时生成</button>
+                      <button type="button" id="wf-file-btn" class="seg-item" data-active="false" data-i18n="wf_file">SigMF 文件</button>
+                    </div>
+                  </div>
+                  <div id="wf-gen-box" class="grid-form-2">
+                    <select id="in-wf-std" class="ctrl-write field field-sm mono">
+                      <option value="GPRF">GPRF (CW)</option>
+                      <option value="WIFI">WIFI</option>
+                      <option value="BT">BT</option>
+                      <option value="LTE">LTE</option>
+                      <option value="NR5G">NR5G</option>
+                    </select>
+                    <input id="in-wf-params" type="text" placeholder="std=11ax;bw=20;mcs=7" class="ctrl-write field field-sm mono" />
+                  </div>
+                  <div id="wf-std-builder" class="std-builder hidden"></div>
+                  <div id="wf-file-box" class="hidden" style="display:flex;gap:8px;align-items:center;">
+                    <input id="in-wf-path" type="text" placeholder="./waveforms/sample.sigmf-meta" class="ctrl-write field field-sm mono" style="flex:1;" />
+                    <button type="button" id="btn-wf-load" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_load">加载</button>
+                  </div>
+                  <div id="wf-info-line" class="mono faint" style="font-size:11.5px;">--</div>
+                </div>
+
+                <div id="rf-switch-well" class="well" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:13px;font-weight:600;" data-i18n="vsg_rf_sw">射频发射开关 (RF Output)</div>
+                    <div id="vsg-rf-sub" class="muted truncate" style="font-size:12px;" data-i18n="vsg_rf_idle">当前处于静默状态，无射频功率输出</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                    <span id="rf-toggle-state" class="mono faint" style="font-size:12px;font-weight:500;">OFF</span>
+                    <button type="button" id="btn-rf-toggle" role="switch" aria-checked="false" data-on="false" class="ctrl-write hw-toggle">
+                      <span class="hw-toggle-knob"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="padding-top:14px;border-top:1px solid var(--hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="mono faint" style="font-size:11.5px;" data-i18n="vsg_zerocopy">零拷贝共享波形 · 支持瞬时停发</span>
+                <button type="button" id="btn-save-vsg" class="ctrl-write btn btn-secondary" data-i18n="btn_apply_vsg">保存 VSG 参数</button>
+              </div>
+            </div>
+          </div>
+        </section>

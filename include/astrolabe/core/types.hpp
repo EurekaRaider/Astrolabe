@@ -1,8 +1,5 @@
 #pragma once
 
-#include <astrolabe/core/fixture_loss.hpp>
-#include <astrolabe/core/rf_config.hpp>
-
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -80,6 +77,7 @@ struct CalibratedBurstMeta {
     double hw_gain_db{0.0};
     std::vector<double> channel_hw_gains_db;
     std::vector<double> channel_fixture_loss_db;
+    std::vector<std::uint8_t> channel_saturated;
 };
 
 // Pure signal-side characteristics declared by each Standard module (zero hardware coupling).

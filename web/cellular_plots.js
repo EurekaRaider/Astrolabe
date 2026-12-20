@@ -164,11 +164,14 @@
   function drawRbBars(ctx, rbp, ibeLimits, nRb, padL, stepW, yDb, minDb) {
     const barW = stepW <= 1.2 ? Math.max(0.5, stepW) : Math.max(1.0, stepW - (nRb > 140 ? 0.3 : 0.9));
     const yBot = yDb(minDb);
+    const cAlloc = css('--plot-trace');
+    const cDanger = css('--danger');
+    const cEnv = css('--plot-env');
     for (let i = 0; i < nRb; i++) {
       const v = Number.isFinite(rbp.power_dbc[i]) ? rbp.power_dbc[i] : minDb;
       const isAlloc = Boolean(rbp.allocated && rbp.allocated[i]);
       const lim = ibeLimits[i] ?? -25;
-      ctx.fillStyle = isAlloc ? css('--plot-trace') : (v > lim ? css('--danger') : css('--plot-env'));
+      ctx.fillStyle = isAlloc ? cAlloc : (v > lim ? cDanger : cEnv);
       ctx.globalAlpha = stepW <= 1.2 ? 1.0 : (isAlloc ? 0.88 : 0.68);
       ctx.fillRect(padL + i * stepW, yDb(v), barW, Math.max(1, yBot - yDb(v)));
     }

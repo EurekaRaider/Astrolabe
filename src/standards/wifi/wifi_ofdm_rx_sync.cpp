@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <numbers>
 #include <string>
@@ -38,10 +39,8 @@ struct CandidateBwProbe {
         return make_error(ErrorCode::InvalidArgument, "Captured OFDM burst has zero channels");
     }
     for (std::size_t r = 0; r < n_rx; ++r) {
-        for (const auto& s : burst.channel_view(r)) {
-            if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
-                return make_error(ErrorCode::InvalidArgument, "Non-finite samples in OFDM burst");
-            }
+        if (!dsp::all_finite_iq(burst.channel_view(r))) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in OFDM burst");
         }
     }
 
@@ -231,7 +230,8 @@ struct CandidateBwProbe {
 
 [[nodiscard]] Result<CandidateBwProbe> probe_candidate_subbands(const CalibratedIqBurst& burst,
                                                                 const SyncAndLsigState& base_st,
-                                                                std::span<const ComplexF> v0_pre,
+                                                                std::span<const ComplexF> v0_spec,
+                                                                std::size_t v0_pre_len,
                                                                 double coarse_cfo_hz,
                                                                 double dphi_coarse_rad,
                                                                 std::size_t n_fft,
@@ -246,7 +246,8 @@ struct CandidateBwProbe {
     const std::size_t expected_lltf1 = 3 * n_fft;
     const std::size_t search_lo = (expected_lltf1 > n_fft) ? (expected_lltf1 - n_fft) : 0;
     const std::size_t search_hi = std::min(base_st.pkt_len - 2 * n_fft, expected_lltf1 + n_fft);
-    cand.lltf1_start = find_lltf_start_fft_xcorr(v0_pre, *lltf_ref, search_lo, search_hi, fft);
+    cand.lltf1_start = find_lltf_start_fft_xcorr_precomputed(v0_spec, v0_pre_len, *lltf_ref,
+                                                             search_lo, search_hi, fft);
 
     const std::size_t sym_len_long = n_fft + (n_fft / 4);
     const std::size_t candidate_lsig = cand.lltf1_start + 2 * n_fft;
@@ -348,11 +349,17 @@ Result<SyncAndLsigState> synchronize_and_estimate_legacy_channel(
     std::vector<ComplexF> v0_pre(v0.begin(), v0.end());
     dsp::frequency_shift_inplace(v0_pre, dphi_coarse_rad);
 
+    const std::size_t xcorr_m = std::bit_ceil(v0_pre.size() + n_fft);
+    std::vector<ComplexF> v0_pad(xcorr_m, ComplexF{0.0f, 0.0f});
+    std::copy(v0_pre.begin(), v0_pre.end(), v0_pad.begin());
+    std::vector<ComplexF> v0_spec(xcorr_m);
+    if (auto fr = fft.forward(v0_pad, v0_spec); !fr) return std::unexpected(fr.error());
+
     CandidateBwProbe chosen;
     bool saw_coherence = false;
     for (int cand_sb = std::max(1, n_sb_hint); cand_sb >= 1; cand_sb /= 2) {
-        auto pr = probe_candidate_subbands(burst, st, v0_pre, coarse_cfo_hz, dphi_coarse_rad,
-                                           n_fft, cand_sb, lock_bw, fft);
+        auto pr = probe_candidate_subbands(burst, st, v0_spec, v0_pre.size(), coarse_cfo_hz,
+                                           dphi_coarse_rad, n_fft, cand_sb, lock_bw, fft);
         if (!pr) return std::unexpected(pr.error());
         if (pr->lsig_start > 0) saw_coherence = true;
         if (pr->lltf_ok && pr->lsig_ok) { chosen = std::move(*pr); break; }

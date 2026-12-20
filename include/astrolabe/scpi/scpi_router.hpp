@@ -79,39 +79,30 @@ struct RouterChangeEvent {
     std::string standard;
 };
 
+// Validate and canonicalize a fixture port mnemonic ("PORT1", "VSA1", "VSG1", ... up to max_ports).
+[[nodiscard]] std::optional<std::string> validate_fixture_port_id(std::string_view raw_port_id,
+                                                                  std::size_t max_ports = 64);
+
 // Thread-safe SCPI-1999 command router delegating to HostEngine and StandardRegistry.
-// Supports both the default GLOBAL endpoint and isolated per-INST endpoints (each bound to its
-// own TCP port or HiSLIP subaddress with independent VSA/VSG config, fixture, waveforms,
-// standard params, results, and error queue).
 class ScpiRouter {
 public:
     explicit ScpiRouter(HostEngine& engine);
+    ~ScpiRouter();
 
     [[nodiscard]] HostEngine& engine() noexcept { return engine_; }
     [[nodiscard]] const HostEngine& engine() const noexcept { return engine_; }
 
-    // Register or update an isolated INST endpoint (e.g. INST1 -> ch 0 on port 5101).
     [[nodiscard]] Result<void> register_inst(const InstEndpointConfig& cfg);
     [[nodiscard]] bool has_inst(std::string_view inst_id) const;
     [[nodiscard]] std::vector<InstEndpointConfig> list_inst_endpoints() const;
 
-    // Process one SCPI command line on the default GLOBAL context.
     [[nodiscard]] std::optional<std::string> execute_line(std::string_view line);
-
-    // Process one SCPI command line on a specific isolated INST context (empty = GLOBAL).
     [[nodiscard]] std::optional<std::string> execute_line(std::string_view line,
                                                           std::string_view inst_id);
-
-    // Check whether every command in a SCPI line is strictly read-only and safe to run
-    // without mutating engine/hardware state or popping the live ATE error queue.
     [[nodiscard]] bool is_read_only_line(std::string_view line) const;
-
-    // Process a strictly read-only SCPI query line without mutating the live ATE error queue.
-    // Rejects any non-read-only line and returns std::nullopt without executing it.
     [[nodiscard]] std::optional<std::string> execute_read_only_line(std::string_view line,
                                                                     std::string_view inst_id);
 
-    // Thread-safe structured inspection & control APIs for embedded Web UI / telemetry monitors.
     [[nodiscard]] Result<InstStateSnapshot> snapshot_inst(std::string_view inst_id) const;
     [[nodiscard]] std::shared_ptr<const MeasurementResult> last_result_for(
         std::string_view inst_id,
@@ -132,6 +123,7 @@ public:
                                               const VsgConfigPatch& patch);
     [[nodiscard]] Result<void> set_inst_fixture(std::string_view inst_id,
                                                 const std::string& fixture_id);
+    [[nodiscard]] Result<void> notify_global_fixture_loss_changed();
     [[nodiscard]] Result<void> set_inst_standard_params(std::string_view inst_id,
                                                         std::string_view std_prefix,
                                                         const ParameterMap& params,
@@ -167,7 +159,6 @@ public:
     [[nodiscard]] Result<void> emergency_stop_all_rf();
     [[nodiscard]] Result<MultiDutRunReport> run_parallel_stations_and_record();
 
-    // Lightweight change event stream (for Web SSE without polling DSP hot paths)
     void notify_change(std::string kind,
                        std::string inst_id = "GLOBAL",
                        std::string standard = "");
@@ -180,39 +171,7 @@ public:
                                       const std::atomic<bool>* stop_flag = nullptr) const;
 
 private:
-    struct InstContext {
-        std::string inst_id{"GLOBAL"};
-        bool is_global{false};
-        // Guarded by state_mu.
-        std::vector<std::size_t> physical_channels;
-        std::uint16_t bound_port{0};
-
-        // Lock hierarchy: never acquire err_mu or HostEngine locks while holding state_mu.
-        mutable std::mutex state_mu;
-        // Guards error_queue, esr, ese, and sre.
-        mutable std::mutex err_mu;
-        VsaConfig vsa_cfg;
-        bool vsa_explicitly_modified{false};
-        VsgConfig vsg_cfg;
-        std::vector<std::size_t> active_tx_channels;
-        std::string active_tx_standard;
-        ParameterMap active_tx_params;
-        std::uint64_t tx_stop_seq{0}; // Incremented on stop/reset to reject stale TX-start flags.
-        std::optional<double> cal_vsa_loss_override_db;
-        std::optional<double> cal_vsg_loss_override_db;
-        std::optional<double> cal_vsg_cw_gain_override_db;
-        double cal_vsg_cw_tone_offset_hz{0.0};
-        bool cal_vsg_cw_active{false};
-        std::string fixture_id; // Empty = follow global active fixture
-        std::shared_ptr<const IdealBasebandWaveform> loaded_waveform;
-        std::map<std::string, ParameterMap> standard_params;
-        std::map<std::string, std::shared_ptr<const MeasurementResult>> last_results;
-        std::optional<SpectrumTrace> last_spectrum;
-        std::deque<std::string> error_queue;
-        std::uint8_t esr{0};
-        std::uint8_t ese{0};
-        std::uint8_t sre{0};
-    };
+    struct InstContext;
 
     [[nodiscard]] std::shared_ptr<InstContext> resolve_context(std::string_view inst_id) const;
     [[nodiscard]] static std::uint8_t compute_status_byte(const InstContext& ctx);
@@ -231,7 +190,8 @@ private:
         const ParameterMap& params,
         std::shared_ptr<const IdealBasebandWaveform>& gen_wf_out);
     void finalize_tx_launch(InstContext& ctx,
-                            std::uint64_t seq_before,
+                            std::uint64_t gen_seq_before,
+                            std::uint64_t stop_seq_before,
                             const VsgConfig& cfg,
                             const std::vector<std::size_t>& launched_chs,
                             std::shared_ptr<const IdealBasebandWaveform> generated_wf);
@@ -248,7 +208,6 @@ private:
                                                std::size_t& ch_out);
     void sync_stations_from_contexts();
 
-    // Context-aware state accessors (GLOBAL delegates to HostEngine; INST<n> uses private state).
     [[nodiscard]] VsaConfig get_vsa_config(const InstContext& ctx) const;
     void patch_vsa_config(InstContext& ctx, const VsaConfigPatch& patch);
     [[nodiscard]] VsgConfig get_vsg_config(const InstContext& ctx) const;
@@ -263,7 +222,6 @@ private:
         const InstContext& ctx,
         const std::string& std_prefix) const;
 
-    // Modular SCPI subtree handlers (split across scpi_*_commands.cpp)
     void dispatch_resolved_command(InstContext& ctx,
                                    const ScpiCommand& resolved,
                                    std::vector<std::string>& responses,
@@ -397,17 +355,14 @@ private:
     [[nodiscard]] static std::string summarize_result_headline(const MeasurementResult& res);
 
     HostEngine& engine_;
-    // Guards contexts_ map. Lock order: contexts_mu_ -> InstContext::state_mu.
     mutable std::mutex contexts_mu_;
     std::map<std::string, std::shared_ptr<InstContext>> contexts_;
     std::shared_ptr<InstContext> global_ctx_;
 
-    // Guards next_history_id_ and history_.
     mutable std::mutex history_mu_;
     std::uint64_t next_history_id_{1};
     std::deque<MeasurementHistoryEntry> history_;
 
-    // Guards event_ring_ and synchronizes event_cv_ waiters.
     mutable std::mutex event_mu_;
     mutable std::condition_variable event_cv_;
     std::atomic<std::uint64_t> event_seq_{0};

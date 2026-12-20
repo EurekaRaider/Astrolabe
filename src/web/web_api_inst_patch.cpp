@@ -326,6 +326,44 @@ namespace {
     return true;
 }
 
+[[nodiscard]] HttpResponse cap_exceeded_json(std::string msg) {
+    return map_engine_error(Error{ErrorCode::HardwareCapabilityExceeded, std::move(msg)});
+}
+
+[[nodiscard]] bool validate_vsa_hw_capabilities(const VsaConfig& base_cfg,
+                                                const VsaConfigPatch& patch,
+                                                const HardwareCapabilities& caps,
+                                                HttpResponse& err_out) {
+    if (patch.center_freq_hz &&
+        (*patch.center_freq_hz < caps.min_freq_hz || *patch.center_freq_hz > caps.max_freq_hz)) {
+        err_out = cap_exceeded_json("Requested VSA center_freq_hz outside " + caps.model_name +
+                                    " frequency range");
+        return false;
+    }
+    if (patch.sample_rate_hz && *patch.sample_rate_hz > caps.max_sample_rate_hz) {
+        err_out = cap_exceeded_json("Requested VSA sample_rate_hz exceeds " + caps.model_name +
+                                    " max sample rate");
+        return false;
+    }
+    if (patch.bandwidth_hz && *patch.bandwidth_hz > caps.max_instantaneous_bw_hz) {
+        err_out = cap_exceeded_json("Requested VSA bandwidth_hz exceeds " + caps.model_name +
+                                    " max instantaneous bandwidth");
+        return false;
+    }
+    if (patch.capture_time_s && *patch.capture_time_s > 1.0) {
+        err_out = cap_exceeded_json("capture_time_s must be <= 1.0 s");
+        return false;
+    }
+    const double eff_sr_hz = patch.sample_rate_hz.value_or(base_cfg.sample_rate_hz);
+    const double eff_time_s = patch.capture_time_s.value_or(base_cfg.capture_time_s);
+    if (eff_sr_hz * eff_time_s > 64.0e6) {
+        err_out = cap_exceeded_json("Capture sample budget (sample_rate_hz * capture_time_s) "
+                                    "exceeds 64M samples per channel");
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 HttpResponse handle_inst_vsa_patch(scpi::ScpiRouter& router,
@@ -338,7 +376,8 @@ HttpResponse handle_inst_vsa_patch(scpi::ScpiRouter& router,
     VsaConfigPatch patch;
     HttpResponse err_resp;
     if (!parse_vsa_numeric_and_mode_fields(body, patch, err_resp) ||
-        !parse_vsa_trigger_and_flags(body, patch, err_resp)) {
+        !parse_vsa_trigger_and_flags(body, patch, err_resp) ||
+        !validate_vsa_hw_capabilities(snap->vsa_cfg, patch, caps, err_resp)) {
         return err_resp;
     }
     if (const auto* chs = body.find("channels")) {
@@ -389,6 +428,10 @@ HttpResponse handle_inst_vsg_patch(scpi::ScpiRouter& router,
         const auto v_hz = parse_json_finite_double(f);
         if (!v_hz || *v_hz <= 0.0) {
             return bad_arg_json("center_freq_hz must be a positive finite number");
+        }
+        if (*v_hz < caps.min_freq_hz || *v_hz > caps.max_freq_hz) {
+            return cap_exceeded_json("Requested VSG center_freq_hz outside " + caps.model_name +
+                                     " frequency range");
         }
         patch.center_freq_hz = *v_hz;
     }

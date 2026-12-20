@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
@@ -244,10 +245,12 @@ Result<void> ScpiRouter::set_inst_cal_cw(std::string_view inst_id,
         notify_change("calibration", ctx->inst_id);
         return r;
     }
-    std::uint64_t seq_before = 0;
+    std::uint64_t gen_seq_before = 0;
+    std::uint64_t stop_seq_before = 0;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        seq_before = ctx->tx_stop_seq;
+        gen_seq_before = ++ctx->tx_generation_seq;
+        stop_seq_before = ctx->tx_stop_seq;
     }
     const auto cfg = get_vsg_config(*ctx);
     auto r = ctx->is_global
@@ -256,7 +259,7 @@ Result<void> ScpiRouter::set_inst_cal_cw(std::string_view inst_id,
     if (!r) return r;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
-        if (ctx->tx_stop_seq == seq_before) {
+        if (ctx->tx_generation_seq == gen_seq_before) {
             ctx->cal_vsg_cw_active = true;
             ctx->cal_vsg_cw_tone_offset_hz = tone_offset_hz;
             ctx->cal_vsg_cw_gain_override_db = hw_gain_override_db;
@@ -266,7 +269,7 @@ Result<void> ScpiRouter::set_inst_cal_cw(std::string_view inst_id,
     }
     const std::vector<std::size_t> launched_chs =
         cfg.channels.empty() ? std::vector<std::size_t>{0} : cfg.channels;
-    finalize_tx_launch(*ctx, seq_before, cfg, launched_chs, nullptr);
+    finalize_tx_launch(*ctx, gen_seq_before, stop_seq_before, cfg, launched_chs, nullptr);
     notify_change("calibration", ctx->inst_id);
     return {};
 }
@@ -289,7 +292,7 @@ bool ScpiRouter::handle_cal_vsg_cw(InstContext& ctx,
     }
     const auto parsed_en = detail::parse_scpi_bool(cmd.args[0]);
     if (!parsed_en) {
-        push_error(ctx, -108, "CAL:VSG:CW requires ON|OFF|1|0, got: " + cmd.args[0]);
+        push_error(ctx, -224, "CAL:VSG:CW requires ON|OFF|1|0, got: " + cmd.args[0]);
         return true;
     }
     double tone_offset_hz = 0.0;

@@ -76,13 +76,30 @@ struct BtTxParams {
     return p;
 }
 
-[[nodiscard]] std::vector<std::uint8_t> build_classic_access_and_header_bits() {
+[[nodiscard]] std::vector<std::uint8_t> build_classic_access_and_header_bits(
+    std::uint8_t pkt_type_code,
+    bool whiten,
+    std::uint8_t& whiten_lfsr) {
+    // Bluetooth Core v5.4 Vol 2 Part B §6.3-6.4 & §7.1-7.3:
+    // 72-bit GIAC Access Code (4-bit preamble + 64-bit sync word + 4-bit trailer)
+    // + 54-bit 1/3-FEC Packet Header (10-bit header + 8-bit HEC, whitened before 1/3 repetition).
     std::vector<std::uint8_t> hdr_bits;
     hdr_bits.reserve(126);
     append_bits_lsb(hdr_bits, 0xAu, 4);
-    append_bits_lsb(hdr_bits, 0x9E8B33C9A55A6B2DuLL, 64);
+    append_bits_lsb(hdr_bits, kGiacSyncWord, 64);
     append_bits_lsb(hdr_bits, 0x5u, 4);
-    append_bits_lsb(hdr_bits, 0x2AAAAA55555555uLL, 54);
+
+    std::vector<std::uint8_t> raw_hdr18;
+    raw_hdr18.reserve(18);
+    const std::uint16_t hdr10 = static_cast<std::uint16_t>(
+        0x001u | ((pkt_type_code & 0x0Fu) << 3u) | (1u << 7u) | (1u << 8u) | (1u << 9u));
+    append_bits_lsb(raw_hdr18, hdr10, 10);
+    const std::uint8_t hec8 = compute_bt_hec8(raw_hdr18);
+    append_bits_lsb(raw_hdr18, hec8, 8);
+    if (whiten) step_bt_whitening(raw_hdr18, whiten_lfsr);
+    for (std::uint8_t b : raw_hdr18) {
+        hdr_bits.insert(hdr_bits.end(), {b, b, b});
+    }
     return hdr_bits;
 }
 
@@ -114,16 +131,29 @@ struct BtTxParams {
 }
 
 [[nodiscard]] std::vector<ComplexF> synthesize_br_burst(const BtTxParams& p, double synth_fs_hz) {
-    auto bits = build_classic_access_and_header_bits();
+    std::uint8_t whiten_lfsr = init_bt_whitening_lfsr(10);
+    const std::uint8_t pkt_type = (p.payload_bytes <= 27) ? 0x04u : 0x0Fu; // DH1 or DH5
+    auto bits = build_classic_access_and_header_bits(pkt_type, p.whiten, whiten_lfsr);
+
+    // Classic BR ACL Payload Header (1 byte for DH1, 2 bytes for DH3/DH5) + Payload + CRC-16.
+    std::vector<std::uint8_t> body;
+    if (p.payload_bytes <= 27) {
+        const auto ph1 = static_cast<std::uint8_t>(0x06u | ((p.payload_bytes & 0x1Fu) << 3u));
+        append_bits_lsb(body, ph1, 8);
+    } else {
+        const auto ph2 = static_cast<std::uint16_t>(0x0006u | ((p.payload_bytes & 0x3FFu) << 3u));
+        append_bits_lsb(body, ph2, 16);
+    }
     auto pay = generate_payload_bits(p.pat, p.payload_bytes);
-    // Append Classic BR CRC-16 MSB-first (b = 15..0) per Bluetooth Core Spec.
-    append_bits_msb(pay, compute_bt_crc16(pay), 16);
-    if (p.whiten) apply_bt_whitening(pay, 10);
-    bits.insert(bits.end(), pay.begin(), pay.end());
+    body.insert(body.end(), pay.begin(), pay.end());
+    append_bits_msb(body, compute_bt_crc16(body), 16);
+    if (p.whiten) step_bt_whitening(body, whiten_lfsr);
+    bits.insert(bits.end(), body.begin(), body.end());
     return modulate_gfsk(bits, 1.0e6, synth_fs_hz, 0.32, 0.5);
 }
 
-[[nodiscard]] std::vector<ComplexF> build_edr_dpsk_symbols(const BtTxParams& p) {
+[[nodiscard]] std::vector<ComplexF> build_edr_dpsk_symbols(const BtTxParams& p,
+                                                           std::uint8_t& whiten_lfsr) {
     // Bluetooth Core Vol 2 Part B §6.6.2.2: 2-byte payload header + payload + CRC-16.
     std::vector<std::uint8_t> dpsk_bits;
     dpsk_bits.reserve((p.payload_bytes + 4) * 8);
@@ -133,7 +163,7 @@ struct BtTxParams {
     auto pay = generate_payload_bits(p.pat, p.payload_bytes);
     dpsk_bits.insert(dpsk_bits.end(), pay.begin(), pay.end());
     append_bits_msb(dpsk_bits, compute_bt_crc16(dpsk_bits), 16);
-    if (p.whiten) apply_bt_whitening(dpsk_bits, 10);
+    if (p.whiten) step_bt_whitening(dpsk_bits, whiten_lfsr);
 
     const std::size_t bits_per_sym = (p.mode == BtMode::Edr2) ? 2 : 3;
     std::vector<ComplexF> syms;
@@ -155,8 +185,12 @@ struct BtTxParams {
         syms.emplace_back(static_cast<float>(std::cos(phase_rad)),
                           static_cast<float>(std::sin(phase_rad)));
     }
+    // Bluetooth Core v5.4 Vol 2 Part B §6.6.3: two all-zero trailer symbols ('00' -> +pi/4 for
+    // pi/4-DQPSK; '000' -> 0 rad for 8DPSK).
+    const double trailer_dphi_rad =
+        (p.mode == BtMode::Edr2) ? map_edr2_dphase_rad(0, 0) : map_edr3_dphase_rad(0, 0, 0);
     for (int t = 0; t < 2; ++t) {
-        phase_rad = wrap_pi(phase_rad + 0.25 * std::numbers::pi);
+        phase_rad = wrap_pi(phase_rad + trailer_dphi_rad);
         syms.emplace_back(static_cast<float>(std::cos(phase_rad)),
                           static_cast<float>(std::sin(phase_rad)));
     }
@@ -166,8 +200,12 @@ struct BtTxParams {
 [[nodiscard]] std::vector<ComplexF> synthesize_edr_burst(const BtTxParams& p,
                                                          std::size_t sps,
                                                          double synth_fs_hz) {
-    auto gfsk_hdr = modulate_gfsk(build_classic_access_and_header_bits(), 1.0e6, synth_fs_hz, 0.32, 0.5);
-    const auto dpsk_syms = build_edr_dpsk_symbols(p);
+    std::uint8_t whiten_lfsr = init_bt_whitening_lfsr(10);
+    const std::uint8_t pkt_type = (p.mode == BtMode::Edr2) ? 0x04u : 0x08u; // 2-DH1 or 3-DH1
+    auto gfsk_hdr = modulate_gfsk(
+        build_classic_access_and_header_bits(pkt_type, p.whiten, whiten_lfsr), 1.0e6, synth_fs_hz,
+        0.32, 0.5);
+    const auto dpsk_syms = build_edr_dpsk_symbols(p, whiten_lfsr);
     std::vector<ComplexF> upsampled(dpsk_syms.size() * sps, ComplexF{0.0f, 0.0f});
     const float gain_comp = std::sqrt(static_cast<float>(sps));
     for (std::size_t k = 0; k < dpsk_syms.size(); ++k) upsampled[k * sps] = dpsk_syms[k] * gain_comp;

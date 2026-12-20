@@ -85,6 +85,31 @@ std::size_t apply_real_window_simd(const float* src,
     return i;
 }
 
+std::size_t frequency_shift_block_simd(float* raw,
+                                       std::size_t count,
+                                       const float init_re[4],
+                                       const float init_im[4],
+                                       float step4_re,
+                                       float step4_im) noexcept {
+    float32x4_t osc_re = vld1q_f32(init_re);
+    float32x4_t osc_im = vld1q_f32(init_im);
+    const float32x4_t s_re = vdupq_n_f32(step4_re);
+    const float32x4_t s_im = vdupq_n_f32(step4_im);
+    std::size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const float32x4x2_t x = vld2q_f32(raw + 2 * i);
+        float32x4x2_t y;
+        y.val[0] = vfmsq_f32(vmulq_f32(x.val[0], osc_re), x.val[1], osc_im);
+        y.val[1] = vfmaq_f32(vmulq_f32(x.val[0], osc_im), x.val[1], osc_re);
+        vst2q_f32(raw + 2 * i, y);
+        const float32x4_t next_re = vfmsq_f32(vmulq_f32(osc_re, s_re), osc_im, s_im);
+        const float32x4_t next_im = vfmaq_f32(vmulq_f32(osc_re, s_im), osc_im, s_re);
+        osc_re = next_re;
+        osc_im = next_im;
+    }
+    return i;
+}
+
 #elif defined(ASTROLABE_SIMD_AVX2)
 
 [[nodiscard]] std::size_t accumulate_power_simd(const float* raw,
@@ -152,6 +177,32 @@ std::size_t apply_real_window_simd(const float* src,
     return i;
 }
 
+std::size_t frequency_shift_block_simd(float* raw,
+                                       std::size_t count,
+                                       const float init_re[4],
+                                       const float init_im[4],
+                                       float step4_re,
+                                       float step4_im) noexcept {
+    __m256 osc_re = _mm256_setr_ps(init_re[0], init_re[0], init_re[1], init_re[1],
+                                   init_re[2], init_re[2], init_re[3], init_re[3]);
+    __m256 osc_im = _mm256_setr_ps(init_im[0], init_im[0], init_im[1], init_im[1],
+                                   init_im[2], init_im[2], init_im[3], init_im[3]);
+    const __m256 s_re = _mm256_set1_ps(step4_re);
+    const __m256 s_im = _mm256_set1_ps(step4_im);
+    std::size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m256 x = _mm256_loadu_ps(raw + 2 * i);
+        const __m256 x_swap = _mm256_permute_ps(x, 0xB1);
+        const __m256 y = _mm256_addsub_ps(_mm256_mul_ps(x, osc_re), _mm256_mul_ps(x_swap, osc_im));
+        _mm256_storeu_ps(raw + 2 * i, y);
+        const __m256 next_re = _mm256_sub_ps(_mm256_mul_ps(osc_re, s_re), _mm256_mul_ps(osc_im, s_im));
+        const __m256 next_im = _mm256_add_ps(_mm256_mul_ps(osc_re, s_im), _mm256_mul_ps(osc_im, s_re));
+        osc_re = next_re;
+        osc_im = next_im;
+    }
+    return i;
+}
+
 #else
 
 [[nodiscard]] std::size_t accumulate_power_simd(const float* /*raw*/,
@@ -176,6 +227,15 @@ std::size_t apply_real_window_simd(const float* /*src*/,
                                    const float* /*win*/,
                                    float* /*dst*/,
                                    std::size_t /*n*/) noexcept {
+    return 0;
+}
+
+std::size_t frequency_shift_block_simd(float* /*raw*/,
+                                       std::size_t /*count*/,
+                                       const float /*init_re*/[4],
+                                       const float /*init_im*/[4],
+                                       float /*step4_re*/,
+                                       float /*step4_im*/) noexcept {
     return 0;
 }
 
@@ -256,6 +316,43 @@ void apply_real_window(std::span<const ComplexF> in,
     }
 }
 
+bool all_finite_iq(std::span<const ComplexF> iq) noexcept {
+    if (iq.empty()) return true;
+    return std::isfinite(compute_power_stats_mw(iq).mean_mw);
+}
+
+PowerBurstBounds detect_power_burst(std::span<const ComplexF> iq,
+                                    std::size_t smooth_win,
+                                    double rel_threshold,
+                                    std::size_t pre_margin,
+                                    std::size_t post_margin) noexcept {
+    const std::size_t n = iq.size();
+    if (n == 0) return {};
+    const auto stats = compute_power_stats_mw(iq);
+    if (!(stats.peak_mw > 0.0) || !std::isfinite(stats.peak_mw)) {
+        return PowerBurstBounds{0, n, 0.0};
+    }
+    const std::size_t win = std::clamp<std::size_t>(smooth_win, 1, n);
+    const double thresh_sum = stats.peak_mw * std::clamp(rel_threshold, 1e-6, 0.99) *
+                              static_cast<double>(win);
+    double win_sum = 0.0;
+    std::size_t first_on = n;
+    std::size_t last_on = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        win_sum += static_cast<double>(std::norm(iq[i]));
+        if (i >= win) win_sum -= static_cast<double>(std::norm(iq[i - win]));
+        if (i + 1 >= win && win_sum >= thresh_sum) {
+            const std::size_t w_start = (i + 1) - win;
+            if (first_on == n) first_on = w_start;
+            last_on = i;
+        }
+    }
+    if (first_on >= n) return PowerBurstBounds{0, n, stats.peak_mw};
+    const std::size_t s = (first_on > pre_margin) ? (first_on - pre_margin) : 0;
+    const std::size_t e = std::min(n - 1, last_on + post_margin);
+    return PowerBurstBounds{s, e - s + 1, stats.peak_mw};
+}
+
 void frequency_shift_inplace(std::span<ComplexF> iq,
                              double dphi_rad,
                              double initial_phase_rad) noexcept {
@@ -264,15 +361,38 @@ void frequency_shift_inplace(std::span<ComplexF> iq,
     }
     const double step_re = std::cos(dphi_rad);
     const double step_im = std::sin(dphi_rad);
+    const auto step4_re = static_cast<float>(std::cos(4.0 * dphi_rad));
+    const auto step4_im = static_cast<float>(std::sin(4.0 * dphi_rad));
     constexpr std::size_t kAnchorBlock = 256;
 
     const std::size_t n = iq.size();
+    auto* raw = reinterpret_cast<float*>(iq.data());
     for (std::size_t base = 0; base < n; base += kAnchorBlock) {
         const double anchor_ph_rad = initial_phase_rad + dphi_rad * static_cast<double>(base);
         double osc_re = std::cos(anchor_ph_rad);
         double osc_im = std::sin(anchor_ph_rad);
-        const std::size_t end = std::min(n, base + kAnchorBlock);
-        for (std::size_t i = base; i < end; ++i) {
+        const std::size_t blk_len = std::min(n - base, kAnchorBlock);
+
+        float init_re[4]{};
+        float init_im[4]{};
+        double t_re = osc_re;
+        double t_im = osc_im;
+        for (int lane = 0; lane < 4; ++lane) {
+            init_re[lane] = static_cast<float>(t_re);
+            init_im[lane] = static_cast<float>(t_im);
+            const double nr = t_re * step_re - t_im * step_im;
+            const double ni = t_re * step_im + t_im * step_re;
+            t_re = nr;
+            t_im = ni;
+        }
+        const std::size_t done = frequency_shift_block_simd(
+            raw + 2 * base, blk_len, init_re, init_im, step4_re, step4_im);
+        if (done > 0) {
+            const double tail_ph = anchor_ph_rad + dphi_rad * static_cast<double>(done);
+            osc_re = std::cos(tail_ph);
+            osc_im = std::sin(tail_ph);
+        }
+        for (std::size_t i = base + done; i < base + blk_len; ++i) {
             const float xr = iq[i].real();
             const float xi = iq[i].imag();
             const auto cr = static_cast<float>(osc_re);

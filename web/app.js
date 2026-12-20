@@ -297,12 +297,27 @@
     document.querySelectorAll('.scpi-chip').forEach((b) => b.addEventListener('click', () => sendScpiCommand(b.textContent)));
   }
 
+  function closeSseStream() {
+    if (state.sseRetryTimer) {
+      clearTimeout(state.sseRetryTimer);
+      state.sseRetryTimer = null;
+    }
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+  }
+
   function bindDiagnosticsAndScpiEvents() {
     bindLoggerEvents();
     bindScpiTerminalEvents();
     window.addEventListener('resize', () => requestAnimationFrame(A.drawVisibleCanvases));
+    window.addEventListener('pagehide', closeSseStream);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) scheduleRefresh(state.queuedRefreshEv || { kind: 'visible' });
+      if (!document.hidden) {
+        if (!state.es || state.es.readyState === EventSource.CLOSED) connectSse();
+        scheduleRefresh(state.queuedRefreshEv || { kind: 'visible' });
+      }
     });
   }
 
@@ -324,13 +339,14 @@
     state.refreshPending = false;
     if (document.hidden) return;
     state.refreshInFlight = true;
-    const curEv = state.queuedRefreshEv;
+    const curEv = state.queuedRefreshEv || {};
     state.queuedRefreshEv = null;
+    const matchesCtx = !curEv.inst_id || curEv.inst_id === 'GLOBAL' || curEv.inst_id === state.ctx;
     try {
       await A.loadInfoAndStations();
-      await A.loadInstState();
-      if (state.view === 'results' && !state.historyId) {
-        if (curEv && curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
+      if (matchesCtx) await A.loadInstState();
+      if (state.view === 'results' && !state.historyId && matchesCtx) {
+        if (curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
           await A.selectContextAndStandard(state.ctx, curEv.standard, null);
         }
         await A.loadResultsAndTraces();
@@ -357,21 +373,36 @@
   }
 
   function connectSse() {
-    let hasConnectedOnce = false;
+    closeSseStream();
+    let hasConnectedOnce = Boolean(state._sseConnectedOnce);
     const es = new EventSource('/api/v1/events');
+    state.es = es;
     es.addEventListener('update', (e) => {
+      state.sseBackoffMs = 500;
       $('sse-dot').style.background = 'var(--ok)';
       try {
         const ev = JSON.parse(e.data);
         if (ev.kind === 'connected') {
           if (hasConnectedOnce) scheduleRefresh(ev);
           hasConnectedOnce = true;
+          state._sseConnectedOnce = true;
         } else {
           scheduleRefresh(ev);
         }
       } catch (_) {}
     });
-    es.onerror = () => { $('sse-dot').style.background = 'var(--warn)'; };
+    es.onerror = () => {
+      $('sse-dot').style.background = 'var(--warn)';
+      if (es.readyState === EventSource.CLOSED && state.es === es) {
+        state.es = null;
+        const delayMs = state.sseBackoffMs || 500;
+        state.sseBackoffMs = Math.min(8000, delayMs * 2);
+        state.sseRetryTimer = setTimeout(() => {
+          state.sseRetryTimer = null;
+          if (!document.hidden) connectSse();
+        }, delayMs);
+      }
+    };
   }
 
   Object.assign(A, {

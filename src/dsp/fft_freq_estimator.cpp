@@ -21,24 +21,11 @@ constexpr std::size_t kMinCoarseFft = 64;
 constexpr std::size_t kMaxCoarseFft = 16384;
 constexpr std::size_t kMaxPhaseBlocks = 256;
 
-// Immutable precomputed periodic Hann windows for powers of two in [64, 16384] (log2 = 6..14).
-[[nodiscard]] std::span<const float> cached_hann_window_pow2(std::size_t n_fft) {
-    static const auto kWindows = [] {
-        std::array<std::vector<float>, 9> table;
-        for (std::size_t idx = 0; idx < table.size(); ++idx) {
-            const std::size_t n = std::size_t{1} << (idx + 6);
-            table[idx].resize(n);
-            for (std::size_t i = 0; i < n; ++i) {
-                table[idx][i] =
-                    0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> *
-                                            static_cast<float>(i) / static_cast<float>(n)));
-            }
-        }
-        return table;
-    }();
-    const std::size_t log2_n = static_cast<std::size_t>(std::countr_zero(n_fft));
-    const std::size_t idx = std::clamp<std::size_t>(log2_n - 6, 0, kWindows.size() - 1);
-    return kWindows[idx];
+[[nodiscard]] double wrap_nyquist_hz(double freq_hz, double sample_rate_hz) noexcept {
+    const double half_fs = 0.5 * sample_rate_hz;
+    while (freq_hz >= half_fs) freq_hz -= sample_rate_hz;
+    while (freq_hz < -half_fs) freq_hz += sample_rate_hz;
+    return freq_hz;
 }
 
 [[nodiscard]] double interpolate_parabolic_bin_offset(std::span<const ComplexF> fft_out,
@@ -65,7 +52,7 @@ constexpr std::size_t kMaxPhaseBlocks = 256;
                                                          double sample_rate_hz,
                                                          std::size_t n_fft,
                                                          IFftBackend& fft) {
-    const auto win = cached_hann_window_pow2(n_fft);
+    const auto win = cached_periodic_hann_window(n_fft);
     std::vector<ComplexF> fft_in(n_fft);
     std::vector<ComplexF> fft_out(n_fft);
     apply_real_window(iq.subspan(0, n_fft), win, fft_in);
@@ -88,13 +75,18 @@ constexpr std::size_t kMaxPhaseBlocks = 256;
             peak_bin = k;
         }
     }
+    if (peak_mag2 <= 1e-30) {
+        return make_error(ErrorCode::DynamicRangeUnderload,
+                          "Zero-energy input to CW frequency estimator");
+    }
 
     const double delta_bins = interpolate_parabolic_bin_offset(fft_out, peak_bin);
     const double signed_bin =
         (peak_bin < n_fft / 2)
             ? static_cast<double>(peak_bin)
             : (static_cast<double>(peak_bin) - static_cast<double>(n_fft));
-    return (signed_bin + delta_bins) * (sample_rate_hz / static_cast<double>(n_fft));
+    const double raw_hz = (signed_bin + delta_bins) * (sample_rate_hz / static_cast<double>(n_fft));
+    return wrap_nyquist_hz(raw_hz, sample_rate_hz);
 }
 
 [[nodiscard]] Result<double> compute_block_phase_rad(std::span<const ComplexF> block_iq,
@@ -167,6 +159,39 @@ constexpr std::size_t kMaxPhaseBlocks = 256;
     return slope_rad_per_block / (2.0 * std::numbers::pi * block_duration_s);
 }
 
+[[nodiscard]] Result<std::pair<double, std::size_t>> refine_cw_freq_two_stage(
+    std::span<const ComplexF> iq,
+    double sample_rate_hz,
+    std::size_t n_fft,
+    double coarse_hz) {
+    const std::size_t max_block_len = std::max<std::size_t>(4, n_fft / 4);
+    const std::size_t min_blocks = (iq.size() + max_block_len - 1) / max_block_len;
+    const std::size_t stage1_blocks = std::clamp<std::size_t>(
+        std::max<std::size_t>(iq.size() / 32, min_blocks), 8, kMaxPhaseBlocks);
+    const std::size_t stage1_block_len = std::min(iq.size() / stage1_blocks, max_block_len);
+    const std::size_t stage1_span =
+        (stage1_block_len >= 4 && stage1_blocks >= 4) ? (stage1_blocks * stage1_block_len) : 0;
+
+    auto fine1_res = estimate_phase_slope_delta_hz(
+        iq, sample_rate_hz, coarse_hz, stage1_blocks, stage1_block_len);
+    if (!fine1_res) return std::unexpected(fine1_res.error());
+
+    double est_hz = coarse_hz + *fine1_res;
+    std::size_t checked_span = std::max(n_fft, stage1_span);
+    if (iq.size() > stage1_span) {
+        const std::size_t stage2_block_len = iq.size() / kMaxPhaseBlocks;
+        const std::size_t stage2_span = kMaxPhaseBlocks * stage2_block_len;
+        if (stage2_block_len >= 4 && stage2_span > stage1_span) {
+            auto fine2_res = estimate_phase_slope_delta_hz(
+                iq, sample_rate_hz, est_hz, kMaxPhaseBlocks, stage2_block_len);
+            if (!fine2_res) return std::unexpected(fine2_res.error());
+            est_hz += *fine2_res;
+            checked_span = std::max(checked_span, stage2_span);
+        }
+    }
+    return std::make_pair(wrap_nyquist_hz(est_hz, sample_rate_hz), checked_span);
+}
+
 } // namespace
 
 Result<double> estimate_cw_frequency_hz(std::span<const ComplexF> iq,
@@ -180,41 +205,11 @@ Result<double> estimate_cw_frequency_hz(std::span<const ComplexF> iq,
     const std::size_t n_fft =
         std::clamp<std::size_t>(std::bit_floor(iq.size()), kMinCoarseFft, kMaxCoarseFft);
     auto coarse_res = estimate_coarse_fft_freq_hz(iq, sample_rate_hz, n_fft, fft);
-    if (!coarse_res) {
-        return std::unexpected(coarse_res.error());
-    }
+    if (!coarse_res) return std::unexpected(coarse_res.error());
 
-    // Stage 1: short blocks (<= n_fft / 4) prevent unwrapping aliasing from <= 0.5-bin coarse error.
-    const std::size_t max_block_len = std::max<std::size_t>(4, n_fft / 4);
-    const std::size_t min_blocks = (iq.size() + max_block_len - 1) / max_block_len;
-    const std::size_t stage1_blocks = std::clamp<std::size_t>(
-        std::max<std::size_t>(iq.size() / 32, min_blocks), 8, kMaxPhaseBlocks);
-    const std::size_t stage1_block_len = std::min(iq.size() / stage1_blocks, max_block_len);
-    const std::size_t stage1_span =
-        (stage1_block_len >= 4 && stage1_blocks >= 4) ? (stage1_blocks * stage1_block_len) : 0;
-
-    auto fine1_res = estimate_phase_slope_delta_hz(
-        iq, sample_rate_hz, *coarse_res, stage1_blocks, stage1_block_len);
-    if (!fine1_res) {
-        return std::unexpected(fine1_res.error());
-    }
-    double est_hz = *coarse_res + *fine1_res;
-    std::size_t checked_span = std::max(n_fft, stage1_span);
-
-    // Stage 2: when capture exceeds stage1_span, refine across the full capture using 256 blocks.
-    if (iq.size() > stage1_span) {
-        const std::size_t stage2_block_len = iq.size() / kMaxPhaseBlocks;
-        const std::size_t stage2_span = kMaxPhaseBlocks * stage2_block_len;
-        if (stage2_block_len >= 4 && stage2_span > stage1_span) {
-            auto fine2_res = estimate_phase_slope_delta_hz(
-                iq, sample_rate_hz, est_hz, kMaxPhaseBlocks, stage2_block_len);
-            if (!fine2_res) {
-                return std::unexpected(fine2_res.error());
-            }
-            est_hz += *fine2_res;
-            checked_span = std::max(checked_span, stage2_span);
-        }
-    }
+    auto refined = refine_cw_freq_two_stage(iq, sample_rate_hz, n_fft, *coarse_res);
+    if (!refined) return std::unexpected(refined.error());
+    const auto [est_hz, checked_span] = *refined;
 
     for (std::size_t i = checked_span; i < iq.size(); ++i) {
         if (!std::isfinite(iq[i].real()) || !std::isfinite(iq[i].imag())) {

@@ -79,30 +79,35 @@ void populate_bt_acp_metrics(std::span<const double> lin_bin_mw,
                              BtMode mode,
                              SpectralMetrics& sm) noexcept {
     const double f_start_hz = -0.5 * sample_rate_hz;
+    const double half_fs_hz = 0.5 * sample_rate_hz;
     const auto integ_ch_dbm = [&](double offset_hz) noexcept -> double {
         const double mw = integrate_psd_window_mw(lin_bin_mw, f_start_hz, df_hz,
                                                   offset_hz - 0.5e6, offset_hz + 0.5e6);
         return 10.0 * std::log10(std::max(1e-20, mw));
     };
 
+    // Bluetooth Core v5.4 RF-PHY ACP / In-Band Emissions sweep over all covered 1 MHz channels:
+    //   - 1M / BR / EDR: |m| == 2 (<= -20 dBm), |m| >= 3 (<= -40 dBm BR/EDR, <= -30 dBm BLE)
+    //   - BLE 2M:        |m| in {4, 5} (<= -20 dBm), |m| >= 6 (<= -30 dBm)
     const bool is_2m = (mode == BtMode::Ble2M);
-    const double adj1_off_hz = is_2m ? 4.0e6 : 2.0e6;
-    const double adj2_off_hz = is_2m ? 6.0e6 : 3.0e6;
-    const double adj1_min_fs_hz = is_2m ? 9.5e6 : 5.5e6;
-    const double adj2_min_fs_hz = is_2m ? 13.5e6 : 7.0e6;
+    const int min_near_m = is_2m ? 4 : 2;
+    const int max_near_m = is_2m ? 5 : 2;
+    const int max_m = static_cast<int>(std::floor((half_fs_hz - 0.5e6) / 1.0e6));
 
-    if (sample_rate_hz >= adj1_min_fs_hz) {
-        sm.acp_adj1_dbm = std::max(integ_ch_dbm(-adj1_off_hz), integ_ch_dbm(+adj1_off_hz));
-        sm.acp_max_dbm = sm.acp_adj1_dbm;
+    for (int m = min_near_m; m <= max_m; ++m) {
+        const double off_hz = static_cast<double>(m) * 1.0e6;
+        if (off_hz + 0.5e6 > half_fs_hz - 0.25e6) break;
+        const double p_dbm = std::max(integ_ch_dbm(-off_hz), integ_ch_dbm(+off_hz));
+        if (m <= max_near_m) {
+            sm.acp_adj1_dbm = sm.acp_adj1_dbm ? std::max(*sm.acp_adj1_dbm, p_dbm) : p_dbm;
+        } else {
+            sm.acp_adj2_dbm = sm.acp_adj2_dbm ? std::max(*sm.acp_adj2_dbm, p_dbm) : p_dbm;
+        }
+        sm.acp_max_dbm = sm.acp_max_dbm ? std::max(*sm.acp_max_dbm, p_dbm) : p_dbm;
     }
-    if (sample_rate_hz >= adj2_min_fs_hz) {
-        sm.acp_adj2_dbm = std::max(integ_ch_dbm(-adj2_off_hz), integ_ch_dbm(+adj2_off_hz));
-        sm.acp_max_dbm = sm.acp_adj1_dbm
-                             ? std::max(*sm.acp_adj1_dbm, *sm.acp_adj2_dbm)
-                             : sm.acp_adj2_dbm;
-    }
-    sm.acp_enforced =
-        (sample_rate_hz >= 7.0e6) && (sm.acp_adj1_dbm.has_value() || sm.acp_adj2_dbm.has_value());
+    const double enforce_fs_hz = is_2m ? 9.5e6 : 7.0e6;
+    sm.acp_enforced = (sample_rate_hz >= enforce_fs_hz) &&
+                      (sm.acp_adj1_dbm.has_value() || sm.acp_adj2_dbm.has_value());
 }
 
 } // namespace
@@ -179,24 +184,27 @@ BurstBounds detect_active_burst(std::span<const ComplexF> iq, double sample_rate
     if (!std::isfinite(max_env) || max_env <= 1e-20f) return {0, 0};
 
     const float thresh = max_env * 0.03162f;
-    std::size_t start = 0;
-    while (start < n && env[start] < thresh) ++start;
-    if (start >= n) return {0, 0};
-
     const auto max_internal_gap =
         static_cast<std::size_t>(std::max(16.0, std::round(12e-6 * sample_rate_hz)));
-    std::size_t last_active = start;
-    std::size_t gap_run = 0;
-    for (std::size_t i = start; i < n; ++i) {
+    std::size_t best_s = 0, best_e = 0;
+    std::size_t cur_s = n, cur_last = 0, gap_run = 0;
+    for (std::size_t i = 0; i < n; ++i) {
         if (env[i] >= thresh) {
-            last_active = i + 1;
+            if (cur_s == n) cur_s = (i >= win - 1) ? (i - (win - 1)) : 0;
+            cur_last = i + 1;
             gap_run = 0;
-        } else if (++gap_run > max_internal_gap) {
-            break;
+            if (cur_last - cur_s > best_e - best_s) {
+                best_s = cur_s;
+                best_e = cur_last;
+            }
+        } else if (cur_s < n && ++gap_run > max_internal_gap) {
+            cur_s = n;
+            gap_run = 0;
         }
     }
-    if (last_active <= start + 16) return {0, 0};
-    return {start, last_active};
+    while (best_e > best_s + 1 && std::norm(iq[best_e - 1]) < thresh * 0.05f) --best_e;
+    if (best_e <= best_s + 16) return {0, 0};
+    return {best_s, best_e};
 }
 
 SpectralMetrics compute_bt_spectral_metrics(std::span<const ComplexF> burst_iq,

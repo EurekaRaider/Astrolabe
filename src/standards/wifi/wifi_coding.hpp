@@ -74,6 +74,18 @@ void stream_deparse_symbol(
     std::size_t n_bpsc,
     std::span<std::uint8_t> out_sym_coded_bits);
 
+// IEEE 802.11 §21.3.10.7 / §27.3.12.7 / §36.3.12.11 160/320 MHz 80-MHz Segment Parser & Deparser
+void segment_parse_stream_bits(std::span<const std::uint8_t> in_bits,
+                               std::size_t n_sd,
+                               std::size_t n_bpsc,
+                               std::vector<std::uint8_t>& out_bits,
+                               bool is_vht = false);
+void segment_deparse_stream_bits(std::span<const std::uint8_t> in_bits,
+                                 std::size_t n_sd,
+                                 std::size_t n_bpsc,
+                                 std::vector<std::uint8_t>& out_bits,
+                                 bool is_vht = false);
+
 // IEEE 802.11-2020 §9.7.3 A-MPDU subframe wrapper (4B delimiter with EOF/14b-len/CRC8/'N' + MPDU+FCS32)
 [[nodiscard]] std::vector<std::uint8_t> build_ampdu_psdu(
     std::span<const std::uint8_t> payload_bytes,

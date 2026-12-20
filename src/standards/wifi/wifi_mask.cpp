@@ -22,7 +22,8 @@ struct MaskBreakpointsMhz {
     MaskBreakpointsMhz bp;
     bp.f1_mhz = is_he_eht ? ((bw == WifiBandwidth::Bw20) ? 9.75 : (0.5 * bw_mhz - 0.5))
                           : (0.5 * bw_mhz - 1.0);
-    bp.f2_mhz = is_he_eht ? (0.5 * bw_mhz + 0.5) : (0.5 * bw_mhz + 1.0);
+    bp.f2_mhz = is_he_eht ? ((bw == WifiBandwidth::Bw20) ? 10.25 : (0.5 * bw_mhz + 0.5))
+                          : (0.5 * bw_mhz + 1.0);
     bp.f3_mhz = bw_mhz;
     bp.f4_mhz = 1.5 * bw_mhz;
     return bp;

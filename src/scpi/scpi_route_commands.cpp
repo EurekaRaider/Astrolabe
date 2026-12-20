@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
@@ -192,7 +193,7 @@ bool ScpiRouter::handle_route_fixture(InstContext& ctx,
         }
         if (auto r = engine_.clear_fixture_losses("", target_fix); !r) {
             push_error(ctx, -200, r.error().message);
-        } else if (auto rt = retune_active_tx_if_needed(ctx); !rt) {
+        } else if (auto rt = retune_after_fixture_change(ctx); !rt) {
             push_error(ctx, detail::map_tx_scpi_err(rt.error().code), rt.error().message);
         }
         notify_change("fixture", ctx.inst_id);
@@ -225,7 +226,7 @@ bool ScpiRouter::handle_route_port_loss_mutate(InstContext& ctx,
     }
     if (!mut_res) {
         push_error(ctx, -200, mut_res.error().message);
-    } else if (auto rt = retune_active_tx_if_needed(ctx); !rt) {
+    } else if (auto rt = retune_after_fixture_change(ctx); !rt) {
         push_error(ctx, detail::map_tx_scpi_err(rt.error().code), rt.error().message);
     }
     notify_change("fixture", ctx.inst_id);
@@ -235,10 +236,10 @@ bool ScpiRouter::handle_route_port_loss_mutate(InstContext& ctx,
 bool ScpiRouter::handle_route_port_loss(InstContext& ctx,
                                         const ScpiCommand& cmd,
                                         std::optional<std::string>& out) {
-    std::string port_id = cmd.header_nodes[1];
-    if (is_ambiguous_rx_tx_port(port_id)) {
+    const std::string& raw_port = cmd.header_nodes[1];
+    if (is_ambiguous_rx_tx_port(raw_port)) {
         push_error(ctx, -113,
-                   "Port name '" + port_id +
+                   "Port name '" + raw_port +
                        "' is not supported to avoid DUT/instrument ambiguity; use VSA<n>, "
                        "VSG<n>, or PORT<n>");
         if (cmd.is_query) out = "ERROR";
@@ -250,13 +251,14 @@ bool ScpiRouter::handle_route_port_loss(InstContext& ctx,
         (match_leaf(cmd, 3, "CLEar") && !cmd.is_query);
     if (!valid_leaf) return false;
 
-    if (port_id == "PORT" || port_id == "VSA") {
-        const auto vsa_cfg = get_vsa_config(ctx);
-        port_id += std::to_string((vsa_cfg.channels.empty() ? 0 : vsa_cfg.channels[0]) + 1);
-    } else if (port_id == "VSG") {
-        const auto vsg_cfg = get_vsg_config(ctx);
-        port_id += std::to_string((vsg_cfg.channels.empty() ? 0 : vsg_cfg.channels[0]) + 1);
-    }
+    const bool is_vsg_default = ScpiParser::match_mnemonic(raw_port, "VSG");
+    const std::size_t def_idx =
+        is_vsg_default
+            ? ((get_vsg_config(ctx).channels.empty() ? 0 : get_vsg_config(ctx).channels[0]) + 1)
+            : ((get_vsa_config(ctx).channels.empty() ? 0 : get_vsa_config(ctx).channels[0]) + 1);
+    const auto canon_port = detail::normalize_fixture_port_token(raw_port, def_idx);
+    if (!canon_port) return false;
+    const std::string& port_id = *canon_port;
     const std::string active_fix = effective_fixture(ctx);
     if (!cmd.is_query) return handle_route_port_loss_mutate(ctx, cmd, port_id, active_fix);
 

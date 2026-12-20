@@ -122,33 +122,36 @@ namespace {
     return {};
 }
 
-[[nodiscard]] Result<void> parse_tx_gi_and_ltf(const ParameterMap& params, OfdmTxConfig& cfg) {
-    if (!cfg.is_he_eht) {
-        cfg.gi_code = 0;
-        cfg.short_gi = false;
-        cfg.ltf_mult = 4;
-        if (auto v = find_param_alias(params, "gi", "")) {
-            const std::string g = to_upper(trim(*v));
-            if (g == "0.4" || g == "SHORT") {
-                if (cfg.std == WifiStandard::Dot11ag) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "802.11a/g only supports 0.8 us guard interval");
-                }
-                cfg.short_gi = true;
-            } else if (g != "0.8" && g != "LONG") {
+[[nodiscard]] Result<void> parse_legacy_tx_gi_and_ltf(const ParameterMap& params,
+                                                      OfdmTxConfig& cfg) {
+    cfg.gi_code = 0;
+    cfg.short_gi = false;
+    cfg.ltf_mult = 4;
+    if (auto v = find_param_alias(params, "gi", "")) {
+        const std::string g = to_upper(trim(*v));
+        if (g == "0.4" || g == "SHORT") {
+            if (cfg.std == WifiStandard::Dot11ag) {
                 return make_error(ErrorCode::InvalidArgument,
-                                  "802.11n/ac guard interval must be 0.8 or 0.4 us");
+                                  "802.11a/g only supports 0.8 us guard interval");
             }
+            cfg.short_gi = true;
+        } else if (g != "0.8" && g != "LONG") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "802.11n/ac guard interval must be 0.8 or 0.4 us");
         }
-        if (auto v = find_param_alias(params, "ltf", "")) {
-            const std::string ltf = to_upper(trim(*v));
-            if (ltf != "1" && ltf != "1X") {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "802.11a/g/n/ac only supports 1x legacy LTF duration");
-            }
-        }
-        return {};
     }
+    if (auto v = find_param_alias(params, "ltf", "")) {
+        const std::string ltf = to_upper(trim(*v));
+        if (ltf != "1" && ltf != "1X") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "802.11a/g/n/ac only supports 1x legacy LTF duration");
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] Result<void> parse_tx_gi_and_ltf(const ParameterMap& params, OfdmTxConfig& cfg) {
+    if (!cfg.is_he_eht) return parse_legacy_tx_gi_and_ltf(params, cfg);
 
     cfg.gi_code = 1;
     if (auto v = find_param_alias(params, "gi", "")) {

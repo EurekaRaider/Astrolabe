@@ -193,6 +193,7 @@
 
   async function runWideSpectrumStitch() {
     try {
+      if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
       state.historyId = null;
       state.specZoom = null;
       state.showingStitchedSpec = true;
@@ -241,6 +242,7 @@
     if ($('btn-drive-alert-close')) $('btn-drive-alert-close').addEventListener('click', A.clearDriveAlert);
     $('btn-init-meas').addEventListener('click', async () => {
       try {
+        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
         state.historyId = null; state.showingStitchedSpec = false;
         await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/measure`,
           { standard: state.std, params: collectRxParams() }, true);
@@ -252,6 +254,7 @@
     if ($('btn-spec-stitch')) $('btn-spec-stitch').addEventListener('click', runWideSpectrumStitch);
     $('btn-mask-stitch').addEventListener('click', async () => {
       try {
+        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
         state.historyId = null; state.showingStitchedSpec = false;
         const plan = A.resolveMaskStitchPlan
           ? A.resolveMaskStitchPlan(state.std, collectRxParams(), state.instState)
@@ -280,7 +283,9 @@
       const x = e.clientX - r.left;
       if (state.specDrag) state.specDrag.x1 = x;
       const u = Math.max(0, Math.min(1, (x - padL) / pw));
-      state.specHover = Math.round(u * (state.spec.bins - 1));
+      const nextHover = Math.round(u * (state.spec.bins - 1));
+      if (!state.specDrag && nextHover === state.specHover) return;
+      state.specHover = nextHover;
       const f = state.spec.startHz + u * state.spec.spacingHz * Math.max(1, state.spec.bins - 1);
       const pk = state.spec.max[state.specHover];
       $('spec-readout').textContent = `${fmtFreq(f)} · Peak ${Number.isFinite(pk) ? `${pk.toFixed(2)} dBm` : '--'}`;
@@ -320,7 +325,9 @@
       const r = cvTime.getBoundingClientRect(), padL = 48, padR = 14, pw = r.width - padL - padR;
       if (pw <= 0) return;
       const u = Math.max(0, Math.min(1, (e.clientX - r.left - padL) / pw));
-      state.timeHover = Math.round(u * (state.timeData.buckets - 1));
+      const nextHover = Math.round(u * (state.timeData.buckets - 1));
+      if (nextHover === state.timeHover) return;
+      state.timeHover = nextHover;
       const durS = Number.isFinite(state.timeData.durationS) ? state.timeData.durationS : 0;
       const pk = state.timeData.max[state.timeHover], av = state.timeData.avg[state.timeHover];
       $('time-readout').textContent = `${(u * durS * 1e6).toFixed(1)} µs · Peak ${Number.isFinite(pk) ? `${pk.toFixed(2)} dBm` : '--'} · Avg ${Number.isFinite(av) ? `${av.toFixed(2)} dBm` : '--'}`;
@@ -352,6 +359,7 @@
       const isVsa = b.dataset.t === 'vsa';
       $(isVsa ? 'in-vsa-f' : 'in-vsg-f').value = b.dataset.v;
       if (isVsa) state.vsaDirty = true;
+      else state.vsgDirty = true;
     }));
     $('in-vsa-refl').addEventListener('input', A.updateGuardrailPreview);
     if ($('in-vsa-gain')) $('in-vsa-gain').addEventListener('input', A.updateGuardrailPreview);
@@ -394,6 +402,7 @@
         await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg/stop`, {}, true);
       } else {
         await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg`, collectVsgPayload(), true);
+        state.vsgDirty = false;
         const params = A.parseKvString ? A.parseKvString($('in-wf-params').value) : {};
         const body = $('wf-gen-btn').dataset.active === 'true' ? { standard: $('in-wf-std').value, params } : {};
         await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg/play`, body, true);
@@ -403,11 +412,18 @@
   }
 
   function bindVsgControlEvents() {
+    ['in-vsg-f', 'in-vsg-p', 'in-vsg-rep', 'in-vsg-loss', 'in-vsg-gain', 'in-vsg-ch'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('input', () => { state.vsgDirty = true; });
+      el.addEventListener('change', () => { state.vsgDirty = true; });
+    });
     if ($('in-wf-std')) $('in-wf-std').addEventListener('change', () => { if (A.renderStandardBuilder) A.renderStandardBuilder('tx'); });
     if ($('in-wf-params')) $('in-wf-params').addEventListener('change', () => { if (A.renderStandardBuilder) A.renderStandardBuilder('tx'); });
     $('btn-save-vsg').addEventListener('click', async () => {
       try {
         await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg`, collectVsgPayload(), true);
+        state.vsgDirty = false;
         await A.loadInstState();
         toast('VSG updated');
       } catch (err) { toast(err.message, true); }
@@ -434,6 +450,7 @@
       try {
         await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/reset`, {}, true);
         state.vsaDirty = false;
+        state.vsgDirty = false;
         state.rxParamsDirty = false;
         await Promise.all([A.loadInstState(), A.loadInfoAndStations()]);
         toast(`${state.ctx} *RST OK`);

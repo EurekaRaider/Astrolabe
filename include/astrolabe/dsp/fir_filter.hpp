@@ -22,4 +22,8 @@ namespace astrolabe::dsp {
 [[nodiscard]] std::vector<ComplexF> convolve_same_real_fir(std::span<const ComplexF> in,
                                                            std::span<const float> taps);
 
+// Vectorized (NEON/AVX2/Scalar) complex-by-real FIR inner product sum_{k=0}^{M-1} src[k] * taps[k].
+[[nodiscard]] ComplexF dot_complex_real_fir(const ComplexF* src,
+                                            std::span<const float> taps) noexcept;
+
 } // namespace astrolabe::dsp

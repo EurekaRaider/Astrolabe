@@ -1,11 +1,9 @@
 #include "json_codec.hpp"
 
-#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -36,11 +34,8 @@ private:
     void skip_ws() noexcept {
         while (pos_ < src_.size()) {
             const char c = src_[pos_];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                ++pos_;
-            } else {
-                break;
-            }
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
+            else break;
         }
     }
 
@@ -52,32 +47,46 @@ private:
         if (pos_ >= src_.size()) {
             return make_error(ErrorCode::InvalidArgument, "Unexpected end of JSON input");
         }
-        const char c = src_[pos_];
-        if (c == '{') return parse_object(depth + 1);
-        if (c == '[') return parse_array(depth + 1);
-        if (c == '"') {
+        switch (src_[pos_]) {
+        case '{':
+            return parse_object(depth + 1);
+        case '[':
+            return parse_array(depth + 1);
+        case '"': {
             auto s = parse_string();
             if (!s) return std::unexpected(s.error());
             return JsonValue(std::move(*s));
         }
-        if (c == 't' && src_.substr(pos_, 4) == "true") {
-            pos_ += 4;
-            return JsonValue(true);
+        case 't':
+            if (src_.substr(pos_, 4) == "true") {
+                pos_ += 4;
+                return JsonValue(true);
+            }
+            break;
+        case 'f':
+            if (src_.substr(pos_, 5) == "false") {
+                pos_ += 5;
+                return JsonValue(false);
+            }
+            break;
+        case 'n':
+            if (src_.substr(pos_, 4) == "null") {
+                pos_ += 4;
+                return JsonValue(nullptr);
+            }
+            break;
+        case '-':
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            return parse_number();
+        default:
+            break;
         }
-        if (c == 'f' && src_.substr(pos_, 5) == "false") {
-            pos_ += 5;
-            return JsonValue(false);
-        }
-        if (c == 'n' && src_.substr(pos_, 4) == "null") {
-            pos_ += 4;
-            return JsonValue(nullptr);
-        }
-        if (c == '-' || (c >= '0' && c <= '9')) return parse_number();
         return make_error(ErrorCode::InvalidArgument, "Unexpected token in JSON");
     }
 
     [[nodiscard]] Result<JsonValue> parse_object(int depth) {
-        ++pos_; // '{'
+        ++pos_;
         JsonValue::Object obj;
         skip_ws();
         if (pos_ < src_.size() && src_[pos_] == '}') {
@@ -115,7 +124,7 @@ private:
     }
 
     [[nodiscard]] Result<JsonValue> parse_array(int depth) {
-        ++pos_; // '['
+        ++pos_;
         JsonValue::Array arr;
         skip_ws();
         if (pos_ < src_.size() && src_[pos_] == ']') {
@@ -194,8 +203,7 @@ private:
                 return make_error(ErrorCode::InvalidArgument,
                                   "Invalid UTF-16 surrogate pair in JSON string");
             }
-            const std::uint32_t full = 0x10000u + (((*cp - 0xD800u) << 10) | (*low - 0xDC00u));
-            append_utf8(out, full);
+            append_utf8(out, 0x10000u + (((*cp - 0xD800u) << 10) | (*low - 0xDC00u)));
             return {};
         }
         append_utf8(out, *cp);
@@ -206,24 +214,23 @@ private:
         if (pos_ >= src_.size()) {
             return make_error(ErrorCode::InvalidArgument, "Unterminated escape in JSON string");
         }
-        const char esc = src_[pos_++];
-        switch (esc) {
-            case '"': out.push_back('"'); return {};
-            case '\\': out.push_back('\\'); return {};
-            case '/': out.push_back('/'); return {};
-            case 'b': out.push_back('\b'); return {};
-            case 'f': out.push_back('\f'); return {};
-            case 'n': out.push_back('\n'); return {};
-            case 'r': out.push_back('\r'); return {};
-            case 't': out.push_back('\t'); return {};
-            case 'u': return parse_unicode_escape(out);
-            default:
-                return make_error(ErrorCode::InvalidArgument, "Invalid escape in JSON string");
+        switch (src_[pos_++]) {
+        case '"': out.push_back('"'); return {};
+        case '\\': out.push_back('\\'); return {};
+        case '/': out.push_back('/'); return {};
+        case 'b': out.push_back('\b'); return {};
+        case 'f': out.push_back('\f'); return {};
+        case 'n': out.push_back('\n'); return {};
+        case 'r': out.push_back('\r'); return {};
+        case 't': out.push_back('\t'); return {};
+        case 'u': return parse_unicode_escape(out);
+        default:
+            return make_error(ErrorCode::InvalidArgument, "Invalid escape in JSON string");
         }
     }
 
     [[nodiscard]] Result<std::string> parse_string() {
-        ++pos_; // '"'
+        ++pos_;
         std::string out;
         while (pos_ < src_.size()) {
             const char c = src_[pos_++];
@@ -235,9 +242,7 @@ private:
                 out.push_back(c);
                 continue;
             }
-            if (auto r = parse_escape_sequence(out); !r) {
-                return std::unexpected(r.error());
-            }
+            if (auto r = parse_escape_sequence(out); !r) return std::unexpected(r.error());
         }
         return make_error(ErrorCode::InvalidArgument, "Unterminated JSON string");
     }
@@ -248,11 +253,8 @@ private:
         if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
             return make_error(ErrorCode::InvalidArgument, "Invalid JSON number");
         }
-        if (src_[pos_] == '0') {
-            ++pos_;
-        } else {
-            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
-        }
+        if (src_[pos_] == '0') ++pos_;
+        else while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
         if (pos_ < src_.size() && src_[pos_] == '.') {
             ++pos_;
             if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
@@ -287,130 +289,6 @@ private:
 Result<JsonValue> JsonValue::parse(std::string_view text) {
     Parser p(text);
     return p.parse_root();
-}
-
-void JsonWriter::write_comma_if_needed() {
-    if (expecting_value_after_key_) {
-        expecting_value_after_key_ = false;
-        return;
-    }
-    if (!need_comma_.empty()) {
-        if (need_comma_.back()) {
-            buf_.push_back(',');
-        } else {
-            need_comma_.back() = true;
-        }
-    }
-}
-
-void JsonWriter::append_escaped(std::string_view s) {
-    buf_.push_back('"');
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': buf_.append("\\\""); break;
-            case '\\': buf_.append("\\\\"); break;
-            case '\b': buf_.append("\\b"); break;
-            case '\f': buf_.append("\\f"); break;
-            case '\n': buf_.append("\\n"); break;
-            case '\r': buf_.append("\\r"); break;
-            case '\t': buf_.append("\\t"); break;
-            default:
-                if (c < 0x20u) {
-                    char ubuf[8];
-                    std::snprintf(ubuf, sizeof(ubuf), "\\u%04x", static_cast<unsigned>(c));
-                    buf_.append(ubuf);
-                } else {
-                    buf_.push_back(static_cast<char>(c));
-                }
-                break;
-        }
-    }
-    buf_.push_back('"');
-}
-
-void JsonWriter::begin_object() {
-    write_comma_if_needed();
-    buf_.push_back('{');
-    need_comma_.push_back(false);
-}
-
-void JsonWriter::end_object() {
-    if (!need_comma_.empty()) need_comma_.pop_back();
-    buf_.push_back('}');
-}
-
-void JsonWriter::begin_array() {
-    write_comma_if_needed();
-    buf_.push_back('[');
-    need_comma_.push_back(false);
-}
-
-void JsonWriter::end_array() {
-    if (!need_comma_.empty()) need_comma_.pop_back();
-    buf_.push_back(']');
-}
-
-void JsonWriter::key(std::string_view k) {
-    if (!need_comma_.empty()) {
-        if (need_comma_.back()) {
-            buf_.push_back(',');
-        } else {
-            need_comma_.back() = true;
-        }
-    }
-    append_escaped(k);
-    buf_.push_back(':');
-    expecting_value_after_key_ = true;
-}
-
-void JsonWriter::value_null() {
-    write_comma_if_needed();
-    buf_.append("null");
-}
-
-void JsonWriter::value_bool(bool b) {
-    write_comma_if_needed();
-    buf_.append(b ? "true" : "false");
-}
-
-void JsonWriter::value_int(std::int64_t v) {
-    write_comma_if_needed();
-    std::array<char, 32> num_buf{};
-    const auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), v);
-    if (ec == std::errc{}) {
-        buf_.append(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
-    }
-}
-
-void JsonWriter::value_uint(std::uint64_t v) {
-    write_comma_if_needed();
-    std::array<char, 32> num_buf{};
-    const auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), v);
-    if (ec == std::errc{}) {
-        buf_.append(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
-    }
-}
-
-void JsonWriter::value_double(double v) {
-    write_comma_if_needed();
-    if (!std::isfinite(v)) {
-        buf_.append("null");
-        return;
-    }
-    if (v == 0.0) v = 0.0;
-    std::array<char, 64> num_buf{};
-    const auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), v,
-                                         std::chars_format::general, 12);
-    if (ec == std::errc{}) {
-        buf_.append(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
-        return;
-    }
-    buf_.append("null");
-}
-
-void JsonWriter::value_string(std::string_view s) {
-    write_comma_if_needed();
-    append_escaped(s);
 }
 
 } // namespace astrolabe::web

@@ -48,4 +48,21 @@ enum class CrcType : std::uint8_t {
     std::span<const float> coded_llrs,
     std::size_t num_info_bits);
 
+// 3GPP TS 36.212 §5.2.3.3 Table 5.2.3.3-1 (20, A) Reed-Muller encoder/decoder for LTE PUCCH Format 2
+// (1 <= A <= 13 information bits -> 20 coded bits).
+[[nodiscard]] Result<std::vector<std::uint8_t>> encode_pucch_f2_rm20(
+    std::span<const std::uint8_t> info_bits);
+[[nodiscard]] Result<std::vector<std::uint8_t>> decode_pucch_f2_rm20(
+    std::span<const float> coded_llrs_20,
+    std::size_t num_info_bits);
+
+// Shared 3GPP UCI bit generator and re-encoded soft-LLR confidence gate.
+[[nodiscard]] std::vector<std::uint8_t> build_3gpp_uci_info_bits(std::size_t num_bits,
+                                                                 std::uint32_t payload);
+[[nodiscard]] bool verify_reencoded_uci_llrs(std::span<const float> coded_llrs,
+                                             std::span<const std::uint8_t> decoded_info_bits,
+                                             bool use_pucch_f2_rm20 = false,
+                                             double min_mean_abs_llr = 0.0,
+                                             double min_corr_ratio = 0.55);
+
 } // namespace astrolabe::standards::threegpp

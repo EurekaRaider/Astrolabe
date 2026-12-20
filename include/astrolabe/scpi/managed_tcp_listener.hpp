@@ -23,9 +23,11 @@ enum class PollStatus : std::uint8_t {
 constexpr long kRecvTimeout = -2;
 
 void ensure_winsock() noexcept;
+void set_socket_cloexec(std::intptr_t fd) noexcept;
 void configure_accepted_socket(std::intptr_t client_fd) noexcept;
 [[nodiscard]] PollStatus poll_fd_readable(std::intptr_t fd, int timeout_ms) noexcept;
 [[nodiscard]] PollStatus poll_fd_writable(std::intptr_t fd, int timeout_ms) noexcept;
+[[nodiscard]] bool is_socket_peer_closed(std::intptr_t fd) noexcept;
 
 void close_socket_fd(std::intptr_t fd) noexcept;
 void shutdown_socket_fd(std::intptr_t fd) noexcept;
@@ -85,6 +87,7 @@ private:
     [[nodiscard]] bool try_spawn_session(std::intptr_t client_fd);
     void accept_loop(std::intptr_t listen_fd);
     [[nodiscard]] std::vector<std::shared_ptr<ClientSession>> detach_finished_locked();
+    void reap_finished_sessions();
     static void join_sessions(std::vector<std::shared_ptr<ClientSession>>& sessions) noexcept;
     void send_loopback_wakeup() const noexcept;
 

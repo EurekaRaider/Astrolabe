@@ -197,19 +197,29 @@ Result<OfdmLayout> build_ht_vht_layout(WifiStandard std, WifiBandwidth bw) {
 } // namespace
 
 Result<WifiStandard> parse_wifi_standard(std::string_view text) {
+    struct WifiStdAlias {
+        std::string_view alias;
+        WifiStandard std;
+    };
+    static constexpr std::array<WifiStdAlias, 22> kAliases{{
+        {"AUTO", WifiStandard::Auto},
+        {"11B", WifiStandard::Dot11b},       {"802.11B", WifiStandard::Dot11b},
+        {"B", WifiStandard::Dot11b},         {"DSSS", WifiStandard::Dot11b},
+        {"CCK", WifiStandard::Dot11b},       {"11A", WifiStandard::Dot11ag},
+        {"11G", WifiStandard::Dot11ag},      {"11AG", WifiStandard::Dot11ag},
+        {"802.11A", WifiStandard::Dot11ag},  {"802.11G", WifiStandard::Dot11ag},
+        {"NONHT", WifiStandard::Dot11ag},    {"LEGACY", WifiStandard::Dot11ag},
+        {"11N", WifiStandard::Dot11n},       {"802.11N", WifiStandard::Dot11n},
+        {"HT", WifiStandard::Dot11n},        {"11AC", WifiStandard::Dot11ac},
+        {"802.11AC", WifiStandard::Dot11ac}, {"VHT", WifiStandard::Dot11ac},
+        {"11AX", WifiStandard::Dot11ax},     {"802.11AX", WifiStandard::Dot11ax},
+        {"HE", WifiStandard::Dot11ax},
+    }};
     const std::string up = to_upper(trim(text));
-    if (up == "AUTO") return WifiStandard::Auto;
-    if (up == "11B" || up == "802.11B" || up == "B" || up == "DSSS" || up == "CCK") {
-        return WifiStandard::Dot11b;
-    }
-    if (up == "11A" || up == "11G" || up == "11AG" || up == "802.11A" || up == "802.11G" ||
-        up == "NONHT" || up == "LEGACY") {
-        return WifiStandard::Dot11ag;
-    }
-    if (up == "11N" || up == "802.11N" || up == "HT") return WifiStandard::Dot11n;
-    if (up == "11AC" || up == "802.11AC" || up == "VHT") return WifiStandard::Dot11ac;
-    if (up == "11AX" || up == "802.11AX" || up == "HE") return WifiStandard::Dot11ax;
     if (up == "11BE" || up == "802.11BE" || up == "EHT") return WifiStandard::Dot11be;
+    for (const auto& entry : kAliases) {
+        if (up == entry.alias) return entry.std;
+    }
     return make_error(ErrorCode::InvalidArgument, "Unknown Wi-Fi standard: " + std::string(text));
 }
 
@@ -257,7 +267,8 @@ Result<McsSpec> lookup_ofdm_mcs(WifiStandard std, int mcs) {
         {WifiModulation::Qam4096, WifiCodeRate::R5_6, 12},
     }};
 
-    if (std == WifiStandard::Dot11ag) {
+    switch (std) {
+    case WifiStandard::Dot11ag: {
         static constexpr std::array<McsSpec, 8> kLegacyTable = {{
             {WifiModulation::Bpsk, WifiCodeRate::R1_2, 1},
             {WifiModulation::Bpsk, WifiCodeRate::R3_4, 1},
@@ -273,21 +284,21 @@ Result<McsSpec> lookup_ofdm_mcs(WifiStandard std, int mcs) {
         }
         return kLegacyTable[static_cast<std::size_t>(mcs)];
     }
-    if (std == WifiStandard::Dot11n) {
+    case WifiStandard::Dot11n:
         if (mcs < 0 || mcs > 31) return make_error(ErrorCode::InvalidArgument, "11n MCS must be 0..31");
         return kTable[static_cast<std::size_t>(mcs % 8)];
-    }
-    if (std == WifiStandard::Dot11ac) {
+    case WifiStandard::Dot11ac:
         if (mcs < 0 || mcs > 9) return make_error(ErrorCode::InvalidArgument, "11ac MCS must be 0..9");
         return kTable[static_cast<std::size_t>(mcs)];
-    }
-    if (std == WifiStandard::Dot11ax) {
+    case WifiStandard::Dot11ax:
         if (mcs < 0 || mcs > 11) return make_error(ErrorCode::InvalidArgument, "11ax HE MCS must be 0..11");
         return kTable[static_cast<std::size_t>(mcs)];
-    }
-    if (std == WifiStandard::Dot11be) {
+    case WifiStandard::Dot11be:
         if (mcs < 0 || mcs > 13) return make_error(ErrorCode::InvalidArgument, "11be EHT MCS must be 0..13");
         return kTable[static_cast<std::size_t>(mcs)];
+    case WifiStandard::Dot11b:
+    case WifiStandard::Auto:
+        break;
     }
     return make_error(ErrorCode::NotSupported, "Unsupported OFDM standard for MCS lookup");
 }
@@ -320,6 +331,19 @@ float ieee_p_matrix(std::size_t stream_idx, std::size_t ltf_idx) noexcept {
         {-1.0f,  1.0f,  1.0f,  1.0f},
     };
     return kP[stream_idx % 4][ltf_idx % 4];
+}
+
+double ieee_legacy_csd_ns(std::size_t n_tx, std::size_t tx_idx) noexcept {
+    // IEEE Std 802.11-2020 Table 19-10 / Table 21-10 / 802.11ax Table 27-14:
+    // Cyclic shift for L-STF, L-LTF, L-SIG, RL-SIG, and pre-xSTF SIG fields.
+    static constexpr double kLegCsdNs[4][4] = {
+        {0.0,    0.0,    0.0,    0.0},
+        {0.0, -200.0,    0.0,    0.0},
+        {0.0, -100.0, -200.0,    0.0},
+        {0.0,  -50.0, -100.0, -150.0},
+    };
+    const std::size_t r = std::clamp<std::size_t>(n_tx, 1, 4) - 1;
+    return kLegCsdNs[r][tx_idx % 4];
 }
 
 double ieee_csd_ns(std::size_t n_sts, std::size_t stream_idx) noexcept {

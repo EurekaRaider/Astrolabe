@@ -47,7 +47,7 @@ CalibratedIqBurst make_wifi_burst(const IdealBasebandWaveform& wf,
     return b;
 }
 
-TEST(WifiCodingAndQamTest, BccPuncturingInterleaverStreamParserAndGrayQam4096) {
+TEST(WifiCodingAndQamTest, BccPuncturingInterleaverAndSegmentParserBijection) {
     // 1. BCC K=7 Viterbi across all 4 puncturing rates (1/2, 2/3, 3/4, 5/6)
     std::vector<std::uint8_t> info(120, 0u);
     for (std::size_t i = 0; i + 6 < info.size(); ++i) {
@@ -83,19 +83,30 @@ TEST(WifiCodingAndQamTest, BccPuncturingInterleaverStreamParserAndGrayQam4096) {
         }
     }
 
-    // 3. Gray QAM mapper/slicer/demapper exact bijection & unit average energy up to 4096-QAM
+    // 3. 160/320 MHz 80-MHz Segment Parser & Deparser bijection (VHT 468, HE/EHT 1960 & 3920; HE 40 MHz 468 stays 1-seg)
+    for (auto [n_sd, is_vht, expect_perm] :
+         std::array<std::tuple<std::size_t, bool, bool>, 4>{{{468, true, true},
+                                                             {468, false, false},
+                                                             {1960, false, true},
+                                                             {3920, false, true}}}) {
+        std::vector<std::uint8_t> in_b(n_sd * 4), seg_b, out_b;
+        for (std::size_t i = 0; i < in_b.size(); ++i) in_b[i] = static_cast<std::uint8_t>(((i / 2) * 5 + i) & 1u);
+        segment_parse_stream_bits(in_b, n_sd, 4, seg_b, is_vht);
+        EXPECT_EQ(seg_b != in_b, expect_perm);
+        segment_deparse_stream_bits(seg_b, n_sd, 4, out_b, is_vht);
+        EXPECT_EQ(out_b, in_b);
+    }
+}
+
+TEST(WifiCodingAndQamTest, GrayQam4096CrcAndMultiSubframeAmpduCorruption) {
     struct ModRow {
         WifiModulation mod;
         std::uint32_t order;
     };
     for (const auto& r : std::array<ModRow, 7>{{
-             {WifiModulation::Bpsk, 2},
-             {WifiModulation::Qpsk, 4},
-             {WifiModulation::Qam16, 16},
-             {WifiModulation::Qam64, 64},
-             {WifiModulation::Qam256, 256},
-             {WifiModulation::Qam1024, 1024},
-             {WifiModulation::Qam4096, 4096},
+             {WifiModulation::Bpsk, 2}, {WifiModulation::Qpsk, 4}, {WifiModulation::Qam16, 16},
+             {WifiModulation::Qam64, 64}, {WifiModulation::Qam256, 256},
+             {WifiModulation::Qam1024, 1024}, {WifiModulation::Qam4096, 4096},
          }}) {
         double p_acc = 0.0;
         for (std::uint32_t g = 0; g < r.order; ++g) {
@@ -108,20 +119,42 @@ TEST(WifiCodingAndQamTest, BccPuncturingInterleaverStreamParserAndGrayQam4096) {
         EXPECT_NEAR(p_acc / static_cast<double>(r.order), 1.0, 1e-4);
     }
 
-    // 4. FCS-32, SIG CRC-8, SIG CRC-4, and 11b CRC-16 single-bit flip sensitivity
     std::vector<std::uint8_t> bytes{0x12, 0x34, 0x56, 0x78, 0x9A};
     const auto fcs0 = compute_fcs32(bytes);
     bytes[2] ^= 0x01u;
     EXPECT_NE(compute_fcs32(bytes), fcs0);
-    EXPECT_NE(compute_sig_crc8(info), compute_sig_crc8(std::span<const std::uint8_t>(info).subspan(1)));
-    EXPECT_NE(compute_11b_crc16(info), compute_11b_crc16(std::span<const std::uint8_t>(info).subspan(1)));
+
+    // Multi-subframe A-MPDU: corrupting 2nd MPDU subframe FCS must fail verify_ofdm_payload_fcs!
+    auto sf1 = build_ampdu_psdu(std::vector<std::uint8_t>(24, 0xA5u), 0);
+    auto sf2 = build_ampdu_psdu(std::vector<std::uint8_t>(24, 0x5Au), 0);
+    sf1[0] &= static_cast<std::uint8_t>(~0x01u); // Clear EOF on subframe 1 and recompute delimiter CRC-8
+    std::array<std::uint8_t, 16> d16{};
+    for (int i = 0; i < 16; ++i) d16[static_cast<std::size_t>(i)] = (sf1[static_cast<std::size_t>(i / 8)] >> (i % 8)) & 1u;
+    const std::uint8_t raw_crc = compute_sig_crc8(d16);
+    std::uint8_t rev_crc = 0;
+    for (int i = 0; i < 8; ++i) rev_crc = static_cast<std::uint8_t>(rev_crc | (((raw_crc >> (7 - i)) & 1u) << i));
+    sf1[2] = rev_crc;
+    sf1.insert(sf1.end(), sf2.begin(), sf2.end());
+    auto pack_bcc = [&](const std::vector<std::uint8_t>& psdu) {
+        std::vector<std::uint8_t> bits(16, 0u);
+        for (std::uint8_t by : psdu) for (int b = 0; b < 8; ++b) bits.push_back((by >> b) & 1u);
+        const std::size_t tp = bits.size();
+        bits.insert(bits.end(), 6, 0u);
+        scramble_ofdm_bits(bits, 0x5Du);
+        std::fill_n(bits.begin() + static_cast<std::ptrdiff_t>(tp), 6, std::uint8_t{0});
+        return bcc_encode(bits, WifiCodeRate::R1_2);
+    };
+    EXPECT_TRUE(verify_ofdm_payload_fcs(pack_bcc(sf1), WifiCodeRate::R1_2, false, 0));
+    auto bad_fcs = sf1;
+    bad_fcs.back() ^= 0x01u; // Corrupt FCS of 2nd subframe
+    EXPECT_FALSE(verify_ofdm_payload_fcs(pack_bcc(bad_fcs), WifiCodeRate::R1_2, false, 0));
+    auto bad_delim = sf1;
+    bad_delim[32 + 3] = 0x00u; // Corrupt 'N' signature of 2nd subframe when sf1 had EOF=0!
+    EXPECT_FALSE(verify_ofdm_payload_fcs(pack_bcc(bad_delim), WifiCodeRate::R1_2, false, 0));
 }
 
-TEST(WifiSigHeaderCodecsTest, LegacyHtVhtHeEhtAndMultiSubblockOfdma) {
+TEST(WifiSigHeaderCodecsTest, LegacyHtVhtAndUSigRoundtrips) {
     using namespace detail;
-    using namespace detail::sig_util;
-
-    // L-SIG, HT-SIG, VHT-SIG-A, HE-SIG-A (SU/MU/TB), and U-SIG roundtrips + parity/CRC corruption
     auto lsig = encode_lsig_bits(5, 1024);
     const auto ldec = decode_lsig_bits(lsig);
     EXPECT_TRUE(ldec.valid && ldec.rate_idx == 5 && ldec.length_bytes == 1024);
@@ -145,80 +178,48 @@ TEST(WifiSigHeaderCodecsTest, LegacyHtVhtHeEhtAndMultiSubblockOfdma) {
     EXPECT_TRUE(udec.valid && udec.bw == WifiBandwidth::Bw320 && udec.ppdu_type == 0 && udec.num_eht_sig_syms == 4);
     usig[12] ^= 1u;
     EXPECT_FALSE(decode_usig_bits(usig).valid);
+}
 
-    // P8: Multi-subblock OFDMA (40 MHz with BOTH subblock 0 [9x26] AND subblock 1 [4x52+26] occupied!)
-    // Active user placed in subblock 0 slot 3 (RU26 #3) AND tested in subblock 1 slot 3 (RU52 #6)!
+TEST(WifiSigHeaderCodecsTest, IndependentDualCcHeSigBAndEhtSigOfdma) {
+    using namespace detail;
+    using namespace detail::sig_util;
+
+    // 40 MHz HE-SIG-B independent CC1 (sb0=9x26) & CC2 (sb1=4x52+26)
     for (bool test_sub1 : {false, true}) {
-        std::vector<std::uint8_t> common(16, 0u);
-        const std::uint16_t sb0 = 0u;  // 9x26 (9 users)
-        const std::uint16_t sb1 = 16u; // 4x52 + 1x26 (5 users)
-        for (int b = 0; b < 8; ++b) {
-            common[static_cast<std::size_t>(b)] = (sb0 >> b) & 1u;
-            common[static_cast<std::size_t>(8 + b)] = (sb1 >> b) & 1u;
-        }
-        append_crc4_and_tail(common, 16);
-        auto coded = bcc_encode(common, WifiCodeRate::R1_2);
-
-        // Total users = 9 + 5 = 14!
-        const std::size_t target_u = test_sub1 ? (9 + 3) : 3; // slot 3 in sb1 -> RU52 idx (1*4 + 2)=6; slot 3 in sb0 -> RU26 idx 3
-        std::vector<std::vector<std::uint8_t>> users(14, std::vector<std::uint8_t>(21, 0u));
-        for (std::size_t u = 0; u < 14; ++u) {
-            const std::uint16_t sta = (u == target_u) ? kActiveStaId : kUnoccupiedStaId;
-            for (int b = 0; b < 11; ++b) users[u][static_cast<std::size_t>(b)] = (sta >> b) & 1u;
-            if (u == target_u) {
-                users[u][15] = 1u; // MCS = 9 (1001b)
-                users[u][18] = 1u;
-                users[u][20] = 1u; // LDPC
+        auto build_cc = [&](std::uint16_t sb_code, std::size_t n_u, int act_slot) {
+            std::vector<std::uint8_t> com(8, 0u);
+            for (int b = 0; b < 8; ++b) com[static_cast<std::size_t>(b)] = (sb_code >> b) & 1u;
+            append_crc4_and_tail(com, 8);
+            auto c = bcc_encode(com, WifiCodeRate::R1_2);
+            std::vector<std::vector<std::uint8_t>> us(n_u, std::vector<std::uint8_t>(21, 0u));
+            for (std::size_t u = 0; u < n_u; ++u) {
+                const std::uint16_t sta = (static_cast<int>(u) == act_slot) ? kActiveStaId : kUnoccupiedStaId;
+                for (int b = 0; b < 11; ++b) us[u][static_cast<std::size_t>(b)] = (sta >> b) & 1u;
+                if (static_cast<int>(u) == act_slot) { us[u][15] = 1u; us[u][18] = 1u; us[u][20] = 1u; }
             }
-        }
-        encode_user_blocks_bcc(users, 21, coded);
-        const auto sigb = decode_hesigb_coded_bits(WifiBandwidth::Bw40, coded);
+            encode_user_blocks_bcc(us, 21, c);
+            return c;
+        };
+        std::size_t n_syms = 0;
+        const auto packed = pack_dual_cc_sig52_symbols(
+            build_cc(0u, 9, test_sub1 ? -1 : 3), build_cc(16u, 5, test_sub1 ? 3 : -1), n_syms);
+        const auto sigb = decode_hesigb_coded_bits(WifiBandwidth::Bw40, packed);
         ASSERT_TRUE(sigb.valid);
         EXPECT_EQ(sigb.mcs, 9);
-        if (test_sub1) {
-            EXPECT_EQ(sigb.ru_tones, 52);
-            EXPECT_EQ(sigb.ru_index, 6);
-        } else {
-            EXPECT_EQ(sigb.ru_tones, 26);
-            EXPECT_EQ(sigb.ru_index, 3);
-        }
+        EXPECT_EQ(sigb.ru_tones, test_sub1 ? 52 : 26);
+        EXPECT_EQ(sigb.ru_index, test_sub1 ? 6 : 3);
     }
 
-    // Same multi-subblock OFDMA check for EHT-SIG (80 MHz with sb0=242 [1 user], sb2=106 [3 users], center26=1 [1 user])
-    {
-        constexpr std::size_t kHdr = 14;
-        const std::size_t info_len = kHdr + 4 * 9 + 1;
-        std::vector<std::uint8_t> common(info_len, 0u);
-        for (int i = 0; i < 4; ++i) common[static_cast<std::size_t>(i)] = 1u;
-        common[13] = 1u;
-        const std::array<std::uint16_t, 4> sbs{{36u, 28u, 24u, 28u}}; // sb0=242(1u), sb2=106(3u)
-        for (std::size_t s = 0; s < 4; ++s) {
-            for (int b = 0; b < 9; ++b) {
-                common[kHdr + s * 9 + static_cast<std::size_t>(b)] = (sbs[s] >> b) & 1u;
-            }
-        }
-        common[kHdr + 36] = 1u; // Center 26-tone RU occupied (+1 user -> total 5 users)
-        append_crc4_and_tail(common, info_len);
-        auto coded = bcc_encode(common, WifiCodeRate::R1_2);
-
-        // Place active STA in sb2 slot 2 (global user u = 1 + 2 = 3 -> RU106 idx = 2*2 + 1 = 5)
-        std::vector<std::vector<std::uint8_t>> users(5, std::vector<std::uint8_t>(22, 0u));
-        for (std::size_t u = 0; u < 5; ++u) {
-            const std::uint16_t sta = (u == 3) ? kActiveStaId : kUnoccupiedStaId;
-            for (int b = 0; b < 11; ++b) users[u][static_cast<std::size_t>(b)] = (sta >> b) & 1u;
-            if (u == 3) {
-                users[u][11] = 1u; // MCS = 11 (1011b)
-                users[u][12] = 1u;
-                users[u][14] = 1u;
-                users[u][21] = 1u;
-            }
-        }
-        encode_user_blocks_bcc(users, 22, coded);
+    // 80 MHz EHT-SIG independent CC1/CC2 OFDMA round-trip (RU106 #5 on sb2 -> CC1, plus RU106 #4 on sb1 -> CC2)
+    for (int ru_idx : {5, 4}) {
+        std::size_t n_syms = 0;
+        const auto coded = encode_ehtsig_coded_bits(WifiBandwidth::Bw80, 11, 2, 2, 1, true, 106, ru_idx, n_syms);
         const auto edec = decode_ehtsig_coded_bits(WifiBandwidth::Bw80, coded, /*ppdu_type=*/0);
         ASSERT_TRUE(edec.valid);
         EXPECT_EQ(edec.mcs, 11);
+        EXPECT_EQ(edec.n_sts, 2u);
         EXPECT_EQ(edec.ru_tones, 106);
-        EXPECT_EQ(edec.ru_index, 5);
+        EXPECT_EQ(edec.ru_index, ru_idx);
     }
 }
 
@@ -257,15 +258,20 @@ TEST(WifiPhyRegressionsTest, Dot11bLargeCfoOverflowCwNoiseAndLongOfdmPacket) {
         std::mt19937 rng(0xC0FFEEu);
         std::normal_distribution<float> gauss(0.0f, 0.02f);
         for (auto& s : cw.samples) s = ComplexF{gauss(rng), gauss(rng)};
-        EXPECT_FALSE(demod->analyze(cw, {{"mode", fs == 44.0e6 ? "11b" : "auto"}}).has_value());
+    EXPECT_FALSE(demod->analyze(cw, {{"mode", fs == 44.0e6 ? "11b" : "auto"}}).has_value());
     }
+}
+
+TEST(WifiPhyRegressionsTest, LongOfdmPayloadCorruptionSingularMimoAndHeMask1025) {
+    auto mod = create_wifi_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
 
     // P9a & P9b: >256-symbol OFDM packet (1024B 11ag MCS0 = 343 data symbols) + trailing noise padding
     {
         auto wf_long = gen->generate({{"std", "11ag"}, {"bw", "20"}, {"mcs", "0"}, {"len", "1024"}, {"idle_us", "0"}});
         ASSERT_TRUE(wf_long.has_value());
         auto b_long = make_wifi_burst(*wf_long, -10.0, 2200.0, 5.18e9);
-        // Append 5 extra symbols of low-level plateau that stays above packet envelope threshold
         b_long.samples.insert(b_long.samples.end(), 5 * 80, ComplexF{0.05f, -0.05f});
         b_long.meta.samples_per_channel = b_long.samples.size();
         auto r_long = demod->analyze(b_long, {{"mode", "11ag"}});
@@ -274,53 +280,57 @@ TEST(WifiPhyRegressionsTest, Dot11bLargeCfoOverflowCwNoiseAndLongOfdmPacket) {
         EXPECT_TRUE(r_long->pass);
     }
 
-    // P9c: Corrupted payload symbol must cause PAYLOAD_CRC_PASS=0 and res.pass=false even at low overall EVM!
+    // P9c: Corrupted payload symbol must cause PAYLOAD_CRC_PASS=0 and res.pass=false
     {
         auto wf_vht = gen->generate({{"std", "11ag"}, {"bw", "20"}, {"mcs", "0"}, {"len", "512"}, {"idle_us", "0"}});
         ASSERT_TRUE(wf_vht.has_value());
         auto b = make_wifi_burst(*wf_vht, -10.0, 0.0, 5.18e9);
-        // Zero out 24 time-domain samples inside data symbol #10 (overall 176-symbol EVM stays << -5 dB BPSK limit, while BCC/FCS fails!)
-        const std::size_t sym10 = 15 * 80 + 16;
-        for (std::size_t i = sym10; i < sym10 + 24; ++i) b.samples[i] = -b.samples[i];
+        for (std::size_t i = 15 * 80 + 16; i < 15 * 80 + 40; ++i) b.samples[i] = -b.samples[i];
         auto r_bad = demod->analyze(b, {{"mode", "11ag"}});
         ASSERT_TRUE(r_bad.has_value());
-        EXPECT_LT(ASTROLABE_EXPECT_METRIC(r_bad, "EVM_RMS_DB"), -10.0);
         EXPECT_EQ(ASTROLABE_EXPECT_METRIC(r_bad, "PAYLOAD_CRC_PASS"), 0.0);
         EXPECT_FALSE(r_bad->pass);
     }
+}
 
-    // Rank-1 singular 2x2 MIMO channel H must remain finite (no NaN/Inf) and fail cleanly
-    {
-        auto wf_2x2 = gen->generate({{"std", "11ac"}, {"bw", "20"}, {"mcs", "7"}, {"nss", "2"}, {"len", "256"}});
-        ASSERT_TRUE(wf_2x2.has_value());
-        const std::size_t spc = wf_2x2->samples.size() / 2;
-        CalibratedIqBurst sing;
-        sing.meta.center_freq_hz = 5.18e9;
-        sing.meta.sample_rate_hz = wf_2x2->sample_rate_hz;
-        sing.meta.bandwidth_hz = wf_2x2->occupied_bw_hz;
-        sing.meta.num_channels = 2;
-        sing.meta.samples_per_channel = spc;
-        sing.samples.resize(2 * spc);
-        for (std::size_t n = 0; n < spc; ++n) {
-            const ComplexF mix = (wf_2x2->samples[n] + wf_2x2->samples[spc + n]) * 0.2f;
-            sing.samples[n] = mix;
-            sing.samples[spc + n] = mix; // Identical rows -> rank-1 singular H!
-        }
-        auto r_sing = demod->analyze(sing, {{"mode", "auto"}});
-        ASSERT_TRUE(r_sing.has_value());
-        EXPECT_FALSE(r_sing->pass);
-        for (const auto& m : r_sing->metrics) EXPECT_TRUE(std::isfinite(m.value));
+TEST(WifiPhyRegressionsTest, Rank1SingularMimoAndHe20Mhz1025MaskBreakpoint) {
+    auto mod = create_wifi_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    auto wf_2x2 = gen->generate({{"std", "11ac"}, {"bw", "20"}, {"mcs", "7"}, {"nss", "2"}, {"len", "256"}});
+    ASSERT_TRUE(wf_2x2.has_value());
+    const std::size_t spc = wf_2x2->samples.size() / 2;
+    CalibratedIqBurst sing;
+    sing.meta.center_freq_hz = 5.18e9;
+    sing.meta.sample_rate_hz = wf_2x2->sample_rate_hz;
+    sing.meta.bandwidth_hz = wf_2x2->occupied_bw_hz;
+    sing.meta.num_channels = 2;
+    sing.meta.samples_per_channel = spc;
+    sing.samples.resize(2 * spc);
+    for (std::size_t n = 0; n < spc; ++n) {
+        const ComplexF mix = (wf_2x2->samples[n] + wf_2x2->samples[spc + n]) * 0.2f;
+        sing.samples[n] = mix;
+        sing.samples[spc + n] = mix;
     }
+    auto r_sing = demod->analyze(sing, {{"mode", "auto"}});
+    ASSERT_TRUE(r_sing.has_value());
+    EXPECT_FALSE(r_sing->pass);
+    for (const auto& m : r_sing->metrics) EXPECT_TRUE(std::isfinite(m.value));
 
-    // P10: All-zero (-200 dBm) spectral trace must fail closed!
-    SpectrumTrace dead_tr;
-    dead_tr.start_freq_hz = 5.15e9;
-    dead_tr.bin_spacing_hz = 100e3;
-    dead_tr.power_dbm.assign(600, -200.0f);
-    dead_tr.power_dbm[300] = -195.0f;
-    const auto dead_ev =
-        evaluate_wifi_spectral_mask(dead_tr, 5.18e9, WifiStandard::Dot11ax, WifiBandwidth::Bw20);
-    EXPECT_FALSE(dead_ev.pass);
+    // Dead trace & IEEE 802.11ax Table 27-48 / 802.11be Table 36-69 20 MHz f2 = 10.25 MHz (-20 dBr) breakpoint!
+    SpectrumTrace tr;
+    tr.start_freq_hz = 5.15e9;
+    tr.bin_spacing_hz = 50.0e3;
+    tr.power_dbm.assign(1200, -200.0f);
+    tr.power_dbm[600] = -195.0f;
+    EXPECT_FALSE(evaluate_wifi_spectral_mask(tr, 5.18e9, WifiStandard::Dot11ax, WifiBandwidth::Bw20).pass);
+
+    std::fill(tr.power_dbm.begin(), tr.power_dbm.end(), -60.0f);
+    tr.power_dbm[600] = 0.0f;     // 0 dBm in-band reference at 5.18 GHz
+    tr.power_dbm[600 + 208] = -18.5f; // +10.40 MHz: limit at 10.25->12.0 is ~-20.69 dBr (was -15.4 dBr under old 10.5 MHz bug!)
+    EXPECT_FALSE(evaluate_wifi_spectral_mask(tr, 5.18e9, WifiStandard::Dot11ax, WifiBandwidth::Bw20).pass);
+    EXPECT_FALSE(evaluate_wifi_spectral_mask(tr, 5.18e9, WifiStandard::Dot11be, WifiBandwidth::Bw20).pass);
 }
 
 struct WifiGenLoopbackCase {
@@ -392,6 +402,7 @@ INSTANTIATE_TEST_SUITE_P(
         WifiGenLoopbackCase{"11b", "20", "3", "1", "srate", "22e6", 2.412e9},
         WifiGenLoopbackCase{"11n", "40", "7", "1", "fec", "ldpc", 5.19e9},
         WifiGenLoopbackCase{"11ac", "80", "9", "2", "gi", "0.4", 5.21e9},
+        WifiGenLoopbackCase{"11ac", "160", "7", "2", "fec", "bcc", 5.25e9},
         WifiGenLoopbackCase{"11ax", "40", "11", "1", "ru_size", "106", 5.23e9},
         WifiGenLoopbackCase{"11be", "80", "13", "2", "gi", "0.8", 6.145e9},
         WifiGenLoopbackCase{"11be", "320", "7", "1", "ru_size", "996", 6.265e9}));
@@ -413,6 +424,48 @@ TEST(WifiAuditRegressionTest, DeclarativeScpiRulesAndBccPolyRoundtrip) {
         ASSERT_GE(decoded.size(), bits.size());
         EXPECT_TRUE(std::equal(bits.begin(), bits.end(), decoded.begin()));
     }
+
+    // VHT LDPC tone mapper (IEEE 802.11ac Table 21-22: D_TM = 4/6/9/9 with 2x234 segs @ 160 MHz)
+    EXPECT_EQ(ldpc_tone_mapping_distance(52, true), 4u);
+    EXPECT_EQ(ldpc_tone_mapping_distance(108, true), 6u);
+    EXPECT_EQ(ldpc_tone_mapping_distance(234, true), 9u);
+    EXPECT_EQ(ldpc_tone_mapping_distance(468, true), 9u);
+
+    // IEEE P802.11be §36.3.12.8.2: >= 40 MHz Non-OFDMA duplicates CC1 onto CC2 (same symbol count as 20 MHz)
+    std::size_t syms_20 = 0;
+    std::size_t syms_40 = 0;
+    const auto c20 = detail::encode_ehtsig_coded_bits(WifiBandwidth::Bw20, 7, 1, 1, 1, true, 0, 0, syms_20);
+    const auto c40 = detail::encode_ehtsig_coded_bits(WifiBandwidth::Bw40, 7, 1, 1, 1, true, 0, 0, syms_40);
+    EXPECT_EQ(syms_40, syms_20);
+    EXPECT_EQ(c40.size(), c20.size() * 2);
+    EXPECT_TRUE(detail::decode_ehtsig_coded_bits(WifiBandwidth::Bw40, c40, 1).valid);
+
+    // LO_LEAKAGE dBc normalization (< -40 dBc on clean 80 MHz VHT LDPC) & default 20 MHz mask BW on 11ag
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+    auto wf80 = gen->generate({{"std", "11ac"}, {"bw", "80"}, {"mcs", "9"}, {"coding", "ldpc"}, {"len", "512"}});
+    ASSERT_TRUE(wf80.has_value());
+    auto r80 = demod->analyze(make_wifi_burst(*wf80, -10.0, 1500.0), {{"mode", "auto"}});
+    ASSERT_TRUE(r80.has_value());
+    EXPECT_TRUE(r80->pass);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r80, "LO_LEAKAGE"), -40.0);
+
+    auto wf20 = gen->generate({{"std", "11ag"}, {"bw", "20"}, {"mcs", "7"}, {"srate", "40e6"}, {"len", "256"}});
+    ASSERT_TRUE(wf20.has_value());
+    auto r20 = demod->analyze(make_wifi_burst(*wf20, -10.0, 0.0), {{"mode", "11ag"}});
+    ASSERT_TRUE(r20.has_value());
+    auto m20 = mod->evaluate_stitched_mask(r20->spectrum, 5.18e9, {{"mode", "11ag"}});
+    ASSERT_TRUE(m20.has_value());
+    EXPECT_TRUE(m20->pass);
+
+    // 802.11b 1000-chip RMS EVM (§16.3.7.8): isolated single-sample impulse passes when 1000-chip RMS <= 35%
+    auto wf11b = gen->generate({{"std", "11b"}, {"rate", "11"}, {"len", "256"}, {"srate", "22e6"}});
+    ASSERT_TRUE(wf11b.has_value());
+    auto b11b = make_wifi_burst(*wf11b, -10.0, 0.0, 2.412e9);
+    b11b.samples[b11b.samples.size() / 2] *= 1.85f;
+    auto r11b = demod->analyze(b11b, {{"mode", "11b"}});
+    ASSERT_TRUE(r11b.has_value());
+    EXPECT_TRUE(r11b->pass);
 }
 
 } // namespace

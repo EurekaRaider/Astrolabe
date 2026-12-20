@@ -74,22 +74,26 @@ DecodedHeSigA decode_hesiga_su(std::span<const std::uint8_t> bits52) noexcept {
     return out;
 }
 
-bool decode_hesigb_common_blocks(WifiBandwidth bw,
-                                 std::span<const std::uint8_t> coded_bits,
-                                 std::vector<HeUserSlotRef>& out_slots,
-                                 std::size_t& out_coded_off) {
+bool decode_hesigb_cc_common(WifiBandwidth bw,
+                             std::size_t cc_idx,
+                             std::size_t n_ccs,
+                             std::span<const std::uint8_t> cc_coded,
+                             std::vector<HeUserSlotRef>& out_slots,
+                             std::size_t& out_coded_off) {
     const auto n_sub20 = static_cast<std::size_t>(std::max(1, static_cast<int>(bw) / 20));
-    std::vector<std::uint16_t> sb_codes(n_sub20, 113u);
+    std::vector<std::size_t> cc_sbs;
+    for (std::size_t sb = cc_idx; sb < n_sub20; sb += n_ccs) cc_sbs.push_back(sb);
+    std::vector<std::uint16_t> sb_codes(cc_sbs.size(), 113u);
     std::array<std::uint8_t, 4> c26{};
     std::size_t off = 0;
 
-    for (std::size_t g = 0; g < n_sub20; g += 4) {
-        const std::size_t take_sb = std::min<std::size_t>(4, n_sub20 - g);
+    for (std::size_t g = 0; g < cc_sbs.size(); g += 4) {
+        const std::size_t take_sb = std::min<std::size_t>(4, cc_sbs.size() - g);
         const bool has_c26 = (bw >= WifiBandwidth::Bw80);
         const std::size_t info_len = take_sb * 8 + (has_c26 ? 1 : 0);
         const std::size_t clen = (info_len + 10) * 2;
-        if (off + clen > coded_bits.size()) return false;
-        const auto common = bcc_viterbi_decode_r12(coded_bits.subspan(off, clen));
+        if (off + clen > cc_coded.size()) return false;
+        const auto common = bcc_viterbi_decode_r12(cc_coded.subspan(off, clen));
         if (!check_crc4(common, info_len)) return false;
         for (std::size_t s = 0; s < take_sb; ++s) {
             std::uint16_t code = 0;
@@ -99,24 +103,96 @@ bool decode_hesigb_common_blocks(WifiBandwidth bw,
             }
             sb_codes[g + s] = code;
         }
-        if (has_c26) c26[g / 4] = common[take_sb * 8] & 1u;
+        if (has_c26) {
+            const std::size_t seg = (bw == WifiBandwidth::Bw80) ? 0u : (2 * (g / 4) + cc_idx);
+            if (seg < c26.size()) c26[seg] = common[take_sb * 8] & 1u;
+        }
         off += clen;
     }
 
     out_slots.clear();
-    for (std::size_t s = 0; s < n_sub20; ++s) {
-        const auto d = describe_subblock_code(sb_codes[s], false);
+    for (std::size_t i = 0; i < cc_sbs.size(); ++i) {
+        const auto d = describe_subblock_code(sb_codes[i], false);
         for (std::size_t slot = 0; slot < d.n_users; ++slot) {
-            out_slots.push_back(HeUserSlotRef{static_cast<int>(s), -1, d.ru_tones, slot});
+            out_slots.push_back(HeUserSlotRef{static_cast<int>(cc_sbs[i]), -1, d.ru_tones, slot});
         }
     }
-    for (std::size_t seg = 0; seg < n_sub20 / 4; ++seg) {
-        if (c26[seg] != 0) {
-            out_slots.push_back(HeUserSlotRef{-1, static_cast<int>(seg), 26, 0});
-        }
+    for (std::size_t seg = cc_idx; seg < n_sub20 / 4; seg += n_ccs) {
+        if (c26[seg] != 0) out_slots.push_back(HeUserSlotRef{-1, static_cast<int>(seg), 26, 0});
     }
     out_coded_off = off;
-    return !out_slots.empty();
+    return true;
+}
+
+std::vector<std::uint8_t> encode_hesigb_single_cc(WifiBandwidth bw,
+                                                  const OfdmaRuPlan& plan,
+                                                  const std::vector<std::vector<std::uint8_t>>& all_users,
+                                                  const std::vector<std::size_t>& user_cc_owner,
+                                                  std::size_t cc_idx,
+                                                  std::size_t n_ccs) {
+    const std::size_t n_sub20 = plan.subblock_codes.size();
+    std::vector<std::size_t> cc_sbs;
+    for (std::size_t sb = cc_idx; sb < n_sub20; sb += n_ccs) cc_sbs.push_back(sb);
+    std::vector<std::uint8_t> coded;
+    for (std::size_t g = 0; g < cc_sbs.size(); g += 4) {
+        const std::size_t take_sb = std::min<std::size_t>(4, cc_sbs.size() - g);
+        const bool has_c26 = (bw >= WifiBandwidth::Bw80);
+        const std::size_t info_len = take_sb * 8 + (has_c26 ? 1 : 0);
+        std::vector<std::uint8_t> common(info_len, 0);
+        for (std::size_t s = 0; s < take_sb; ++s) {
+            const std::uint16_t code = plan.subblock_codes[cc_sbs[g + s]];
+            for (int b = 0; b < 8; ++b) {
+                common[s * 8 + static_cast<std::size_t>(b)] = (code >> b) & 1u;
+            }
+        }
+        if (has_c26) {
+            const std::size_t seg = (bw == WifiBandwidth::Bw80) ? 0u : (2 * (g / 4) + cc_idx);
+            common[take_sb * 8] = (seg < plan.center26.size()) ? (plan.center26[seg] & 1u) : 0u;
+        }
+        append_crc4_and_tail(common, info_len);
+        const auto c = bcc_encode(common, WifiCodeRate::R1_2);
+        coded.insert(coded.end(), c.begin(), c.end());
+    }
+    std::vector<std::vector<std::uint8_t>> cc_users;
+    for (std::size_t u = 0; u < all_users.size(); ++u) {
+        if (user_cc_owner[u] == cc_idx) cc_users.push_back(all_users[u]);
+    }
+    encode_user_blocks_bcc(cc_users, 21, coded);
+    return coded;
+}
+
+bool try_extract_active_he_user(WifiBandwidth bw,
+                                const std::vector<HeUserSlotRef>& user_slots,
+                                const std::vector<std::vector<std::uint8_t>>& users,
+                                DecodedHeSigB& found) noexcept {
+    for (std::size_t u = 0; !found.valid && u < users.size(); ++u) {
+        std::uint16_t sta_id = 0;
+        for (int b = 0; b < 11; ++b) {
+            sta_id |= static_cast<std::uint16_t>((users[u][static_cast<std::size_t>(b)] & 1u) << b);
+        }
+        if (sta_id == kUnoccupiedStaId) continue;
+        const auto& uref = user_slots[u];
+        if (uref.center_seg >= 0) {
+            found.ru_tones = 26;
+            found.ru_index = uref.center_seg * 37 + 18;
+        } else if (!map_subblock_slot_to_ru(bw, uref.sb, uref.sub_ru_tones, uref.slot,
+                                            found.ru_tones, found.ru_index)) {
+            return false;
+        }
+        if ((bw == WifiBandwidth::Bw20 && found.ru_tones == 242) ||
+            (bw == WifiBandwidth::Bw40 && found.ru_tones == 484) ||
+            (bw == WifiBandwidth::Bw80 && found.ru_tones == 996)) {
+            found.ru_tones = 0;
+            found.ru_index = 0;
+        }
+        found.n_sts = static_cast<std::size_t>(
+            ((users[u][11] & 1u) | ((users[u][12] & 1u) << 1) | ((users[u][13] & 1u) << 2)) + 1);
+        found.mcs = (users[u][15] & 1u) | ((users[u][16] & 1u) << 1) |
+                    ((users[u][17] & 1u) << 2) | ((users[u][18] & 1u) << 3);
+        found.ldpc = (users[u][20] != 0);
+        found.valid = (found.mcs <= 11 && found.n_sts >= 1 && found.n_sts <= 4);
+    }
+    return true;
 }
 
 } // namespace
@@ -238,23 +314,16 @@ std::vector<std::uint8_t> encode_hesigb_coded_bits(WifiBandwidth bw,
                                                    std::size_t& out_num_syms) {
     const auto plan = build_ieee_ofdma_ru_plan(bw, ru_tones, ru_index, false);
     const std::size_t n_sub20 = plan.subblock_codes.size();
-    std::vector<std::uint8_t> coded;
+    const std::size_t n_ccs = (bw >= WifiBandwidth::Bw40) ? 2u : 1u;
 
-    for (std::size_t g = 0; g < n_sub20; g += 4) {
-        const std::size_t take_sb = std::min<std::size_t>(4, n_sub20 - g);
-        const bool has_c26 = (bw >= WifiBandwidth::Bw80);
-        const std::size_t info_len = take_sb * 8 + (has_c26 ? 1 : 0);
-        std::vector<std::uint8_t> common(info_len, 0);
-        for (std::size_t s = 0; s < take_sb; ++s) {
-            const std::uint16_t code = plan.subblock_codes[g + s];
-            for (int b = 0; b < 8; ++b) {
-                common[s * 8 + static_cast<std::size_t>(b)] = (code >> b) & 1u;
-            }
-        }
-        if (has_c26) common[take_sb * 8] = plan.center26[g / 4] & 1u;
-        append_crc4_and_tail(common, info_len);
-        const auto c = bcc_encode(common, WifiCodeRate::R1_2);
-        coded.insert(coded.end(), c.begin(), c.end());
+    std::vector<std::size_t> user_cc_owner;
+    user_cc_owner.reserve(plan.total_users);
+    for (std::size_t s = 0; s < n_sub20; ++s) {
+        const auto d = describe_subblock_code(plan.subblock_codes[s], false);
+        for (std::size_t slot = 0; slot < d.n_users; ++slot) user_cc_owner.push_back(s % n_ccs);
+    }
+    for (std::size_t seg = 0; seg < n_sub20 / 4; ++seg) {
+        if (plan.center26[seg] != 0) user_cc_owner.push_back(seg % n_ccs);
     }
 
     std::vector<std::vector<std::uint8_t>> users(plan.total_users, std::vector<std::uint8_t>(21, 0));
@@ -268,52 +337,43 @@ std::vector<std::uint8_t> encode_hesigb_coded_bits(WifiBandwidth bw,
             users[u][20] = ldpc ? 1u : 0u;
         }
     }
-    encode_user_blocks_bcc(users, 21, coded);
-
-    out_num_syms = (coded.size() + 51) / 52;
-    coded.resize(out_num_syms * 52, 0u);
-    return coded;
+    if (n_ccs == 1) {
+        auto cc1 = encode_hesigb_single_cc(bw, plan, users, user_cc_owner, 0, 1);
+        out_num_syms = std::max<std::size_t>(1, (cc1.size() + 51) / 52);
+        cc1.resize(out_num_syms * 52, 0u);
+        return cc1;
+    }
+    const auto cc1 = encode_hesigb_single_cc(bw, plan, users, user_cc_owner, 0, 2);
+    const auto cc2 = encode_hesigb_single_cc(bw, plan, users, user_cc_owner, 1, 2);
+    return pack_dual_cc_sig52_symbols(cc1, cc2, out_num_syms);
 }
 
 DecodedHeSigB decode_hesigb_coded_bits(WifiBandwidth bw, std::span<const std::uint8_t> coded_bits) {
-    DecodedHeSigB out;
-    std::vector<HeUserSlotRef> user_slots;
-    std::size_t off = 0;
-    if (!decode_hesigb_common_blocks(bw, coded_bits, user_slots, off)) return out;
-
-    std::vector<std::vector<std::uint8_t>> users;
-    if (!decode_user_blocks_bcc(coded_bits.subspan(off), user_slots.size(), 21, users)) return out;
-
-    for (std::size_t u = 0; u < users.size(); ++u) {
-        std::uint16_t sta_id = 0;
-        for (int b = 0; b < 11; ++b) {
-            sta_id |= static_cast<std::uint16_t>((users[u][static_cast<std::size_t>(b)] & 1u) << b);
-        }
-        if (sta_id == kUnoccupiedStaId) continue;
-
-        const auto& uref = user_slots[u];
-        if (uref.center_seg >= 0) {
-            out.ru_tones = 26;
-            out.ru_index = uref.center_seg * 37 + 18;
-        } else if (!map_subblock_slot_to_ru(bw, uref.sb, uref.sub_ru_tones, uref.slot,
-                                            out.ru_tones, out.ru_index)) {
-            return out;
-        }
-        if ((bw == WifiBandwidth::Bw20 && out.ru_tones == 242) ||
-            (bw == WifiBandwidth::Bw40 && out.ru_tones == 484) ||
-            (bw == WifiBandwidth::Bw80 && out.ru_tones == 996)) {
-            out.ru_tones = 0;
-            out.ru_index = 0;
-        }
-        out.n_sts = static_cast<std::size_t>(
-            ((users[u][11] & 1u) | ((users[u][12] & 1u) << 1) | ((users[u][13] & 1u) << 2)) + 1);
-        out.mcs = (users[u][15] & 1u) | ((users[u][16] & 1u) << 1) |
-                  ((users[u][17] & 1u) << 2) | ((users[u][18] & 1u) << 3);
-        out.ldpc = (users[u][20] != 0);
-        out.valid = (out.mcs <= 11 && out.n_sts >= 1 && out.n_sts <= 4);
-        return out;
+    const std::size_t n_ccs = (bw >= WifiBandwidth::Bw40) ? 2u : 1u;
+    std::array<std::vector<std::uint8_t>, 2> cc_bufs;
+    if (n_ccs == 1) {
+        cc_bufs[0].assign(coded_bits.begin(), coded_bits.end());
+    } else {
+        unpack_dual_cc_sig52_symbols(coded_bits, cc_bufs[0], cc_bufs[1]);
     }
-    return out;
+
+    DecodedHeSigB found;
+    for (std::size_t cc = 0; cc < n_ccs; ++cc) {
+        std::vector<HeUserSlotRef> user_slots;
+        std::size_t off = 0;
+        if (!decode_hesigb_cc_common(bw, cc, n_ccs, cc_bufs[cc], user_slots, off)) {
+            return DecodedHeSigB{};
+        }
+        std::vector<std::vector<std::uint8_t>> users;
+        if (!decode_user_blocks_bcc(std::span<const std::uint8_t>(cc_bufs[cc]).subspan(off),
+                                    user_slots.size(), 21, users)) {
+            return DecodedHeSigB{};
+        }
+        if (!try_extract_active_he_user(bw, user_slots, users, found)) {
+            return DecodedHeSigB{};
+        }
+    }
+    return found;
 }
 
 } // namespace astrolabe::standards::wifi::detail

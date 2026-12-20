@@ -1,15 +1,18 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace astrolabe::scpi {
@@ -20,23 +23,32 @@ using detail::match_leaf;
 
 namespace {
 
+[[nodiscard]] bool match_any(std::string_view tok,
+                             std::span<const std::string_view> patterns) noexcept {
+    for (const auto pat : patterns) {
+        if (ScpiParser::match_mnemonic(tok, pat)) return true;
+    }
+    return false;
+}
+
 [[nodiscard]] bool is_read_only_sys_hw_route_cal(const std::vector<std::string>& n) {
     if (ScpiParser::match_mnemonic(n[0], "HW")) {
-        return n.size() == 2 && (ScpiParser::match_mnemonic(n[1], "CAPabilities") ||
-                                 ScpiParser::match_mnemonic(n[1], "STANdards") ||
-                                 ScpiParser::match_mnemonic(n[1], "LIST"));
+        constexpr std::array<std::string_view, 3> kHwLeaves{{"CAPabilities", "STANdards", "LIST"}};
+        return n.size() == 2 && match_any(n[1], kHwLeaves);
     }
     if (ScpiParser::match_mnemonic(n[0], "SYSTem")) {
-        if (n.size() == 2 && ScpiParser::match_mnemonic(n[1], "INSTance")) return true;
+        if (n.size() == 2) {
+            return ScpiParser::match_mnemonic(n[1], "INSTance") ||
+                   ScpiParser::match_mnemonic(n[1], "LOG");
+        }
         if (n.size() == 3 && ScpiParser::match_mnemonic(n[1], "STD") &&
             ScpiParser::match_mnemonic(n[2], "LIST")) {
             return true;
         }
+        constexpr std::array<std::string_view, 4> kLogLeaves{
+            {"STATe", "LEVel", "DIRectory", "STATus"}};
         return n.size() == 3 && ScpiParser::match_mnemonic(n[1], "LOG") &&
-               (ScpiParser::match_mnemonic(n[2], "STATe") ||
-                ScpiParser::match_mnemonic(n[2], "LEVel") ||
-                ScpiParser::match_mnemonic(n[2], "DIRectory") ||
-                ScpiParser::match_mnemonic(n[2], "STATus"));
+               match_any(n[2], kLogLeaves);
     }
     if (ScpiParser::match_mnemonic(n[0], "ROUTe")) {
         if (n.size() == 2 && ScpiParser::match_mnemonic(n[1], "INSTance")) return true;
@@ -50,6 +62,7 @@ namespace {
             return true;
         }
         return n.size() >= 3 && ScpiParser::match_mnemonic(n[2], "LOSS") &&
+               detail::normalize_fixture_port_token(n[1], 1).has_value() &&
                (n.size() == 3 || (n.size() == 4 && ScpiParser::match_mnemonic(n[3], "TABLe")));
     }
     if (ScpiParser::match_mnemonic(n[0], "CALibration")) {
@@ -70,21 +83,14 @@ namespace {
 
 [[nodiscard]] bool is_read_only_vsa_vsg(const std::vector<std::string>& n) {
     if (ScpiParser::match_mnemonic(n[0], "VSA")) {
-        if (n.size() == 2) {
-            return ScpiParser::match_mnemonic(n[1], "FREQuency") ||
-                   ScpiParser::match_mnemonic(n[1], "SRATe") ||
-                   ScpiParser::match_mnemonic(n[1], "BANDwidth") ||
-                   ScpiParser::match_mnemonic(n[1], "BW") ||
-                   ScpiParser::match_mnemonic(n[1], "REFLevel") ||
-                   ScpiParser::match_mnemonic(n[1], "GAIN") ||
-                   ScpiParser::match_mnemonic(n[1], "TIME") ||
-                   ScpiParser::match_mnemonic(n[1], "COUNt") ||
-                   ScpiParser::match_mnemonic(n[1], "CHANnels") ||
-                   ScpiParser::match_mnemonic(n[1], "LOSS") ||
-                   ScpiParser::match_mnemonic(n[1], "TRIGger");
-        }
+        constexpr std::array<std::string_view, 11> kVsa2{
+            {"FREQuency", "SRATe", "BANDwidth", "BW", "REFLevel", "GAIN", "TIME", "COUNt",
+             "CHANnels", "LOSS", "TRIGger"}};
+        if (n.size() == 2) return match_any(n[1], kVsa2);
         return n.size() == 3 &&
-               ((ScpiParser::match_mnemonic(n[1], "CAPTure") &&
+               ((ScpiParser::match_mnemonic(n[1], "FREQuency") &&
+                 ScpiParser::match_mnemonic(n[2], "CENTer")) ||
+                (ScpiParser::match_mnemonic(n[1], "CAPTure") &&
                  (ScpiParser::match_mnemonic(n[2], "TIME") ||
                   ScpiParser::match_mnemonic(n[2], "COUNt"))) ||
                 ((ScpiParser::match_mnemonic(n[1], "LOSS") ||
@@ -98,15 +104,15 @@ namespace {
                   ScpiParser::match_mnemonic(n[2], "LEVel"))));
     }
     if (ScpiParser::match_mnemonic(n[0], "VSG")) {
-        if (n.size() == 2) {
-            return ScpiParser::match_mnemonic(n[1], "FREQuency") ||
-                   ScpiParser::match_mnemonic(n[1], "POWer") ||
-                   ScpiParser::match_mnemonic(n[1], "GAIN") ||
-                   ScpiParser::match_mnemonic(n[1], "CHANnels") ||
-                   ScpiParser::match_mnemonic(n[1], "LOSS");
-        }
+        constexpr std::array<std::string_view, 6> kVsg2{
+            {"FREQuency", "POWer", "GAIN", "CHANnels", "LOSS", "PLAY"}};
+        if (n.size() == 2) return match_any(n[1], kVsg2);
         return n.size() == 3 &&
-               (((ScpiParser::match_mnemonic(n[1], "LOSS") ||
+               ((ScpiParser::match_mnemonic(n[1], "FREQuency") &&
+                 ScpiParser::match_mnemonic(n[2], "CENTer")) ||
+                (ScpiParser::match_mnemonic(n[1], "POWer") &&
+                 ScpiParser::match_mnemonic(n[2], "LEVel")) ||
+                ((ScpiParser::match_mnemonic(n[1], "LOSS") ||
                   ScpiParser::match_mnemonic(n[1], "GAIN")) &&
                  ScpiParser::match_mnemonic(n[2], "EFFective")) ||
                 (ScpiParser::match_mnemonic(n[1], "PLAY") &&
@@ -120,12 +126,9 @@ namespace {
     if (!cmd.is_query || cmd.header_nodes.empty()) return false;
     const auto& n = cmd.header_nodes;
     if (n.size() == 1) {
-        return ScpiParser::match_mnemonic(n[0], "*IDN") ||
-               ScpiParser::match_mnemonic(n[0], "*OPC") ||
-               ScpiParser::match_mnemonic(n[0], "*STB") ||
-               ScpiParser::match_mnemonic(n[0], "*ESE") ||
-               ScpiParser::match_mnemonic(n[0], "*SRE") ||
-               ScpiParser::match_mnemonic(n[0], "*TST");
+        constexpr std::array<std::string_view, 6> kCommonQueries{
+            {"*IDN", "*OPC", "*STB", "*ESE", "*SRE", "*TST"}};
+        return cmd.args.empty() && match_any(n[0], kCommonQueries);
     }
     if (ScpiParser::match_mnemonic(n[0], "FETCh")) {
         if (n.size() == 3 && ScpiParser::match_mnemonic(n[1], "SPECtrum") &&
@@ -140,11 +143,8 @@ namespace {
     }
     if (is_read_only_sys_hw_route_cal(n) || is_read_only_vsa_vsg(n)) return true;
     if (auto mod = engine.standards().find_by_prefix(n[0])) {
-        if (n.size() == 2 && (ScpiParser::match_mnemonic(n[1], "MODE") ||
-                              ScpiParser::match_mnemonic(n[1], "STANdard") ||
-                              ScpiParser::match_mnemonic(n[1], "CONFig"))) {
-            return true;
-        }
+        constexpr std::array<std::string_view, 3> kStdLeaves{{"MODE", "STANdard", "CONFig"}};
+        if (n.size() == 2 && match_any(n[1], kStdLeaves)) return true;
         const std::span<const std::string> subnodes(n.data() + 1, n.size() - 1);
         return matches_scpi_param_rule(mod->scpi_param_rules(), subnodes);
     }
@@ -153,12 +153,12 @@ namespace {
 
 [[nodiscard]] std::string join_standard_prefixes(const StandardRegistry& reg) {
     const auto prefixes = reg.list_prefixes();
-    std::ostringstream oss;
+    std::string out;
     for (std::size_t i = 0; i < prefixes.size(); ++i) {
-        if (i > 0) oss << ',';
-        oss << prefixes[i];
+        if (i > 0) out.push_back(',');
+        out.append(prefixes[i]);
     }
-    return oss.str();
+    return out;
 }
 
 [[nodiscard]] std::string format_logger_status(const AsyncLogger& logger) {
@@ -189,6 +189,7 @@ void ScpiRouter::reset_all_contexts_global() {
     }
     for (auto& c : all_ctxs) {
         std::lock_guard<std::mutex> st_lock(c->state_mu);
+        ++c->tx_generation_seq;
         ++c->tx_stop_seq;
         c->vsg_cfg.playing = false;
         c->cal_vsg_cw_active = false;
@@ -211,6 +212,7 @@ void ScpiRouter::reset_isolated_context(InstContext& ctx) {
     std::vector<std::size_t> chs_to_stop;
     {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
+        ++ctx.tx_generation_seq;
         ++ctx.tx_stop_seq;
         auto add_unique = [&](const std::vector<std::size_t>& src) {
             for (std::size_t ch : src) {
@@ -223,6 +225,7 @@ void ScpiRouter::reset_isolated_context(InstContext& ctx) {
         add_unique(ctx.vsg_cfg.channels);
         add_unique(ctx.active_tx_channels);
 
+        ctx.fixture_id.clear();
         ctx.vsa_cfg = VsaConfig{};
         ctx.vsa_explicitly_modified = false;
         ctx.vsg_cfg = VsgConfig{};
@@ -239,8 +242,6 @@ void ScpiRouter::reset_isolated_context(InstContext& ctx) {
             ctx.vsa_cfg.channels = ctx.physical_channels;
             ctx.vsg_cfg.channels = ctx.physical_channels;
         }
-        ctx.vsa_cfg.fixture_id = ctx.fixture_id;
-        ctx.vsg_cfg.fixture_id = ctx.fixture_id;
         ctx.loaded_waveform.reset();
         ctx.last_results.clear();
         ctx.last_spectrum.reset();
@@ -257,12 +258,17 @@ bool ScpiRouter::handle_enable_register_cmd(InstContext& ctx,
                                             const ScpiCommand& cmd,
                                             bool is_ese,
                                             std::optional<std::string>& out) {
+    const char* name = is_ese ? "*ESE" : "*SRE";
     if (cmd.is_query) {
+        if (!cmd.args.empty()) {
+            push_error(ctx, -108, std::string("Parameter not allowed for ") + name + "?");
+            out = "ERROR";
+            return true;
+        }
         std::lock_guard<std::mutex> lock(ctx.err_mu);
         out = std::to_string(is_ese ? ctx.ese : ctx.sre);
         return true;
     }
-    const char* name = is_ese ? "*ESE" : "*SRE";
     if (cmd.args.empty()) {
         push_error(ctx, -109, std::string(name) + " requires <mask 0..255>");
         return true;
@@ -281,7 +287,8 @@ bool ScpiRouter::handle_enable_register_cmd(InstContext& ctx,
         if (is_ese) {
             ctx.ese = static_cast<std::uint8_t>(*mask);
         } else {
-            ctx.sre = static_cast<std::uint8_t>(*mask);
+            // IEEE 488.2 §11.3.2: bit 6 (0x40, MSS/RQS) of *SRE is unused and always masked to 0.
+            ctx.sre = static_cast<std::uint8_t>(*mask & 0xBFu);
         }
     }
     return true;
@@ -290,59 +297,64 @@ bool ScpiRouter::handle_enable_register_cmd(InstContext& ctx,
 bool ScpiRouter::handle_ieee488_common(InstContext& ctx,
                                        const ScpiCommand& cmd,
                                        std::optional<std::string>& out) {
-    if (match_leaf(cmd, 0, "*IDN") && cmd.is_query) {
-        const auto& caps = engine_.device().capabilities();
-        out = "Astrolabe," + caps.model_name + "," + caps.serial + ",1.0.0";
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*CLS") && !cmd.is_query) {
-        std::lock_guard<std::mutex> lock(ctx.err_mu);
-        ctx.error_queue.clear();
-        ctx.esr = 0;
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*RST") && !cmd.is_query) {
-        if (ctx.is_global) {
-            reset_all_contexts_global();
-        } else {
-            reset_isolated_context(ctx);
-        }
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*OPC")) {
-        if (cmd.is_query) {
-            out = "1";
-        } else {
-            std::lock_guard<std::mutex> lock(ctx.err_mu);
-            ctx.esr = static_cast<std::uint8_t>(ctx.esr | 0x01u);
-        }
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*WAI") && !cmd.is_query) return true;
-    if (match_leaf(cmd, 0, "*TST") && cmd.is_query) {
-        out = "0";
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*STB") && cmd.is_query) {
-        out = std::to_string(compute_status_byte(ctx));
-        return true;
-    }
-    if (match_leaf(cmd, 0, "*ESR") && cmd.is_query) {
-        std::lock_guard<std::mutex> lock(ctx.err_mu);
-        out = std::to_string(ctx.esr);
-        ctx.esr = 0;
-        return true;
+    if (cmd.header_nodes.size() != 1 || cmd.header_nodes[0].empty() ||
+        cmd.header_nodes[0][0] != '*') {
+        return false;
     }
     if (match_leaf(cmd, 0, "*ESE")) return handle_enable_register_cmd(ctx, cmd, true, out);
     if (match_leaf(cmd, 0, "*SRE")) return handle_enable_register_cmd(ctx, cmd, false, out);
-    return false;
+
+    const bool is_idn = cmd.is_query && match_leaf(cmd, 0, "*IDN");
+    const bool is_tst = cmd.is_query && match_leaf(cmd, 0, "*TST");
+    const bool is_stb = cmd.is_query && match_leaf(cmd, 0, "*STB");
+    const bool is_esr = cmd.is_query && match_leaf(cmd, 0, "*ESR");
+    const bool is_cls = !cmd.is_query && match_leaf(cmd, 0, "*CLS");
+    const bool is_rst = !cmd.is_query && match_leaf(cmd, 0, "*RST");
+    const bool is_wai = !cmd.is_query && match_leaf(cmd, 0, "*WAI");
+    const bool is_opc = match_leaf(cmd, 0, "*OPC");
+    if (!(is_idn || is_tst || is_stb || is_esr || is_cls || is_rst || is_wai || is_opc)) {
+        return false;
+    }
+    if (!cmd.args.empty()) {
+        push_error(ctx, -108, "Parameter not allowed for " + cmd.header_nodes[0]);
+        if (cmd.is_query) out = "ERROR";
+        return true;
+    }
+    if (is_idn) {
+        const auto& c = engine_.device().capabilities();
+        out = "Astrolabe," + c.model_name + "," + c.serial + ",1.0.0";
+    } else if (is_tst) {
+        out = "0";
+    } else if (is_stb) {
+        out = std::to_string(compute_status_byte(ctx));
+    } else if (is_esr) {
+        std::lock_guard<std::mutex> lock(ctx.err_mu);
+        out = std::to_string(ctx.esr);
+        ctx.esr = 0;
+    }
+    if (is_cls) {
+        {
+            std::lock_guard<std::mutex> lock(ctx.err_mu);
+            ctx.error_queue.clear();
+            ctx.esr = 0;
+        }
+        notify_change("errors", ctx.inst_id);
+    } else if (is_rst) {
+        ctx.is_global ? reset_all_contexts_global() : reset_isolated_context(ctx);
+    } else if (is_opc && cmd.is_query) {
+        out = "1";
+    } else if (is_opc) {
+        std::lock_guard<std::mutex> lock(ctx.err_mu);
+        ctx.esr = static_cast<std::uint8_t>(ctx.esr | 0x01u);
+    }
+    return true;
 }
 
 bool ScpiRouter::handle_system_log(InstContext& ctx,
                                    const ScpiCommand& cmd,
                                    std::optional<std::string>& out) {
     auto& logger = AsyncLogger::global();
-    if (match_leaf(cmd, 2, "STATe")) {
+    if (match_leaf(cmd, 1, "LOG") || match_leaf(cmd, 2, "STATe")) {
         if (cmd.is_query) {
             out = logger.is_enabled() ? "1" : "0";
             return true;
@@ -350,7 +362,7 @@ bool ScpiRouter::handle_system_log(InstContext& ctx,
         if (cmd.args.empty()) {
             push_error(ctx, -109, "SYST:LOG:STAT requires ON|OFF|1|0");
         } else if (const auto on = detail::parse_scpi_bool(cmd.args[0]); !on) {
-            push_error(ctx, -108, "Invalid boolean for SYST:LOG:STAT: " + cmd.args[0]);
+            push_error(ctx, -224, "Invalid boolean for SYST:LOG:STAT: " + cmd.args[0]);
         } else if (auto r = logger.set_enabled(*on); !r) {
             push_error(ctx, -200, r.error().message);
         }
@@ -366,7 +378,7 @@ bool ScpiRouter::handle_system_log(InstContext& ctx,
         } else if (auto lvl = AsyncLogger::parse_level(cmd.args[0])) {
             logger.set_level(*lvl);
         } else {
-            push_error(ctx, -222, lvl.error().message);
+            push_error(ctx, -224, lvl.error().message);
         }
         return true;
     }

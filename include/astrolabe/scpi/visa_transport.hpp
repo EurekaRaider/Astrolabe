@@ -3,6 +3,7 @@
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -39,10 +40,12 @@ public:
     void stop() override;
     [[nodiscard]] std::uint16_t bound_port() const noexcept override;
     [[nodiscard]] const std::string& bound_inst_id() const noexcept { return bound_inst_id_; }
+    void set_idle_timeout_ms(int timeout_ms) noexcept;
 
 private:
     ScpiRouter& router_;
     std::string bound_inst_id_;
+    std::atomic<int> idle_timeout_ms_{300000};
     std::unique_ptr<detail::ManagedTcpListener> listener_;
 };
 

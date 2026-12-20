@@ -1,9 +1,11 @@
 #include <astrolabe/dsp/rational_resampler.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/ca_combiner.hpp>
+#include <astrolabe/standards/3gpp/phy_common.hpp>
 #include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,36 +20,53 @@ namespace astrolabe::standards::threegpp {
 
 namespace {
 
-[[nodiscard]] std::size_t resolve_upsampled_active_len(const IdealBasebandWaveform& cc,
-                                                       std::size_t resampled_len,
-                                                       double wide_sample_rate_hz) noexcept {
-    if (resampled_len == 0) return 0;
-    const std::size_t raw_pkt =
-        (cc.packet_samples > 0 && cc.packet_samples <= cc.samples.size()) ? cc.packet_samples
-                                                                          : cc.samples.size();
-    if (raw_pkt >= cc.samples.size()) return resampled_len;
-    const double ratio =
-        (cc.sample_rate_hz > 0.0) ? (wide_sample_rate_hz / cc.sample_rate_hz) : 1.0;
-    const auto scaled = static_cast<std::size_t>(
-        std::max(1.0, std::round(static_cast<double>(raw_pkt) * ratio)));
-    return std::min(resampled_len, scaled);
+// 3GPP TS 38.101-1 Table 5.3.3-1 exact FR1 minimum guardband (MHz).
+[[nodiscard]] double nr_fr1_min_guardband_mhz(double bw_mhz, double scs_khz) noexcept {
+    const int bw_i = static_cast<int>(std::llround(bw_mhz));
+    const int scs_i = static_cast<int>(std::llround(scs_khz));
+    const double scs_mhz = std::max(0.015, scs_khz * 1e-3);
+    for (const auto& e : kNrFr1CanonicalRbTable) {
+        if (e.bw_mhz == bw_i && e.scs_khz == scs_i) {
+            return 0.5 * (bw_mhz - 12.0 * static_cast<double>(e.max_rb) * scs_mhz) - 0.5 * scs_mhz;
+        }
+    }
+    return 0.05 * bw_mhz;
 }
 
-[[nodiscard]] std::vector<ComplexF> tile_and_shift_carrier(std::span<const ComplexF> up_iq,
-                                                           std::size_t src_active_len,
-                                                           std::size_t dst_active_len,
-                                                           std::size_t total_len,
-                                                           double offset_hz,
-                                                           double wide_sample_rate_hz) {
-    std::vector<ComplexF> out(total_len, ComplexF{0.0f, 0.0f});
-    const std::size_t wrap_len = std::max<std::size_t>(1, std::min(src_active_len, up_iq.size()));
-    for (std::size_t i = 0; i < dst_active_len; ++i) {
-        out[i] = up_iq[i % wrap_len];
+[[nodiscard]] std::size_t native_active_samples(const IdealBasebandWaveform& cc) noexcept {
+    return (cc.packet_samples > 0 && cc.packet_samples <= cc.samples.size()) ? cc.packet_samples
+                                                                             : cc.samples.size();
+}
+
+// Tile shorter periodic carrier active slot at its native sample rate BEFORE polyphase resampling
+// so mixed-numerology wrap points (e.g. 0.5 ms 30 kHz + 1.0 ms 15 kHz) incur zero FIR transients.
+[[nodiscard]] Result<std::pair<std::vector<ComplexF>, std::size_t>>
+tile_and_resample_cc(const IdealBasebandWaveform& cc,
+                     double target_active_s,
+                     double target_idle_s,
+                     double wide_sample_rate_hz) {
+    const std::size_t act_native = std::max<std::size_t>(1, native_active_samples(cc));
+    const auto tiled_act_native = static_cast<std::size_t>(
+        std::max(1.0, std::round(target_active_s * cc.sample_rate_hz)));
+    const auto tiled_idle_native = static_cast<std::size_t>(
+        std::max(0.0, std::round(target_idle_s * cc.sample_rate_hz)));
+
+    std::vector<ComplexF> native_buf(tiled_act_native + tiled_idle_native, ComplexF{0.0f, 0.0f});
+    for (std::size_t i = 0; i < tiled_act_native; ++i) {
+        native_buf[i] = cc.samples[i % act_native];
     }
-    dsp::frequency_shift_inplace(
-        std::span<ComplexF>(out.data(), dst_active_len),
-        2.0 * std::numbers::pi * offset_hz / wide_sample_rate_hz, 0.0);
-    return out;
+    auto up = dsp::resample_iq(native_buf, cc.sample_rate_hz, wide_sample_rate_hz);
+    if (!up) return std::unexpected(up.error());
+    if (up->empty()) {
+        return make_error(ErrorCode::InvalidArgument, "Resampled 2CC waveform is empty");
+    }
+    const std::size_t up_act = (tiled_idle_native == 0)
+                                   ? up->size()
+                                   : std::min<std::size_t>(
+                                         up->size(),
+                                         static_cast<std::size_t>(std::max(
+                                             1.0, std::round(target_active_s * wide_sample_rate_hz))));
+    return std::make_pair(std::move(*up), up_act);
 }
 
 [[nodiscard]] ResourceBlockProfile merge_2cc_rb_profiles(const MeasurementResult& cc0,
@@ -138,6 +157,8 @@ void populate_2cc_metrics(const MeasurementResult& cc0,
         MetricEntry{"ACP_ADJ2", aclr.adj_upper_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_LOWER_DBC", aclr.utra1_lower_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_UPPER_DBC", aclr.utra1_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_LOWER_DBC", aclr.utra2_lower_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_UPPER_DBC", aclr.utra2_upper_dbc, "dBc"},
         MetricEntry{"MASK_PASS", sem.pass ? 1.0 : 0.0, ""},
         MetricEntry{"MASK_MARGIN", sem.worst_margin_db, "dB"},
         MetricEntry{"BLER_PCT", bler_pct, "%"},
@@ -169,10 +190,17 @@ double compute_lte_2cc_spacing_hz(double bw0_mhz, double bw1_mhz) noexcept {
 
 double compute_nr_fr1_2cc_spacing_hz(double bw0_mhz,
                                      double bw1_mhz,
-                                     double max_scs_khz) noexcept {
-    // 3GPP TS 38.101-1 §5.4.1.2: quantized to step = lcm(15 kHz, scs_max) => 15/30/60 kHz step.
-    const double step_mhz = std::max(0.015, max_scs_khz * 1e-3);
-    const double nominal_mhz = 0.5 * (bw0_mhz + bw1_mhz);
+                                     double max_scs_khz,
+                                     double scs0_khz,
+                                     double scs1_khz) noexcept {
+    // 3GPP TS 38.101-1 §5.4A.1: floor((BW0 + BW1 - 2 * |GB0 - GB1|) / (2 * step)) * step.
+    const double eff_scs0 = (scs0_khz > 0.0) ? scs0_khz : max_scs_khz;
+    const double eff_scs1 = (scs1_khz > 0.0) ? scs1_khz : max_scs_khz;
+    const double step_mhz = std::max(0.015, std::max({max_scs_khz, eff_scs0, eff_scs1}) * 1e-3);
+    const double gb_diff_mhz =
+        std::abs(nr_fr1_min_guardband_mhz(bw0_mhz, eff_scs0) -
+                 nr_fr1_min_guardband_mhz(bw1_mhz, eff_scs1));
+    const double nominal_mhz = std::max(step_mhz, 0.5 * (bw0_mhz + bw1_mhz - 2.0 * gb_diff_mhz));
     return std::floor(nominal_mhz / step_mhz + 1e-9) * step_mhz * 1e6;
 }
 
@@ -190,50 +218,48 @@ Result<IdealBasebandWaveform> combine_2cc_waveforms(const IdealBasebandWaveform&
                                                     double cc1_offset_hz,
                                                     double wide_sample_rate_hz,
                                                     double aggregated_bw_hz) {
-    if (cc0.samples.empty() || cc1.samples.empty() || !(wide_sample_rate_hz > 0.0)) {
+    if (cc0.samples.empty() || cc1.samples.empty() || !(cc0.sample_rate_hz > 0.0) ||
+        !(cc1.sample_rate_hz > 0.0) || !(wide_sample_rate_hz > 0.0)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid single-CC waveforms for 2CC combine");
     }
-    auto up0 = dsp::resample_iq(cc0.samples, cc0.sample_rate_hz, wide_sample_rate_hz);
+    const std::size_t act0_n = native_active_samples(cc0);
+    const std::size_t act1_n = native_active_samples(cc1);
+    const double dur_act_s = std::max(static_cast<double>(act0_n) / cc0.sample_rate_hz,
+                                      static_cast<double>(act1_n) / cc1.sample_rate_hz);
+    const double dur_idle_s =
+        std::max(static_cast<double>(cc0.samples.size() - act0_n) / cc0.sample_rate_hz,
+                 static_cast<double>(cc1.samples.size() - act1_n) / cc1.sample_rate_hz);
+
+    auto up0 = tile_and_resample_cc(cc0, dur_act_s, dur_idle_s, wide_sample_rate_hz);
     if (!up0) return std::unexpected(up0.error());
-    auto up1 = dsp::resample_iq(cc1.samples, cc1.sample_rate_hz, wide_sample_rate_hz);
+    auto up1 = tile_and_resample_cc(cc1, dur_act_s, dur_idle_s, wide_sample_rate_hz);
     if (!up1) return std::unexpected(up1.error());
-    if (up0->empty() || up1->empty()) {
-        return make_error(ErrorCode::InvalidArgument, "Resampled 2CC waveform is empty");
-    }
 
-    const std::size_t act0 = resolve_upsampled_active_len(cc0, up0->size(), wide_sample_rate_hz);
-    const std::size_t act1 = resolve_upsampled_active_len(cc1, up1->size(), wide_sample_rate_hz);
-    const std::size_t active_len = std::max<std::size_t>(1, std::max(act0, act1));
-    const std::size_t idle_len = std::max(up0->size() - act0, up1->size() - act1);
-    const std::size_t n_len = std::max(std::max(up0->size(), up1->size()), active_len + idle_len);
+    const std::size_t active_len = std::max<std::size_t>(1, std::min(up0->second, up1->second));
+    const std::size_t n_len = std::max(active_len, std::max(up0->first.size(), up1->first.size()));
+    up0->first.resize(n_len, ComplexF{0.0f, 0.0f});
+    up1->first.resize(n_len, ComplexF{0.0f, 0.0f});
+    dsp::frequency_shift_inplace(std::span<ComplexF>(up0->first.data(), active_len),
+                                 2.0 * std::numbers::pi * cc0_offset_hz / wide_sample_rate_hz, 0.0);
+    dsp::frequency_shift_inplace(std::span<ComplexF>(up1->first.data(), active_len),
+                                 2.0 * std::numbers::pi * cc1_offset_hz / wide_sample_rate_hz, 0.0);
 
-    // Tile shorter carrier's active samples (e.g. 0.5 ms 30 kHz SCS across 1.0 ms 15 kHz SCS)
-    // before frequency shifting so phase rotation remains strictly continuous across wrap points.
-    const auto sh0 = tile_and_shift_carrier(*up0, act0, active_len, n_len, cc0_offset_hz,
-                                            wide_sample_rate_hz);
-    const auto sh1 = tile_and_shift_carrier(*up1, act1, active_len, n_len, cc1_offset_hz,
-                                            wide_sample_rate_hz);
+    IdealBasebandWaveform wf{cc0.standard_name + "_2CC",
+                             cc0.description + " + " + cc1.description,
+                             wide_sample_rate_hz,
+                             aggregated_bw_hz,
+                             0.0,
+                             1,
+                             active_len,
+                             n_len - active_len,
+                             std::vector<ComplexF>(n_len)};
+    for (std::size_t i = 0; i < n_len; ++i) wf.samples[i] = up0->first[i] + up1->first[i];
 
-    IdealBasebandWaveform wf;
-    wf.standard_name = cc0.standard_name + "_2CC";
-    wf.description = cc0.description + " + " + cc1.description;
-    wf.sample_rate_hz = wide_sample_rate_hz;
-    wf.occupied_bw_hz = aggregated_bw_hz;
-    wf.num_channels = 1;
-    wf.packet_samples = active_len;
-    wf.idle_samples = n_len - active_len;
-    wf.samples.resize(n_len);
-    for (std::size_t i = 0; i < n_len; ++i) {
-        wf.samples[i] = sh0[i] + sh1[i];
-    }
-
-    const auto stats = dsp::compute_power_stats_mw(
-        std::span<const ComplexF>(wf.samples.data(), wf.packet_samples));
-    const float inv_rms =
-        (stats.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(stats.mean_mw)) : 1.0f;
+    const auto stats = dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples.data(), active_len));
+    const float inv_rms = (stats.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(stats.mean_mw)) : 1.0f;
     for (auto& s : wf.samples) s *= inv_rms;
-    const auto norm_stats = dsp::compute_power_stats_mw(
-        std::span<const ComplexF>(wf.samples.data(), wf.packet_samples));
+    const auto norm_stats =
+        dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples.data(), active_len));
     wf.papr_db =
         10.0 * std::log10(std::max(1.0, norm_stats.peak_mw / std::max(1e-12, norm_stats.mean_mw)));
     return wf;
@@ -308,7 +334,9 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
     tr_res->mask_segments = build_3gpp_sem_mask_overlay(
         *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, agg_sem_segments);
 
-    const bool aclr_ok = !aclr.available || (aclr.worst_adj_dbc <= aclr_limit_dbc);
+    const bool aclr_ok = (!aclr.available || (aclr.worst_adj_dbc <= aclr_limit_dbc)) &&
+                         (!aclr.utra1_available || (std::max(aclr.utra1_lower_dbc, aclr.utra1_upper_dbc) <= -33.0)) &&
+                         (!aclr.utra2_available || (std::max(aclr.utra2_lower_dbc, aclr.utra2_upper_dbc) <= -36.0));
     const double p0_dbm = metric_or_default(cc0, "POWER_RMS", p_rms_dbm - 3.0);
     const double p1_dbm = metric_or_default(cc1, "POWER_RMS", p_rms_dbm - 3.0);
 

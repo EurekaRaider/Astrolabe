@@ -1,15 +1,29 @@
 (() => {
   'use strict';
   const A = window.AstrolabeApp;
-  const { state, $, t, css, fmtFreq } = A;
+  const { state, $, t, fmtFreq } = A;
+  let cachedPaletteTheme = null;
+  let cachedPalette = Object.create(null);
+  function css(name) {
+    if (cachedPaletteTheme !== state.theme) {
+      cachedPaletteTheme = state.theme;
+      cachedPalette = Object.create(null);
+    }
+    if (!cachedPalette[name]) cachedPalette[name] = A.css(name);
+    return cachedPalette[name];
+  }
 
   // ==================== HIGH-PERFORMANCE CANVAS RENDERERS ====================
   function prepCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 80 || rect.height < 50) return null;
-    canvas.width = Math.round(rect.width * dpr);
-    canvas.height = Math.round(rect.height * dpr);
+    const targetW = Math.round(rect.width * dpr);
+    const targetH = Math.round(rect.height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return { ctx, w: rect.width, h: rect.height };
@@ -153,11 +167,19 @@
   }
 
   const offConst = document.createElement('canvas');
+  let cachedConstImg = null;
+  let cachedConstGrid = 0;
   function drawConstellationDensity(ctx, cd, ox, oy, size, pass) {
     const g = cd.gridSize;
     if (offConst.width !== g || offConst.height !== g) { offConst.width = g; offConst.height = g; }
     const octx = offConst.getContext('2d');
-    const img = octx.createImageData(g, g);
+    if (!cachedConstImg || cachedConstGrid !== g) {
+      cachedConstImg = octx.createImageData(g, g);
+      cachedConstGrid = g;
+    } else {
+      cachedConstImg.data.fill(0);
+    }
+    const img = cachedConstImg;
     const data = img.data;
     const logMax = Math.log1p(cd.maxCell);
     const isDark = state.theme === 'dark';

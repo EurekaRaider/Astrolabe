@@ -158,19 +158,18 @@ private:
     std::vector<CacheEntry> entries_;
 };
 
-[[nodiscard]] ComplexF eval_interior_dot(const float* src,
-                                         const float* row0,
-                                         const float* row1,
-                                         float mu,
-                                         int taps_per_phase) noexcept {
-    float acc_re = 0.0f;
-    float acc_im = 0.0f;
-    int k = 0;
-
 #if defined(ASTROLABE_RESAMP_NEON)
+[[nodiscard]] int eval_interior_simd(const float* src,
+                                     const float* row0,
+                                     const float* row1,
+                                     float mu,
+                                     int taps_per_phase,
+                                     float& acc_re,
+                                     float& acc_im) noexcept {
     float32x4_t vre = vdupq_n_f32(0.0f);
     float32x4_t vim = vdupq_n_f32(0.0f);
     const float32x4_t vmu = vdupq_n_f32(mu);
+    int k = 0;
     for (; k + 4 <= taps_per_phase; k += 4) {
         const float32x4_t r0 = vld1q_f32(row0 + k);
         const float32x4_t r1 = vld1q_f32(row1 + k);
@@ -181,10 +180,20 @@ private:
     }
     acc_re = vaddvq_f32(vre);
     acc_im = vaddvq_f32(vim);
+    return k;
+}
 #elif defined(ASTROLABE_RESAMP_AVX2)
+[[nodiscard]] int eval_interior_simd(const float* src,
+                                     const float* row0,
+                                     const float* row1,
+                                     float mu,
+                                     int taps_per_phase,
+                                     float& acc_re,
+                                     float& acc_im) noexcept {
     __m256 vacc = _mm256_setzero_ps();
     const __m128 vmu = _mm_set1_ps(mu);
     const __m256i vperm = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
+    int k = 0;
     for (; k + 4 <= taps_per_phase; k += 4) {
         const __m128 r0 = _mm_loadu_ps(row0 + k);
         const __m128 r1 = _mm_loadu_ps(row1 + k);
@@ -197,8 +206,18 @@ private:
     _mm256_store_ps(tmp, vacc);
     acc_re = tmp[0] + tmp[2] + tmp[4] + tmp[6];
     acc_im = tmp[1] + tmp[3] + tmp[5] + tmp[7];
+    return k;
+}
 #else
+[[nodiscard]] int eval_interior_simd(const float* src,
+                                     const float* row0,
+                                     const float* row1,
+                                     float mu,
+                                     int taps_per_phase,
+                                     float& acc_re,
+                                     float& acc_im) noexcept {
     float re0 = 0.0f, im0 = 0.0f, re1 = 0.0f, im1 = 0.0f;
+    int k = 0;
     for (; k + 2 <= taps_per_phase; k += 2) {
         const float h0 = row0[k] + mu * (row1[k] - row0[k]);
         const float h1 = row0[k + 1] + mu * (row1[k + 1] - row0[k + 1]);
@@ -209,9 +228,19 @@ private:
     }
     acc_re = re0 + re1;
     acc_im = im0 + im1;
+    return k;
+}
 #endif
 
-    for (; k < taps_per_phase; ++k) {
+[[nodiscard]] ComplexF eval_interior_dot(const float* src,
+                                         const float* row0,
+                                         const float* row1,
+                                         float mu,
+                                         int taps_per_phase) noexcept {
+    float acc_re = 0.0f;
+    float acc_im = 0.0f;
+    for (int k = eval_interior_simd(src, row0, row1, mu, taps_per_phase, acc_re, acc_im);
+         k < taps_per_phase; ++k) {
         const float h = row0[k] + mu * (row1[k] - row0[k]);
         acc_re += src[2 * k] * h;
         acc_im += src[2 * k + 1] * h;
@@ -240,16 +269,20 @@ private:
         return eval_interior_dot(src, row0, row1, mu, taps_per_phase);
     }
 
+    // Renormalize by active tap weight sum at burst boundaries so edges suffer zero amplitude droop.
     float acc_re = 0.0f;
     float acc_im = 0.0f;
+    float wsum = 0.0f;
     for (int k = 0; k < taps_per_phase; ++k) {
         const std::int64_t idx = first_idx + static_cast<std::int64_t>(k);
         if (idx < 0 || idx >= n_in) continue;
         const float h = row0[k] + mu * (row1[k] - row0[k]);
         acc_re += in[static_cast<std::size_t>(idx)].real() * h;
         acc_im += in[static_cast<std::size_t>(idx)].imag() * h;
+        wsum += h;
     }
-    return ComplexF(acc_re, acc_im);
+    const float inv_w = (std::abs(wsum) > 1e-6f) ? (1.0f / wsum) : 1.0f;
+    return ComplexF(acc_re * inv_w, acc_im * inv_w);
 }
 
 } // namespace

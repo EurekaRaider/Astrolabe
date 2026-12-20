@@ -2,6 +2,7 @@
 
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/dsp/fft.hpp>
+#include <astrolabe/standards/3gpp/modulation_llr.hpp>
 #include <astrolabe/standards/3gpp/ofdm_grid.hpp>
 
 #include <cstddef>
@@ -39,6 +40,8 @@ struct AclrSpec {
 
 struct AclrResult {
     bool available{false};
+    bool utra1_available{false};
+    bool utra2_available{false};
     double carrier_power_dbm{-120.0};
     double adj_lower_dbc{-80.0};
     double adj_upper_dbc{-80.0};
@@ -47,6 +50,7 @@ struct AclrResult {
     double utra2_lower_dbc{-80.0};
     double utra2_upper_dbc{-80.0};
     double worst_adj_dbc{-80.0};
+    double worst_utra_dbc{-80.0};
 };
 
 // Evaluate 3GPP Adjacent Channel Leakage Ratio (E-UTRA/NR adjacent + UTRA1/UTRA2) when the
@@ -101,11 +105,17 @@ struct InBandEmissionResult {
     double max_unalloc_rb_dbc{-80.0};
 };
 
-// Evaluate 3GPP TS 36.521-1 §6.5.2.3 / TS 38.521-1 §6.4.2.3 In-Band Emissions for partial-RB
-// allocations across unallocated RBs (general curve -25/-30 dBc + IQ image -25/-28 dBc + DC).
-[[nodiscard]] InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
-                                                             std::size_t alloc_rb_start,
-                                                             std::size_t alloc_rb_count) noexcept;
+// Evaluate 3GPP TS 36.101 §6.5.2.3 / TS 38.101-1 Table 6.4.2.3-1 In-Band Emissions for partial-RB
+// allocations across unallocated RBs (general EVM/RB curve + IQ image -25/-28 dBc + DC leakage).
+[[nodiscard]] InBandEmissionResult evaluate_inband_emissions(
+    const ResourceGrid& grid,
+    std::size_t alloc_rb_start,
+    std::size_t alloc_rb_count,
+    ModScheme mod = ModScheme::Qam64,
+    double evm_limit_pct = 8.0,
+    bool null_dc_subcarrier = false,
+    std::span<const std::size_t> active_symbols = {},
+    double carrier_power_dbm = 0.0) noexcept;
 
 struct TddOnOffMaskResult {
     bool is_bursty{false};
@@ -115,9 +125,11 @@ struct TddOnOffMaskResult {
     double off_limit_dbm{-50.0};
 };
 
-// Evaluate 3GPP TDD Transmit ON/OFF Time Mask (active ON power vs OFF period power <= -50 dBm).
+// Evaluate 3GPP TDD Transmit ON/OFF Time Mask (active ON power vs OFF period power <= -50 dBm,
+// excluding `ramp_exclusion_us` transient guard around ON burst edges).
 [[nodiscard]] TddOnOffMaskResult evaluate_tdd_on_off_mask(std::span<const ComplexF> iq,
                                                           double sample_rate_hz,
-                                                          double off_limit_dbm = -50.0) noexcept;
+                                                          double off_limit_dbm = -50.0,
+                                                          double ramp_exclusion_us = 20.0) noexcept;
 
 } // namespace astrolabe::standards::threegpp

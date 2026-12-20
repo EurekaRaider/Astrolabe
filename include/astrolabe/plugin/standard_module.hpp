@@ -1,5 +1,6 @@
 #pragma once
 
+#include <astrolabe/core/rf_config.hpp>
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/plugin/scpi_param_rule.hpp>
@@ -45,6 +46,9 @@ public:
     // O(1) capability query avoiding transient generator/FFT allocation on status endpoints.
     [[nodiscard]] virtual bool supports_waveform_generation() const noexcept { return true; }
 
+    // True only for external C-ABI shared-library plugins loaded dynamically at runtime.
+    [[nodiscard]] virtual bool is_external_plugin() const noexcept { return false; }
+
     // Declare signal-side characteristics (PAPR, occupied BW, min SNR, EVM floor requirement)
     // so HostEngine can verify hardware dynamic-range compatibility without coupling!
     [[nodiscard]] virtual SignalCharacteristics signal_characteristics(
@@ -52,7 +56,8 @@ public:
         const ParameterMap& /*params*/) const {
         return SignalCharacteristics{
             .papr_db = 0.0,
-            .occupied_bw_hz = vsa.bandwidth_hz > 0.0 ? vsa.bandwidth_hz : 1e6,
+            .occupied_bw_hz =
+                (std::isfinite(vsa.bandwidth_hz) && vsa.bandwidth_hz > 0.0) ? vsa.bandwidth_hz : 1e6,
             .min_required_snr_db = 10.0,
             .required_evm_floor_db = -20.0,
         };
@@ -89,14 +94,15 @@ public:
     }
 
     void merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
-        if (const auto ca_it = incoming.find("ca"); ca_it != incoming.end()) {
-            merge_param_entry(dst, ca_it->first, ca_it->second);
-        }
-        if (const auto pr_it = incoming.find("preset"); pr_it != incoming.end()) {
-            merge_param_entry(dst, pr_it->first, pr_it->second);
+        for (const auto& [k, v] : incoming) {
+            if (to_lower(trim(k)) == "ca") merge_param_entry(dst, k, v);
         }
         for (const auto& [k, v] : incoming) {
-            if (k == "ca" || k == "preset") continue;
+            if (to_lower(trim(k)) == "preset") merge_param_entry(dst, k, v);
+        }
+        for (const auto& [k, v] : incoming) {
+            const std::string kl = to_lower(trim(k));
+            if (kl == "ca" || kl == "preset") continue;
             merge_param_entry(dst, k, v);
         }
     }
@@ -150,7 +156,7 @@ public:
 private:
     mutable std::mutex mu_; // Guards modules_ and loaded_handles_.
     std::unordered_map<std::string, std::shared_ptr<IStandardModule>> modules_;
-    std::vector<std::shared_ptr<void>> loaded_handles_;
+    std::unordered_map<std::string, std::shared_ptr<void>> loaded_handles_;
 };
 
 } // namespace astrolabe

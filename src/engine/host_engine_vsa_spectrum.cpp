@@ -75,17 +75,31 @@ namespace {
     return boosted_cfg;
 }
 
-} // namespace
+[[nodiscard]] Result<void> verify_stitch_segment_saturation(const CalibratedIqBurst& burst,
+                                                            double seg_center_freq_hz) {
+    if (!burst.meta.is_saturated) return {};
+    const auto pwr = dsp::compute_power_stats_mw(burst.channel_view(0));
+    const double mean_dbm =
+        (pwr.mean_mw > 1e-20) ? (10.0 * std::log10(pwr.mean_mw)) : -200.0;
+    const double ch0_loss_db = !burst.meta.channel_fixture_loss_db.empty()
+                                   ? burst.meta.channel_fixture_loss_db[0]
+                                   : burst.meta.applied_fixture_loss_db;
+    // Compare at the SDR RF connector plane (subtracting DUT fixture path loss).
+    if ((mean_dbm - ch0_loss_db) > burst.meta.adc_full_scale_dbm - 2.0) {
+        return make_error(
+            ErrorCode::DynamicRangeOverload,
+            "Signal overdriven (dynamic range overload): stitched spectrum segment at " +
+                engine_detail::fmt_db(seg_center_freq_hz / 1e6) +
+                " MHz saturated ADC; raise VSA:REFL or lower VSA:GAIN");
+    }
+    return {};
+}
 
-Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
-    const VsaConfig& base_cfg,
-    double center_freq_hz,
-    double total_span_hz,
-    double rbw_hz,
-    const std::optional<double>& loss_override_db,
-    double* primary_hw_gain_db_out) {
-    const auto& caps = device_->capabilities();
-
+[[nodiscard]] Result<void> validate_stitch_span_bounds(const VsaConfig& base_cfg,
+                                                       const HardwareCapabilities& caps,
+                                                       double center_freq_hz,
+                                                       double total_span_hz,
+                                                       const std::optional<double>& loss_override_db) {
     if (loss_override_db && !std::isfinite(*loss_override_db)) {
         return make_error(ErrorCode::InvalidArgument, "Non-finite stitched spectrum loss override");
     }
@@ -100,71 +114,95 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
                           "Requested spectrum span exceeds single-shot usable bandwidth and "
                           "VSA:MASK:STITCH is OFF");
     }
+    return {};
+}
 
+[[nodiscard]] Result<void> maybe_replan_for_coerced_rate(
+    const HardwareCapabilities& caps,
+    double center_freq_hz,
+    double total_span_hz,
+    double rbw_hz,
+    dsp::SpectrumSegmentPlan& plan,
+    bool& out_need_recapture,
+    const CalibratedIqBurst& burst0) {
+    out_need_recapture = false;
+    const double act_fs = burst0.meta.sample_rate_hz;
+    if (!(act_fs > 0.0) || std::abs(act_fs - plan.segments[0].sample_rate_hz) <= 1.0) return {};
+    auto coerced = dsp::SegmentedSpectrumStitcher::plan_segments(
+        center_freq_hz, total_span_hz, std::min(caps.usable_flat_bw_hz, act_fs * 0.8), act_fs,
+        rbw_hz);
+    if (!coerced) return std::unexpected(coerced.error());
+    out_need_recapture =
+        std::abs(coerced->segments[0].center_freq_hz - plan.segments[0].center_freq_hz) > 1.0 ||
+        burst0.meta.samples_per_channel < coerced->fft_size;
+    plan = std::move(*coerced);
+    return {};
+}
+
+} // namespace
+
+Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
+    const VsaConfig& base_cfg,
+    double center_freq_hz,
+    double total_span_hz,
+    double rbw_hz,
+    const std::optional<double>& loss_override_db,
+    double* primary_hw_gain_db_out) {
+    const auto& caps = device_->capabilities();
+    if (auto ok = validate_stitch_span_bounds(base_cfg, caps, center_freq_hz, total_span_hz,
+                                              loss_override_db);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
     auto plan_res = dsp::SegmentedSpectrumStitcher::plan_segments(
         center_freq_hz, total_span_hz, caps.usable_flat_bw_hz, caps.max_sample_rate_hz, rbw_hz);
-    if (!plan_res) {
-        return std::unexpected(plan_res.error());
-    }
+    if (!plan_res) return std::unexpected(plan_res.error());
 
     const std::size_t primary_ch = base_cfg.channels.empty() ? 0 : base_cfg.channels[0];
     auto fft = dsp::create_default_fft_backend();
     std::vector<dsp::SegmentPsd> seg_psds;
-    seg_psds.reserve(plan_res->segments.size());
+    double best_dist_hz = std::numeric_limits<double>::infinity();
+    double selected_gain_db = 0.0;
 
-    double best_center_dist_hz = std::numeric_limits<double>::infinity();
-    double selected_hw_gain_db = 0.0;
-
-    for (const auto& seg : plan_res->segments) {
-        const VsaConfig unboosted_cfg = build_segment_vsa_config(
-            base_cfg, caps, seg, plan_res->fft_size, primary_ch, loss_override_db);
-        const bool use_shoulder_boost = base_cfg.mask_auto_gain && seg.is_outer_shoulder;
-        const VsaConfig active_cfg =
-            use_shoulder_boost
-                ? apply_outer_shoulder_auto_gain(unboosted_cfg, base_cfg, caps, *device_, primary_ch)
-                : unboosted_cfg;
-
-        auto burst_res = capture_calibrated_burst_arbitrated(active_cfg);
-        if (!burst_res) {
-            return std::unexpected(burst_res.error());
-        }
-        if (burst_res->meta.is_saturated && use_shoulder_boost) {
-            burst_res = capture_calibrated_burst_arbitrated(unboosted_cfg);
-            if (!burst_res) {
-                return std::unexpected(burst_res.error());
+    for (std::size_t i = 0; i < plan_res->segments.size(); ++i) {
+        const auto& s0 = plan_res->segments[i];
+        const VsaConfig unboost = build_segment_vsa_config(
+            base_cfg, caps, s0, plan_res->fft_size, primary_ch, loss_override_db);
+        const bool boost = base_cfg.mask_auto_gain && s0.is_outer_shoulder;
+        auto burst = capture_calibrated_burst_arbitrated(
+            boost ? apply_outer_shoulder_auto_gain(unboost, base_cfg, caps, *device_, primary_ch)
+                  : unboost);
+        if (burst && burst->meta.is_saturated && boost) burst = capture_calibrated_burst_arbitrated(unboost);
+        if (!burst) return std::unexpected(burst.error());
+        bool recap = false;
+        if (i == 0) {
+            if (auto r = maybe_replan_for_coerced_rate(caps, center_freq_hz, total_span_hz, rbw_hz,
+                                                       *plan_res, recap, *burst);
+                !r) {
+                return std::unexpected(r.error());
+            }
+            if (recap) {
+                burst = capture_calibrated_burst_arbitrated(build_segment_vsa_config(
+                    base_cfg, caps, plan_res->segments[0], plan_res->fft_size, primary_ch,
+                    loss_override_db));
+                if (!burst) return std::unexpected(burst.error());
             }
         }
-        if (burst_res->meta.is_saturated) {
-            const auto pwr = dsp::compute_power_stats_mw(burst_res->channel_view(0));
-            const double mean_dbm =
-                (pwr.mean_mw > 1e-20) ? (10.0 * std::log10(pwr.mean_mw)) : -200.0;
-            if (mean_dbm > burst_res->meta.adc_full_scale_dbm - 2.0) {
-                return make_error(
-                    ErrorCode::DynamicRangeOverload,
-                    "Signal overdriven (dynamic range overload): stitched spectrum segment at " +
-                        engine_detail::fmt_db(seg.center_freq_hz / 1e6) +
-                        " MHz saturated ADC; raise VSA:REFL or lower VSA:GAIN");
-            }
+        const auto& seg = plan_res->segments[i];
+        if (auto sat = verify_stitch_segment_saturation(*burst, seg.center_freq_hz); !sat) {
+            return std::unexpected(sat.error());
         }
-
-        const double dist_hz = std::abs(seg.center_freq_hz - center_freq_hz);
-        if (dist_hz + 1e-3 < best_center_dist_hz) {
-            best_center_dist_hz = dist_hz;
-            selected_hw_gain_db = burst_res->meta.hw_gain_db;
+        if (std::abs(seg.center_freq_hz - center_freq_hz) + 1e-3 < best_dist_hz) {
+            best_dist_hz = std::abs(seg.center_freq_hz - center_freq_hz);
+            selected_gain_db = burst->meta.hw_gain_db;
         }
-
-        auto psd_res = dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
-            burst_res->channel_view(0), seg.center_freq_hz, burst_res->meta.sample_rate_hz,
+        auto psd = dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
+            burst->channel_view(0), seg.center_freq_hz, burst->meta.sample_rate_hz,
             plan_res->fft_size, *fft);
-        if (!psd_res) {
-            return std::unexpected(psd_res.error());
-        }
-        seg_psds.push_back(std::move(*psd_res));
+        if (!psd) return std::unexpected(psd.error());
+        seg_psds.push_back(std::move(*psd));
     }
-
-    if (primary_hw_gain_db_out) {
-        *primary_hw_gain_db_out = selected_hw_gain_db;
-    }
+    if (primary_hw_gain_db_out) *primary_hw_gain_db_out = selected_gain_db;
     return dsp::SegmentedSpectrumStitcher::stitch(*plan_res, seg_psds);
 }
 

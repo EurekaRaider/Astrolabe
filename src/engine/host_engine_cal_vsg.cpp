@@ -208,61 +208,37 @@ Result<VsgCalMeasureReport> HostEngine::calibrate_vsg_measure_with_config(
     double sa_measured_dbm,
     std::optional<double> ext_loss_override_db,
     std::optional<double> hw_gain_override_db) {
-    if (!std::isfinite(sa_measured_dbm)) {
+    if (!std::isfinite(sa_measured_dbm) || (ext_loss_override_db && !std::isfinite(*ext_loss_override_db)) ||
+        !std::isfinite(cfg.power_dbm)) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Non-finite external spectrum analyzer power reading");
-    }
-    if (ext_loss_override_db && !std::isfinite(*ext_loss_override_db)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite external calibration loss");
+                          "Non-finite VSG calibration power reading, target power, or external loss");
     }
     const auto& caps = device_->capabilities();
-    if (!std::isfinite(cfg.center_freq_hz) || cfg.center_freq_hz < caps.min_freq_hz ||
-        cfg.center_freq_hz > caps.max_freq_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "VSG frequency outside " + caps.model_name + " range");
-    }
-    if (!std::isfinite(cfg.power_dbm)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite VSG target power");
-    }
     const std::size_t phys_ch = cfg.channels.empty() ? 0 : cfg.channels[0];
-    if (phys_ch >= caps.num_tx_channels) {
+    if (!std::isfinite(cfg.center_freq_hz) || cfg.center_freq_hz < caps.min_freq_hz ||
+        cfg.center_freq_hz > caps.max_freq_hz || phys_ch >= caps.num_tx_channels) {
         return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Invalid VSG channel index for " + caps.model_name);
+                          "VSG frequency or channel outside " + caps.model_name + " range");
     }
-
     auto resolved = resolve_vsg_cal_gain_and_target(*device_, cfg, hw_gain_override_db);
-    if (!resolved) {
-        return std::unexpected(resolved.error());
-    }
+    if (!resolved) return std::unexpected(resolved.error());
 
     const double ext_loss_db = effective_cal_vsg_loss_db_for(cfg, ext_loss_override_db);
     const double port_actual_dbm = sa_measured_dbm + ext_loss_db;
     const double offset_db = resolved->target_power_dbm - port_actual_dbm;
-
-    CalibrationPoint pt;
-    pt.type = CalEntryType::TxPower;
-    pt.channel = phys_ch;
-    pt.freq_hz = cfg.center_freq_hz;
-    pt.gain_db = resolved->gain_db;
-    pt.reference_value = resolved->target_power_dbm;
-    pt.measured_value = port_actual_dbm;
+    const CalibrationPoint pt{.type = CalEntryType::TxPower,
+                              .channel = phys_ch,
+                              .freq_hz = cfg.center_freq_hz,
+                              .gain_db = resolved->gain_db,
+                              .reference_value = resolved->target_power_dbm,
+                              .measured_value = port_actual_dbm};
     auto rec_st = record_calibration_point_with_status(pt);
-    if (!rec_st) {
-        return std::unexpected(rec_st.error());
-    }
+    if (!rec_st) return std::unexpected(rec_st.error());
 
-    return VsgCalMeasureReport{
-        phys_ch,
-        cfg.center_freq_hz,
-        resolved->gain_db,
-        resolved->target_power_dbm,
-        ext_loss_db,
-        sa_measured_dbm,
-        port_actual_dbm,
-        offset_db,
-        rec_st->gain_saturated,
-        rec_st->max_linear_gain_db,
-    };
+    return VsgCalMeasureReport{phys_ch, cfg.center_freq_hz, resolved->gain_db,
+                               resolved->target_power_dbm, ext_loss_db, sa_measured_dbm,
+                               port_actual_dbm, offset_db, rec_st->gain_saturated,
+                               rec_st->max_linear_gain_db};
 }
 
 Result<VsgCalMeasureReport> HostEngine::calibrate_vsg_measure(

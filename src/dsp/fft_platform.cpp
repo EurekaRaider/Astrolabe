@@ -30,6 +30,7 @@ static_assert(sizeof(ComplexF) == sizeof(fftwf_complex),
               "ComplexF layout must match fftwf_complex for memcpy fast path");
 
 constexpr std::size_t kMaxFftwCachedPlans = 64;
+constexpr std::size_t kMaxRetainedFftwScratch = 262144; // ~4 MB per thread cap
 
 [[nodiscard]] std::mutex& fftw_planner_mutex() {
     static std::mutex mu;
@@ -59,18 +60,21 @@ struct FftwPlanEntry {
     std::shared_ptr<const FftwPlanHandle> handle;
 };
 
-void insert_bounded_fftw_plan(std::vector<FftwPlanEntry>& entries,
-                              std::uint64_t& tick,
-                              std::uint64_t key,
-                              std::shared_ptr<const FftwPlanHandle> handle) {
+[[nodiscard]] std::shared_ptr<const FftwPlanHandle> insert_bounded_fftw_plan(
+    std::vector<FftwPlanEntry>& entries,
+    std::uint64_t& tick,
+    std::uint64_t key,
+    std::shared_ptr<const FftwPlanHandle> handle) {
     if (entries.size() < kMaxFftwCachedPlans) {
         entries.push_back(FftwPlanEntry{key, ++tick, std::move(handle)});
-        return;
+        return nullptr;
     }
     auto lru_it = std::min_element(
         entries.begin(), entries.end(),
         [](const FftwPlanEntry& a, const FftwPlanEntry& b) { return a.last_tick < b.last_tick; });
+    auto evicted = std::move(lru_it->handle);
     *lru_it = FftwPlanEntry{key, ++tick, std::move(handle)};
+    return evicted;
 }
 
 // Process-wide thread-safe FFTW3 single-precision plan registry (capped at 64 entries).
@@ -86,32 +90,39 @@ public:
             return nullptr;
         }
         const std::uint64_t key = (static_cast<std::uint64_t>(n) << 1) | (invert ? 1ULL : 0ULL);
-        std::lock_guard<std::mutex> lock(fftw_planner_mutex());
-        for (auto& entry : entries_) {
-            if (entry.key == key) {
-                entry.last_tick = ++tick_;
-                return entry.handle;
+        // Destroy any evicted FftwPlanHandle outside fftw_planner_mutex() so ~FftwPlanHandle()
+        // never re-locks fftw_planner_mutex() on the same thread.
+        std::shared_ptr<const FftwPlanHandle> evicted;
+        std::shared_ptr<const FftwPlanHandle> handle;
+        {
+            std::lock_guard<std::mutex> lock(fftw_planner_mutex());
+            for (auto& entry : entries_) {
+                if (entry.key == key) {
+                    entry.last_tick = ++tick_;
+                    return entry.handle;
+                }
             }
-        }
 
-        auto* tmp_in = static_cast<fftwf_complex*>(fftwf_malloc(sizeof(fftwf_complex) * n));
-        auto* tmp_out = static_cast<fftwf_complex*>(fftwf_malloc(sizeof(fftwf_complex) * n));
-        if (!tmp_in || !tmp_out) {
-            if (tmp_in) fftwf_free(tmp_in);
-            if (tmp_out) fftwf_free(tmp_out);
-            return nullptr;
-        }
-        fftwf_plan raw_plan = fftwf_plan_dft_1d(
-            static_cast<int>(n), tmp_in, tmp_out,
-            invert ? FFTW_BACKWARD : FFTW_FORWARD, FFTW_ESTIMATE);
-        fftwf_free(tmp_in);
-        fftwf_free(tmp_out);
-        if (!raw_plan) {
-            return nullptr;
-        }
+            auto* tmp_in = static_cast<fftwf_complex*>(fftwf_malloc(sizeof(fftwf_complex) * n));
+            auto* tmp_out = static_cast<fftwf_complex*>(fftwf_malloc(sizeof(fftwf_complex) * n));
+            if (!tmp_in || !tmp_out) {
+                if (tmp_in) fftwf_free(tmp_in);
+                if (tmp_out) fftwf_free(tmp_out);
+                return nullptr;
+            }
+            fftwf_plan raw_plan = fftwf_plan_dft_1d(
+                static_cast<int>(n), tmp_in, tmp_out,
+                invert ? FFTW_BACKWARD : FFTW_FORWARD, FFTW_ESTIMATE);
+            fftwf_free(tmp_in);
+            fftwf_free(tmp_out);
+            if (!raw_plan) {
+                return nullptr;
+            }
 
-        auto handle = std::make_shared<const FftwPlanHandle>(raw_plan);
-        insert_bounded_fftw_plan(entries_, tick_, key, handle);
+            handle = std::make_shared<const FftwPlanHandle>(raw_plan);
+            evicted = insert_bounded_fftw_plan(entries_, tick_, key, handle);
+        }
+        (void)evicted;
         return handle;
     }
 
@@ -182,7 +193,7 @@ struct FftwAlignedScratch {
     }
     auto handle = GlobalFftwPlanRegistry::instance().get_or_create(n, invert);
     if (handle) {
-        insert_bounded_fftw_plan(tl_plans.entries, tl_plans.tick, key, handle);
+        (void)insert_bounded_fftw_plan(tl_plans.entries, tl_plans.tick, key, handle);
     }
     return handle;
 }
@@ -220,19 +231,21 @@ private:
         }
 
         thread_local FftwAlignedScratch tl_scratch;
-        if (!tl_scratch.ensure(n)) {
+        FftwAlignedScratch scoped_scratch;
+        auto& scratch = (n <= kMaxRetainedFftwScratch) ? tl_scratch : scoped_scratch;
+        if (!scratch.ensure(n)) {
             return make_error(ErrorCode::OutOfMemory, "FFTW3 aligned buffer allocation failed");
         }
 
-        std::memcpy(tl_scratch.in, in.data(), n * sizeof(ComplexF));
-        fftwf_execute_dft(handle->plan, tl_scratch.in, tl_scratch.out);
+        std::memcpy(scratch.in, in.data(), n * sizeof(ComplexF));
+        fftwf_execute_dft(handle->plan, scratch.in, scratch.out);
 
         if (!invert) {
-            std::memcpy(out.data(), tl_scratch.out, n * sizeof(ComplexF));
+            std::memcpy(out.data(), scratch.out, n * sizeof(ComplexF));
             return {};
         }
         const float inv_n = 1.0f / static_cast<float>(n);
-        const auto* raw_out = reinterpret_cast<const float*>(tl_scratch.out);
+        const auto* raw_out = reinterpret_cast<const float*>(scratch.out);
         auto* dst = reinterpret_cast<float*>(out.data());
         for (std::size_t i = 0; i < 2 * n; ++i) {
             dst[i] = raw_out[i] * inv_n;
@@ -335,22 +348,27 @@ private:
             return fft_detail::native_fft_transform(in, out, invert);
         }
 
-        thread_local std::vector<float> realp;
-        thread_local std::vector<float> imagp;
+        thread_local std::vector<float> tl_realp;
+        thread_local std::vector<float> tl_imagp;
+        std::vector<float> scoped_realp;
+        std::vector<float> scoped_imagp;
+        constexpr std::size_t kMaxRetainedVdspScratch = 262144;
+        auto& realp = (n <= kMaxRetainedVdspScratch) ? tl_realp : scoped_realp;
+        auto& imagp = (n <= kMaxRetainedVdspScratch) ? tl_imagp : scoped_imagp;
         realp.resize(n);
         imagp.resize(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            realp[i] = in[i].real();
-            imagp[i] = in[i].imag();
-        }
 
         DSPSplitComplex split{realp.data(), imagp.data()};
+        vDSP_ctoz(reinterpret_cast<const DSPComplex*>(in.data()), 2, &split, 1,
+                  static_cast<vDSP_Length>(n));
         vDSP_fft_zip(setup, &split, 1, log2n,
                      invert ? kFFTDirection_Inverse : kFFTDirection_Forward);
-
-        const float scale = invert ? (1.0f / static_cast<float>(n)) : 1.0f;
-        for (std::size_t i = 0; i < n; ++i) {
-            out[i] = ComplexF(realp[i] * scale, imagp[i] * scale);
+        vDSP_ztoc(&split, 1, reinterpret_cast<DSPComplex*>(out.data()), 2,
+                  static_cast<vDSP_Length>(n));
+        if (invert) {
+            const float scale = 1.0f / static_cast<float>(n);
+            auto* out_f = reinterpret_cast<float*>(out.data());
+            vDSP_vsmul(out_f, 1, &scale, out_f, 1, static_cast<vDSP_Length>(2 * n));
         }
         return {};
     }

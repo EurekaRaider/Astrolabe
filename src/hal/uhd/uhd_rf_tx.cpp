@@ -2,6 +2,7 @@
 
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/dsp/rational_resampler.hpp>
+#include <astrolabe/dsp/simd_ops.hpp>
 
 #include <uhd/stream.hpp>
 #include <uhd/types/metadata.hpp>
@@ -29,40 +30,14 @@ namespace {
     const HardwareCapabilities& caps,
     const std::shared_ptr<const IdealBasebandWaveform>& waveform,
     const VsgConfig& cfg) {
-    if (!waveform || waveform->samples.empty() || waveform->num_channels == 0 ||
-        waveform->num_channels > 16 || (waveform->samples.size() % waveform->num_channels != 0)) {
-        return make_error(ErrorCode::InvalidArgument, "Empty or misaligned TX waveform");
-    }
-    if (!std::isfinite(waveform->sample_rate_hz) || waveform->sample_rate_hz <= 0.0 ||
-        waveform->sample_rate_hz > caps.max_sample_rate_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "TX waveform sample rate outside USRP limit");
-    }
-    if (!std::isfinite(cfg.center_freq_hz) || cfg.center_freq_hz < caps.min_freq_hz ||
-        cfg.center_freq_hz > caps.max_freq_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "VSG frequency out of USRP tuning range");
-    }
-    if (!std::isfinite(cfg.power_dbm)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite VSG power_dbm");
-    }
-    if (auto ov_ok = validate_uhd_loss_and_gain_overrides(
-            cfg.path_loss_override_db, cfg.channel_loss_override_db, cfg.hw_gain_override_db,
-            caps.tx_min_gain_db, caps.tx_max_gain_db, "VSG", "TX");
-        !ov_ok) {
-        return ov_ok;
-    }
-    return validate_uhd_unique_channels(cfg.channels, caps.num_tx_channels,
-                                        /*allow_empty=*/true, "TX");
+    return validate_common_vsg_config(caps, waveform, cfg, /*check_sample_rate=*/true);
 }
 
 [[nodiscard]] std::pair<float, double> compute_tx_digital_backoff(
     const IdealBasebandWaveform& waveform) noexcept {
-    float peak_comp = 0.0f;
-    for (const auto& s : waveform.samples) {
-        peak_comp = std::max(peak_comp, std::max(std::abs(s.real()), std::abs(s.imag())));
-    }
-    const float dig_backoff_lin = 0.85f / std::max(1.0f, peak_comp);
+    const float peak_mag =
+        static_cast<float>(std::sqrt(dsp::compute_power_stats_mw(waveform.samples).peak_mw));
+    const float dig_backoff_lin = 0.85f / std::max(1.0f, peak_mag);
     const double dig_backoff_db = -20.0 * std::log10(static_cast<double>(dig_backoff_lin));
     return {dig_backoff_lin, dig_backoff_db};
 }
@@ -114,6 +89,9 @@ namespace {
         const float tx_m11 = ch_tx_iq[c].m11;
         const ComplexF* src = waveform.samples.data() + src_ch * samps_per_ch;
         ComplexF* dst = scaled_tx.data() + c * samps_per_ch;
+        // Note: On physical direct-conversion SDRs, analog mixer DC leakage sits between the DAC
+        // and the RF VGA (whose gain increases by dig_backoff_db as sc decreases), so tx_dc stays
+        // in DAC full-scale fc32 coordinates rather than scaling down with sc.
         for (std::size_t n = 0; n < samps_per_ch; ++n) {
             const float re = src[n].real() * sc;
             const float im = src[n].imag() * sc;
@@ -151,6 +129,9 @@ struct ConfiguredUhdTxStream {
             const double clamped_tx_gain_db = std::clamp(
                 target_tx_gain_db, impl.caps.tx_min_gain_db, impl.caps.tx_max_gain_db);
             impl.usrp->set_tx_rate(waveform.sample_rate_hz, ch);
+            for (auto& st : impl.rx_tuned_state) {
+                st.valid = false; // Shared-clock RFICs (e.g. AD9361 B200) couple TX/RX master clock
+            }
             const double actual_tx_rate_hz = impl.usrp->get_tx_rate(ch);
             if (c == 0 && std::isfinite(actual_tx_rate_hz) && actual_tx_rate_hz > 0.0) {
                 out.actual_tx_rate_hz = actual_tx_rate_hz;
@@ -302,7 +283,7 @@ Result<void> UhdRfDevice::start_tx_waveform_shared(
     if (waveform->samples.size() / wf_ch == 0) {
         return make_error(ErrorCode::InvalidArgument, "Zero samples per TX channel");
     }
-    const auto tx_chs = resolve_uhd_tx_channels(impl_->caps, cfg, wf_ch);
+    const auto tx_chs = resolve_hal_tx_channels(impl_->caps, cfg, wf_ch);
     const auto [dig_backoff_lin, dig_backoff_db] = compute_tx_digital_backoff(*waveform);
 
     auto plan_res = compute_uhd_tx_gain_and_iq_plan(impl_->caps, impl_->active_cal, cfg, tx_chs,
@@ -343,7 +324,7 @@ Result<void> UhdRfDevice::start_tx_waveform_shared(
     auto scaled_tx =
         prescale_tx_buffer(*eff_wf_res, wf_ch, eff_samps_per_ch, ch_dig_scale, plan_res->ch_tx_iq);
     return spawn_uhd_tx_runner(*impl_, tx_chs, *epochs_res, tuned_tx_freq_hz,
-                               waveform->sample_rate_hz, est_analog_bw_hz,
+                               hw_res->actual_tx_rate_hz, hw_res->analog_tx_bw_hz,
                                std::move(hw_res->stream), std::move(scaled_tx), eff_samps_per_ch,
                                cfg.repeat_count);
 }
@@ -367,7 +348,7 @@ Result<void> UhdRfDevice::stop_tx_channels(std::span<const std::size_t> channels
         }
         to_stop = impl_->extract_overlapping_locked(channels);
     }
-    Impl::stop_runners(to_stop);
+    impl_->teardown_extracted_runners(to_stop);
     return {};
 }
 

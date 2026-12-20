@@ -88,7 +88,10 @@ struct SpectralMaskEval {
 // IEEE 802.11n/ac orthogonal P-matrix entry P[stream_idx][ltf_idx] (+/-1)
 [[nodiscard]] float ieee_p_matrix(std::size_t stream_idx, std::size_t ltf_idx) noexcept;
 
-// IEEE 802.11 Cyclic Shift Diversity (CSD) delay in nanoseconds for MIMO streams
+// IEEE 802.11 Cyclic Shift Diversity (CSD) delay in nanoseconds for MIMO streams:
+//   - ieee_legacy_csd_ns: Legacy / pre-xSTF fields (Table 19-10: 0/-200/-100/-50/-150 ns)
+//   - ieee_csd_ns:        HT/VHT/HE/EHT modulated fields (Table 19-11: 0/-400/-200/-600 ns)
+[[nodiscard]] double ieee_legacy_csd_ns(std::size_t n_tx, std::size_t tx_idx) noexcept;
 [[nodiscard]] double ieee_csd_ns(std::size_t n_sts, std::size_t stream_idx) noexcept;
 
 // Evaluate IEEE 802.11 Spectral Emission Mask on any single-shot or stitched SpectrumTrace.

@@ -5,6 +5,7 @@
 #include <astrolabe/dsp/simd_ops.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -16,6 +17,46 @@
 namespace astrolabe::standards {
 
 namespace {
+
+constexpr std::array<ScpiParamRule, 7> kBtScpiRules{{
+    {"MODe", "mode", "", "BLE1M", "", ScpiParamArity::Single},
+    {"PAYLoad", "payload", "", "PRBS9", "", ScpiParamArity::Single},
+    {"LENgth", "len", "", "37", "", ScpiParamArity::Single},
+    {"IDLE", "idle_us", "", "150", "", ScpiParamArity::Single},
+    {"SRATe", "srate", "", "8e6", "", ScpiParamArity::Single},
+    {"WHITen", "whiten", "", "0", "", ScpiParamArity::Single},
+    {"WHITening", "whiten", "", "0", "", ScpiParamArity::Single},
+}};
+
+struct BtModeAlias {
+    std::string_view alias;
+    BtMode mode;
+};
+
+constexpr std::array<BtModeAlias, 22> kBtModeAliases{{
+    {"BR", BtMode::Br},
+    {"DH1", BtMode::Br},
+    {"DH5", BtMode::Br},
+    {"1M", BtMode::Br},
+    {"GFSK", BtMode::Br},
+    {"EDR2", BtMode::Edr2},
+    {"EDR", BtMode::Edr2},
+    {"2DH1", BtMode::Edr2},
+    {"2DH5", BtMode::Edr2},
+    {"2M_EDR", BtMode::Edr2},
+    {"EDR3", BtMode::Edr3},
+    {"3DH1", BtMode::Edr3},
+    {"3DH5", BtMode::Edr3},
+    {"3M_EDR", BtMode::Edr3},
+    {"BLE", BtMode::Ble1M},
+    {"BLE1M", BtMode::Ble1M},
+    {"LE1M", BtMode::Ble1M},
+    {"BLE2M", BtMode::Ble2M},
+    {"LE2M", BtMode::Ble2M},
+    {"BLE_CODED_S2", BtMode::BleCodedS2},
+    {"CODEDS2", BtMode::BleCodedS2},
+    {"BLE_CODED_S8", BtMode::BleCodedS8},
+}};
 
 class BtWaveformGenerator final : public IWaveformGenerator {
 public:
@@ -35,10 +76,8 @@ public:
             ErrorCode::InvalidArgument,
             "Bluetooth demod requires >= 128 samples and finite sample rate in [4x symbol rate, 128 MSps]");
     }
-    for (const auto& s : full_iq) {
-        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
-            return make_error(ErrorCode::InvalidArgument, "Non-finite samples in Bluetooth burst");
-        }
+    if (!dsp::all_finite_iq(full_iq)) {
+        return make_error(ErrorCode::InvalidArgument, "Non-finite samples in Bluetooth burst");
     }
     const auto bounds = bt_detail::detect_active_burst(full_iq, fs_hz);
     const auto burst_iq = full_iq.subspan(bounds.start, bounds.end - bounds.start);
@@ -103,27 +142,10 @@ private:
 } // namespace
 
 Result<BtMode> parse_bt_mode(std::string_view text) {
-    const std::string up = to_upper(text);
-    if (up == "BR" || up == "DH1" || up == "DH5" || up == "1M" || up == "GFSK") {
-        return BtMode::Br;
-    }
-    if (up == "EDR2" || up == "EDR" || up == "2DH1" || up == "2DH5" || up == "2M_EDR") {
-        return BtMode::Edr2;
-    }
-    if (up == "EDR3" || up == "3DH1" || up == "3DH5" || up == "3M_EDR") {
-        return BtMode::Edr3;
-    }
-    if (up == "BLE" || up == "BLE1M" || up == "LE1M") {
-        return BtMode::Ble1M;
-    }
-    if (up == "BLE2M" || up == "LE2M") {
-        return BtMode::Ble2M;
-    }
-    if (up == "BLE_CODED_S2" || up == "CODEDS2") {
-        return BtMode::BleCodedS2;
-    }
-    if (up == "BLE_CODED_S8" || up == "CODEDS8") {
-        return BtMode::BleCodedS8;
+    const std::string up = to_upper(trim_view(text));
+    if (up == "CODEDS8") return BtMode::BleCodedS8;
+    for (const auto& entry : kBtModeAliases) {
+        if (up == entry.alias) return entry.mode;
     }
     return make_error(ErrorCode::InvalidArgument, "Unknown Bluetooth mode: " + std::string(text));
 }
@@ -187,6 +209,10 @@ SignalCharacteristics BluetoothModule::signal_characteristics(const VsaConfig& /
         break;
     }
     return sc;
+}
+
+std::span<const ScpiParamRule> BluetoothModule::scpi_param_rules() const noexcept {
+    return kBtScpiRules;
 }
 
 std::shared_ptr<IStandardModule> create_bluetooth_module() {

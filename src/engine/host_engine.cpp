@@ -6,56 +6,17 @@
 #include <astrolabe/engine/host_engine.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
-
-namespace astrolabe::dsp {
-struct SimdArchProbeTag {};
-[[maybe_unused]] inline const char* active_simd_arch_name(SimdArchProbeTag) noexcept {
-    return "";
-}
-[[maybe_unused]] inline const char* simd_backend_name(SimdArchProbeTag) noexcept {
-    return "";
-}
-} // namespace astrolabe::dsp
 
 namespace astrolabe {
 
 namespace {
-
-[[nodiscard]] constexpr std::string_view as_nonnull_sv(std::string_view sv) noexcept {
-    return sv;
-}
-
-[[maybe_unused]] [[nodiscard]] constexpr std::string_view as_nonnull_sv(const char* s) noexcept {
-    return s ? std::string_view(s) : std::string_view{};
-}
-
-template <std::size_t Cap = 64>
-struct StaticCStrBuf {
-    std::array<char, Cap> data{};
-    constexpr explicit StaticCStrBuf(std::string_view sv) noexcept {
-        const std::size_t n = std::min(sv.size(), Cap - 1);
-        for (std::size_t i = 0; i < n; ++i) data[i] = sv[i];
-        data[n] = '\0';
-    }
-};
-
-template <typename... Empty>
-[[nodiscard]] auto query_dsp_simd_name() noexcept {
-    if constexpr (requires { dsp::active_simd_arch_name(std::declval<Empty>()...); }) {
-        return dsp::active_simd_arch_name(std::declval<Empty>()...);
-    } else {
-        return dsp::simd_backend_name(std::declval<Empty>()...);
-    }
-}
 
 [[nodiscard]] std::optional<std::size_t> find_rf_burst_trigger_index(
     const CalibratedIqBurst& burst,
@@ -113,16 +74,35 @@ template <typename... Empty>
     return sliced;
 }
 
+[[nodiscard]] bool rx_lease_conflicts(const VsaConfig& cfg,
+                                      std::span<const std::size_t> active_chs,
+                                      double act_freq_hz,
+                                      double act_rate_hz,
+                                      double act_bw_hz) noexcept {
+    for (std::size_t req_ch : cfg.channels) {
+        for (std::size_t act_ch : active_chs) {
+            if (req_ch == act_ch) return true;
+            if ((req_ch / 2) == (act_ch / 2) &&
+                (std::abs(cfg.center_freq_hz - act_freq_hz) > 1.0 ||
+                 std::abs(cfg.sample_rate_hz - act_rate_hz) > 1.0 ||
+                 std::abs(cfg.bandwidth_hz - act_bw_hz) > 1.0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 const char* HostEngine::dsp_fft_backend_name() noexcept {
-    static const StaticCStrBuf<64> kName{as_nonnull_sv(dsp::default_fft_backend_name())};
-    return kName.data.data();
+    static const std::string kName{dsp::default_fft_backend_name()};
+    return kName.c_str();
 }
 
 const char* HostEngine::dsp_simd_arch_name() noexcept {
-    static const StaticCStrBuf<64> kName{as_nonnull_sv(query_dsp_simd_name<>())};
-    return kName.data.data();
+    static const std::string kName{dsp::simd_backend_name()};
+    return kName.c_str();
 }
 
 HostEngine::HostEngine(std::unique_ptr<IRfDevice> device,
@@ -130,7 +110,8 @@ HostEngine::HostEngine(std::unique_ptr<IRfDevice> device,
                        std::size_t worker_threads)
     : device_(std::move(device)),
       cal_store_(std::move(cal_store)),
-      ddc_slab_pool_(8, 262144),
+      ddc_slab_pool_(
+          (device_ && device_->capabilities().supports_multi_dut) ? 8 : 0, 262144),
       tx_channel_stop_epoch_(
           std::max<std::size_t>(1, device_ ? device_->capabilities().num_tx_channels : 1), 0),
       pool_(worker_threads) {}
@@ -201,32 +182,23 @@ void HostEngine::reset() {
         cal_vsa_loss_override_db_.reset();
         cal_vsg_loss_override_db_.reset();
         last_results_.clear();
+        last_station_results_.clear();
+        stations_.clear();
     }
     (void)device_->stop_tx();
 }
 
 Result<CalibratedIqBurst> HostEngine::capture_burst_arbitrated(const VsaConfig& cfg,
                                                                bool raw_uncalibrated) {
-    auto conflicts_with = [&](const ActiveRxLease& act) noexcept -> bool {
-        for (std::size_t req_ch : cfg.channels) {
-            for (std::size_t act_ch : act.channels) {
-                if (req_ch == act_ch) return true;
-                if ((req_ch / 2) == (act_ch / 2) &&
-                    (std::abs(cfg.center_freq_hz - act.center_freq_hz) > 1.0 ||
-                     std::abs(cfg.sample_rate_hz - act.sample_rate_hz) > 1.0 ||
-                     std::abs(cfg.bandwidth_hz - act.bandwidth_hz) > 1.0)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
     std::uint64_t lease_id = 0;
     {
         std::unique_lock<std::mutex> lock(rx_arb_mu_);
         rx_arb_cv_.wait(lock, [&]() {
-            return std::none_of(active_rx_leases_.begin(), active_rx_leases_.end(), conflicts_with);
+            return std::none_of(active_rx_leases_.begin(), active_rx_leases_.end(),
+                                [&](const ActiveRxLease& act) {
+                                    return rx_lease_conflicts(cfg, act.channels, act.center_freq_hz,
+                                                              act.sample_rate_hz, act.bandwidth_hz);
+                                });
         });
         lease_id = next_rx_lease_id_++;
         active_rx_leases_.push_back(ActiveRxLease{

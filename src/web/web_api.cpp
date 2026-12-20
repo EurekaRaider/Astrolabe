@@ -60,7 +60,7 @@ void write_standards_and_instances_json(JsonWriter& jw, const scpi::ScpiRouter& 
         const bool has_wg = mod->supports_waveform_generation();
         jw.field_bool("has_waveform_gen", has_wg);
         jw.field_bool("has_stitched_mask", mod->supports_stitched_mask());
-        jw.field_bool("external_plugin", !has_wg);
+        jw.field_bool("external_plugin", mod->is_external_plugin());
         jw.end_object();
     }
     jw.end_array();
@@ -281,17 +281,14 @@ void write_station_headline_fields(JsonWriter& jw, const MeasurementResult& res)
                                         "Unknown INST context: " + inst_id);
     }
 
-    const bool read_only = router.is_read_only_line(command);
-    bool control_authorized = false;
-    if (!read_only) {
-        if (auto g = check_control_guard(opts, req)) return *g;
-        control_authorized = true;
+    const auto guard_err = check_control_guard(opts, req);
+    std::optional<std::string> reply;
+    if (!guard_err) {
+        reply = router.execute_line(command, inst_id);
     } else {
-        control_authorized = !check_control_guard(opts, req).has_value();
+        if (!router.is_read_only_line(command)) return *guard_err;
+        reply = router.execute_read_only_line(command, inst_id);
     }
-
-    auto reply = control_authorized ? router.execute_line(command, inst_id)
-                                    : router.execute_read_only_line(command, inst_id);
     JsonWriter jw;
     jw.begin_object();
     jw.field_bool("ok", true);

@@ -147,6 +147,9 @@ float ieee_data_pilot_sign(WifiStandard std,
 }
 
 ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept {
+    // IEEE 802.11ac-2013 §21.3.7.2 Eq. (21-10..21-12) & P802.11be §36.3.12.2 Eq. (36-15):
+    // 20M: [1]; 40M: [1, +j]; 80M: [1, -1, -1, -1];
+    // 160M: [1, -1, -1, -1, 1, -1, -1, 1]; 320M: [gamma_160, -gamma_160].
     if (n_subbands <= 1) return ComplexF{1.0f, 0.0f};
     if (n_subbands == 2) {
         return (sb_idx == 0) ? ComplexF{1.0f, 0.0f} : ComplexF{0.0f, 1.0f};
@@ -154,7 +157,12 @@ ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept {
     if (n_subbands == 4) {
         return (sb_idx == 0) ? ComplexF{1.0f, 0.0f} : ComplexF{-1.0f, 0.0f};
     }
-    return ((sb_idx % 4) == 0) ? ComplexF{1.0f, 0.0f} : ComplexF{-1.0f, 0.0f};
+    const int sb8 = ((sb_idx % 8) + 8) % 8;
+    const float g160 = (sb8 == 0 || sb8 == 4 || sb8 == 7) ? 1.0f : -1.0f;
+    if (n_subbands == 8) {
+        return ComplexF{g160, 0.0f};
+    }
+    return ComplexF{(sb_idx < 8) ? g160 : -g160, 0.0f};
 }
 
 ComplexF apply_csd_tone(ComplexF tone, int k, double csd_ns, double df_hz) noexcept {
@@ -263,8 +271,9 @@ Result<std::vector<ComplexF>> build_legacy_sig_symbol(
     return build_ofdm_symbol(bins, n_cp, static_cast<double>(52 * n_subbands), fft);
 }
 
-Result<std::vector<ComplexF>> build_sig52_symbol(
-    std::span<const std::uint8_t> coded_52bits,
+Result<std::vector<ComplexF>> build_dual_cc_sig52_symbol(
+    std::span<const std::uint8_t> cc1_coded_52bits,
+    std::span<const std::uint8_t> cc2_coded_52bits,
     std::size_t sym_pilot_idx,
     std::size_t n_fft,
     std::size_t n_cp,
@@ -279,9 +288,11 @@ Result<std::vector<ComplexF>> build_sig52_symbol(
         data52[di++] = k;
     }
 
-    const auto interleaved = bcc_interleave_symbol(coded_52bits, 52, 1, 0);
+    const auto intl_cc1 = bcc_interleave_symbol(cc1_coded_52bits, 52, 1, 0);
+    const auto intl_cc2 = bcc_interleave_symbol(cc2_coded_52bits, 52, 1, 0);
     std::vector<ComplexF> bins(n_fft, ComplexF{0.0f, 0.0f});
     for (int sb = 0; sb < n_subbands; ++sb) {
+        const auto& interleaved = ((sb & 1) == 0) ? intl_cc1 : intl_cc2;
         const int center_k = (2 * sb - (n_subbands - 1)) * 32;
         const ComplexF sb_rot = subband_rotation(n_subbands, sb);
         for (std::size_t i = 0; i < 52; ++i) {
@@ -298,6 +309,18 @@ Result<std::vector<ComplexF>> build_sig52_symbol(
         }
     }
     return build_ofdm_symbol(bins, n_cp, static_cast<double>(56 * n_subbands), fft);
+}
+
+Result<std::vector<ComplexF>> build_sig52_symbol(
+    std::span<const std::uint8_t> coded_52bits,
+    std::size_t sym_pilot_idx,
+    std::size_t n_fft,
+    std::size_t n_cp,
+    int n_subbands,
+    double csd_ns,
+    dsp::IFftBackend& fft) {
+    return build_dual_cc_sig52_symbol(coded_52bits, coded_52bits, sym_pilot_idx, n_fft, n_cp,
+                                      n_subbands, csd_ns, fft);
 }
 
 Result<std::vector<ComplexF>> build_xstf_symbol(bool is_he_eht,

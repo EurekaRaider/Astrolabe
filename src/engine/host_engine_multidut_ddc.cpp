@@ -3,11 +3,13 @@
 #include <astrolabe/core/aligned_pool.hpp>
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/core/types.hpp>
+#include <astrolabe/dsp/fir_filter.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <numbers>
 #include <span>
@@ -18,20 +20,6 @@ namespace astrolabe::engine_detail {
 namespace {
 
 constexpr std::size_t kFallbackDdcChunkSamples = 65536;
-
-[[nodiscard]] ComplexF fir_dot_interior(const ComplexF* base,
-                                        std::span<const float> taps) noexcept {
-    float acc_re = 0.0f;
-    float acc_im = 0.0f;
-    const float* w = taps.data();
-    const std::size_t n_taps = taps.size();
-    for (std::size_t m = 0; m < n_taps; ++m) {
-        const float tap = w[m];
-        acc_re += base[m].real() * tap;
-        acc_im += base[m].imag() * tap;
-    }
-    return ComplexF(acc_re, acc_im);
-}
 
 [[nodiscard]] ComplexF fir_dot_boundary(std::span<const ComplexF> chunk,
                                         std::size_t local_center,
@@ -65,7 +53,7 @@ void convolve_decimated_chunk(std::span<const ComplexF> chunk,
     for (std::size_t k = k_start; k < k_end; ++k) {
         const std::size_t local_center = k * decim - in_begin;
         if (local_center >= half_tap && local_center + right_len <= chunk.size()) {
-            out_ch[k] = fir_dot_interior(chunk.data() + (local_center - half_tap), ddc_lpf);
+            out_ch[k] = dsp::dot_complex_real_fir(chunk.data() + (local_center - half_tap), ddc_lpf);
         } else {
             out_ch[k] = fir_dot_boundary(chunk, local_center, half_tap, ddc_lpf);
         }
@@ -162,6 +150,14 @@ void copy_station_channel_meta(const CalibratedBurstMeta& wide_meta,
     if (wide_ch_idx < wide_meta.channel_hw_gains_db.size()) {
         st_meta.channel_hw_gains_db.push_back(wide_meta.channel_hw_gains_db[wide_ch_idx]);
     }
+    const std::uint8_t ch_sat =
+        (wide_ch_idx < wide_meta.channel_saturated.size())
+            ? wide_meta.channel_saturated[wide_ch_idx]
+            : (wide_meta.is_saturated ? 1u : 0u);
+    st_meta.channel_saturated.push_back(ch_sat);
+    if (ch_sat != 0u) {
+        st_meta.is_saturated = true;
+    }
 }
 
 [[nodiscard]] CalibratedIqBurst allocate_station_burst(const CalibratedBurstMeta& wide_meta,
@@ -176,10 +172,28 @@ void copy_station_channel_meta(const CalibratedBurstMeta& wide_meta,
     st_burst.meta.num_channels = plan.st.channels.size();
     st_burst.meta.samples_per_channel = out_n;
     st_burst.meta.applied_fixture_loss_db = plan.applied_loss_db;
+    st_burst.meta.is_saturated = false;
+    st_burst.meta.channel_saturated.clear();
     st_burst.meta.channel_fixture_loss_db.clear();
     st_burst.meta.channel_hw_gains_db.clear();
     st_burst.samples.resize(plan.st.channels.size() * out_n);
     return st_burst;
+}
+
+void apply_station_rx_cal_delta(const IRfDevice& device,
+                                double st_freq_hz,
+                                double mid_freq_hz,
+                                double ch_gain_db,
+                                std::size_t phys_ch,
+                                std::span<ComplexF> out_ch) {
+    if (std::abs(st_freq_hz - mid_freq_hz) <= 1.0) return;
+    const double delta_db = device.lookup_rx_cal_offset_db(st_freq_hz, ch_gain_db, phys_ch) -
+                            device.lookup_rx_cal_offset_db(mid_freq_hz, ch_gain_db, phys_ch);
+    if (std::abs(delta_db) <= 1e-6) return;
+    const auto scale = static_cast<float>(std::pow(10.0, delta_db / 20.0));
+    for (auto& s : out_ch) {
+        s *= scale;
+    }
 }
 
 } // namespace
@@ -217,6 +231,7 @@ void decimate_shifted_channel(std::span<const ComplexF> wide_ch,
 }
 
 CalibratedIqBurst extract_station_burst_ddc(const SharedDdcCtx& ctx,
+                                            const IRfDevice& device,
                                             AlignedSlabPool<ComplexF>& slab_pool,
                                             const StationPlan& plan,
                                             double mid_freq_hz,
@@ -240,7 +255,8 @@ CalibratedIqBurst extract_station_burst_ddc(const SharedDdcCtx& ctx,
         (actual_wide_fs_hz > 0.0) ? (-2.0 * std::numbers::pi * df_hz / actual_wide_fs_hz) : 0.0;
 
     for (std::size_t c = 0; c < st.channels.size(); ++c) {
-        const auto it = std::find(ctx.all_channels.begin(), ctx.all_channels.end(), st.channels[c]);
+        const std::size_t phys_ch = st.channels[c];
+        const auto it = std::find(ctx.all_channels.begin(), ctx.all_channels.end(), phys_ch);
         if (it == ctx.all_channels.end()) continue;
         const auto wide_ch_idx =
             static_cast<std::size_t>(std::distance(ctx.all_channels.begin(), it));
@@ -249,9 +265,17 @@ CalibratedIqBurst extract_station_burst_ddc(const SharedDdcCtx& ctx,
         auto out_ch = st_burst.channel_mutable_view(c);
         if (decim == 1 && std::abs(df_hz) < 1e-3) {
             std::copy_n(wide_ch.data(), std::min(out_n, wide_ch.size()), out_ch.data());
-            continue;
+        } else {
+            decimate_shifted_channel(wide_ch, slab_pool, dphi_rad, ctx.ddc_lpf, decim, out_ch);
         }
-        decimate_shifted_channel(wide_ch, slab_pool, dphi_rad, ctx.ddc_lpf, decim, out_ch);
+        const double ch_gain_db = (wide_ch_idx < ctx.wide_burst.meta.channel_hw_gains_db.size())
+                                      ? ctx.wide_burst.meta.channel_hw_gains_db[wide_ch_idx]
+                                      : ctx.wide_burst.meta.hw_gain_db;
+        apply_station_rx_cal_delta(device, st.center_freq_hz, mid_freq_hz, ch_gain_db, phys_ch,
+                                   out_ch);
+    }
+    if (!st_burst.meta.channel_hw_gains_db.empty()) {
+        st_burst.meta.hw_gain_db = st_burst.meta.channel_hw_gains_db[0];
     }
     return st_burst;
 }

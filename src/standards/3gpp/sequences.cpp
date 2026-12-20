@@ -1,7 +1,8 @@
+#include "sequences_tables.hpp"
+
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -14,40 +15,6 @@
 namespace astrolabe::standards::threegpp {
 
 namespace {
-
-// 3GPP TS 38.211 Table 5.2.2.2-2 / TS 36.211 Table 5.5.1.2-1: 30 groups of length-12 phi(n).
-// Base sequence r_bar(n) = exp(j * phi(n) * pi / 4).
-constexpr std::array<std::array<std::int8_t, 12>, 30> kPhiLen12{{
-    {{-1, 1, 3, -3, 3, 3, 1, 1, 3, 1, -3, 3}},     {{-1, 3, 3, 3, 3, 1, 1, -3, -1, 1, -3, 3}},
-    {{1, 1, -3, -3, -3, -1, -3, -3, 1, -3, 1, -1}}, {{-1, 1, 1, 1, 1, -1, -3, -3, 1, -3, 3, -1}},
-    {{-1, 3, 1, -1, 1, -1, -3, -1, 1, -1, 1, 3}},  {{1, -3, 3, -1, -1, 1, 1, -1, -1, 3, -3, 1}},
-    {{-1, 3, -3, -3, -3, 3, 1, -1, 3, 3, -3, 1}},  {{-3, -1, -1, -1, 1, -3, 3, -1, 1, -3, 3, 1}},
-    {{1, -3, 3, 1, -1, -1, -1, 1, 1, 3, -1, 1}},   {{1, -3, -1, 3, 3, -1, -3, 1, 1, 1, 1, 1}},
-    {{-1, 3, -1, 1, 1, -3, -3, -1, -3, -3, 3, -1}}, {{3, 1, -1, -1, 3, 3, -3, 1, 3, 1, 3, 3}},
-    {{1, -3, 1, 1, -3, 1, 1, 1, -3, -3, -3, 1}},   {{3, 3, -3, 3, -3, 1, 1, 3, -1, -3, 3, 3}},
-    {{-3, 1, -1, -3, -1, 3, 1, 3, 3, 3, -1, 1}},   {{3, -1, 1, -3, -1, -1, 1, 1, 3, 1, -1, -3}},
-    {{1, 3, 1, -1, 1, 3, 3, 3, -1, -1, 3, -1}},    {{-3, 1, 1, 3, -3, 3, -3, -3, 3, 1, 3, -1}},
-    {{-3, 3, 1, 1, -3, 1, -3, -3, -1, -1, 1, -3}}, {{-1, 3, 1, 3, 1, -1, -1, 3, -3, -1, -3, -1}},
-    {{-1, -3, 1, 1, 1, 1, 3, 1, -1, 1, -3, -1}},   {{-1, 3, -1, 1, -3, -3, -3, -3, -3, 1, -1, -3}},
-    {{1, 1, -3, -3, -3, -3, -1, 3, -3, 1, -3, 3}}, {{1, 1, -1, -3, -1, -3, 1, -1, 1, 3, -1, 1}},
-    {{1, 1, 3, 1, 3, 3, -1, 1, -1, -3, -3, 1}},    {{1, -3, 3, 3, 1, 3, 3, 1, -3, -1, -1, 3}},
-    {{1, 3, -3, -3, 3, -3, 1, -1, -1, 3, -1, -3}}, {{-3, -1, -3, -1, -3, 3, 1, -1, 1, 3, -3, -3}},
-    {{-1, 3, -3, 3, -1, 3, 3, -3, 3, 3, -1, -1}},  {{3, -3, -3, -1, -1, -3, -1, 3, -3, 3, 1, -1}},
-}};
-
-// 3GPP TS 38.211 Table 5.2.2.2-1: 30 groups of length-6 phi(n) for half-RB sequences.
-constexpr std::array<std::array<std::int8_t, 6>, 30> kPhiLen6{{
-    {{-3, -1, 3, 3, -1, -3}},  {{-3, 3, -1, -1, 3, -3}},  {{-3, -3, -3, 3, 1, -3}},
-    {{1, 1, 1, 3, -1, -3}},    {{1, 1, 1, -3, -1, 3}},    {{-3, 1, -1, -3, -3, -3}},
-    {{-3, 1, 3, -3, -3, -3}},  {{-3, -1, 1, -3, 1, -1}},  {{-3, -1, -3, 1, -3, -3}},
-    {{-3, -3, 1, -3, 3, -3}},  {{-3, 1, 3, 1, -3, -3}},   {{-3, -1, -3, 1, 1, -3}},
-    {{1, 1, 3, -1, -3, 3}},    {{1, 1, 3, 3, -1, 3}},     {{1, 1, 1, -3, 3, -1}},
-    {{1, 1, 1, -1, 3, -3}},    {{-3, -1, -1, -1, 3, -1}}, {{-3, -3, -1, 1, -1, -3}},
-    {{-3, -3, -3, 1, -3, -1}}, {{-3, 1, 1, -3, -1, -3}},  {{-3, 3, -3, 1, 1, -3}},
-    {{-3, 1, -3, -3, -3, -1}}, {{1, 1, -3, 3, 1, 3}},     {{1, 1, -3, -3, 1, -3}},
-    {{1, 1, 3, -1, 3, 3}},     {{1, 1, -3, 1, 3, 3}},     {{1, 1, -1, -1, 3, -1}},
-    {{1, 1, -1, 3, -1, -1}},   {{1, 1, -1, 3, -3, -1}},   {{1, 1, -3, 1, -1, -1}},
-}};
 
 // Advance degree-31 LFSRs x1(n+31)=x1(n+3)^x1(n) and x2(n+31)=x2(n+3)^x2(n+2)^x2(n+1)^x2(n)
 // by `steps` bits in parallel (1 <= steps <= 28 because max feedback tap is 3 = 31 - 28).
@@ -85,14 +52,21 @@ struct GoldWordGenerator {
     std::uint32_t x2{0u};
 
     explicit GoldWordGenerator(std::uint32_t c_init) noexcept : x2(c_init & 0x7FFFFFFFu) {
-        // N_c = 1600 = 57 * 28 + 4 parallel steps.
         for (std::size_t k = 0; k < 57; ++k) {
             x2 = advance_gold_x2(x2, 28);
         }
         x2 = advance_gold_x2(x2, 4);
     }
 
-    // Emit `count` Gold sequence bits (1 <= count <= 28) packed LSB-first.
+    void skip_bits(std::size_t count) noexcept {
+        while (count > 0) {
+            const std::size_t step = std::min<std::size_t>(28, count);
+            x1 = advance_gold_x1(x1, step);
+            x2 = advance_gold_x2(x2, step);
+            count -= step;
+        }
+    }
+
     [[nodiscard]] std::uint32_t next_bits(std::size_t count) noexcept {
         const std::uint32_t mask = (1u << count) - 1u;
         const std::uint32_t out = (x1 ^ x2) & mask;
@@ -146,10 +120,27 @@ void apply_cyclic_phase_ramp(std::span<ComplexF> seq, double alpha_rad) noexcept
     return out;
 }
 
+// 3GPP TS 38.211 §5.2.2.2 length-30 base sequence: exp(-j * pi * (u + 1)(n + 1)(n + 2) / 31).
+[[nodiscard]] std::vector<ComplexF> generate_len30_low_papr(std::size_t group_u, double alpha_rad) {
+    std::vector<ComplexF> out(30);
+    const std::uint64_t u1 = static_cast<std::uint64_t>((group_u % 30) + 1);
+    for (std::size_t n = 0; n < 30; ++n) {
+        const std::uint64_t prod = (u1 * (n + 1) * (n + 2)) % 62ULL;
+        const double ang_rad = -std::numbers::pi * static_cast<double>(prod) / 31.0;
+        out[n] = ComplexF(static_cast<float>(std::cos(ang_rad)),
+                          static_cast<float>(std::sin(ang_rad)));
+    }
+    apply_cyclic_phase_ramp(out, alpha_rad);
+    return out;
+}
+
 } // namespace
 
-std::vector<std::uint8_t> generate_gold_bits(std::uint32_t c_init, std::size_t num_bits) {
+std::vector<std::uint8_t> generate_gold_slice(std::uint32_t c_init,
+                                              std::size_t bit_offset,
+                                              std::size_t num_bits) {
     GoldWordGenerator gen(c_init);
+    gen.skip_bits(bit_offset);
     std::vector<std::uint8_t> out(num_bits);
     std::size_t pos = 0;
     while (pos < num_bits) {
@@ -161,6 +152,10 @@ std::vector<std::uint8_t> generate_gold_bits(std::uint32_t c_init, std::size_t n
         pos += chunk;
     }
     return out;
+}
+
+std::vector<std::uint8_t> generate_gold_bits(std::uint32_t c_init, std::size_t num_bits) {
+    return generate_gold_slice(c_init, 0, num_bits);
 }
 
 std::vector<std::uint8_t> scramble_bits_gold(std::span<const std::uint8_t> bits,
@@ -194,8 +189,11 @@ std::vector<float> descramble_llrs_gold(std::span<const float> llrs, std::uint32
     return out;
 }
 
-std::vector<ComplexF> generate_gold_qpsk(std::uint32_t c_init, std::size_t num_symbols) {
+std::vector<ComplexF> generate_gold_qpsk_slice(std::uint32_t c_init,
+                                               std::size_t sym_offset,
+                                               std::size_t num_symbols) {
     GoldWordGenerator gen(c_init);
+    gen.skip_bits(2 * sym_offset);
     constexpr float kInvSqrt2 = 0.7071067811865475f;
     std::vector<ComplexF> syms(num_symbols);
     std::size_t pos = 0;
@@ -210,6 +208,10 @@ std::vector<ComplexF> generate_gold_qpsk(std::uint32_t c_init, std::size_t num_s
         pos += sym_chunk;
     }
     return syms;
+}
+
+std::vector<ComplexF> generate_gold_qpsk(std::uint32_t c_init, std::size_t num_symbols) {
+    return generate_gold_qpsk_slice(c_init, 0, num_symbols);
 }
 
 Result<std::vector<ComplexF>> generate_zadoff_chu(std::size_t length_zc,
@@ -244,28 +246,30 @@ Result<std::vector<ComplexF>> generate_zadoff_chu(std::size_t length_zc,
 Result<std::vector<ComplexF>> generate_low_papr_sequence(std::size_t seq_len,
                                                          std::size_t group_u,
                                                          std::size_t base_v,
-                                                         double alpha_rad) {
+                                                         double alpha_rad,
+                                                         bool is_lte) {
     if (seq_len < 6 || (seq_len % 6) != 0) {
         return make_error(ErrorCode::InvalidArgument,
                           "3GPP low-PAPR sequence length must be a multiple of 6 >= 6");
     }
     const std::size_t u = group_u % 30;
-    if (seq_len == 6) return generate_table_low_papr(kPhiLen6[u], alpha_rad);
-    if (seq_len == 12) return generate_table_low_papr(kPhiLen12[u], alpha_rad);
-
-    const std::size_t n_zc = largest_prime_below(seq_len);
-    std::size_t root_q = 1;
-    if (seq_len <= 24) {
-        // Cyclic extension of prime-length ZC (N_ZC=17 or 23) for 3-RB / 4-RB allocations.
-        root_q = std::min(1 + ((u * (n_zc - 1)) / 30), n_zc - 1);
-    } else {
-        // 3GPP TS 36.211 §5.5.1.1 / TS 38.211 §5.2.2.1 for M_ZC >= 30:
-        const double q_bar = static_cast<double>(n_zc) * static_cast<double>(u + 1) / 31.0;
-        const int sign = (static_cast<int>(std::floor(2.0 * q_bar)) % 2 == 0) ? 1 : -1;
-        const int q_int = static_cast<int>(std::floor(q_bar + 0.5)) +
-                          ((base_v % 2 != 0) ? -sign : sign);
-        root_q = static_cast<std::size_t>(std::clamp(q_int, 1, static_cast<int>(n_zc - 1)));
+    if (seq_len == 6) return generate_table_low_papr(seq_tables::kPhiLen6[u], alpha_rad);
+    if (seq_len == 12) return generate_table_low_papr(seq_tables::kPhiLen12[u], alpha_rad);
+    if (seq_len == 18) return generate_table_low_papr(seq_tables::kPhiLen18[u], alpha_rad);
+    if (seq_len == 24) {
+        return generate_table_low_papr(
+            is_lte ? seq_tables::kLtePhiLen24[u] : seq_tables::kPhiLen24[u], alpha_rad);
     }
+    if (seq_len == 30) return generate_len30_low_papr(u, alpha_rad);
+
+    // 3GPP TS 36.211 §5.5.1.1 / TS 38.211 §5.2.2.1 for M_ZC >= 36:
+    // q = floor(q_bar + 0.5) + v * (-1)^floor(2 * q_bar), where v in {0, 1}.
+    const std::size_t n_zc = largest_prime_below(seq_len);
+    const double q_bar = static_cast<double>(n_zc) * static_cast<double>(u + 1) / 31.0;
+    const int sign = (static_cast<int>(std::floor(2.0 * q_bar)) % 2 == 0) ? 1 : -1;
+    const int q_int = static_cast<int>(std::floor(q_bar + 0.5)) +
+                      ((base_v % 2 != 0) ? sign : 0);
+    const auto root_q = static_cast<std::size_t>(std::clamp(q_int, 1, static_cast<int>(n_zc - 1)));
 
     auto zc = generate_zadoff_chu(n_zc, root_q, 0);
     if (!zc) return std::unexpected(zc.error());
@@ -275,6 +279,22 @@ Result<std::vector<ComplexF>> generate_low_papr_sequence(std::size_t seq_len,
     }
     apply_cyclic_phase_ramp(out, alpha_rad);
     return out;
+}
+
+std::size_t lookup_3gpp_prach_physical_root(std::size_t logical_idx, std::size_t l_ra) noexcept {
+    if (l_ra == 139) {
+        // Exact closed-form of 3GPP TS 36.211 Table 5.7.2-5 & TS 38.211 Table 6.3.3.1-4.
+        const std::size_t idx = logical_idx % 138u;
+        const std::size_t m = idx / 2u;
+        return ((idx & 1u) == 0u) ? (m + 1u) : (138u - m);
+    }
+    if (l_ra == 839) {
+        return seq_tables::kPrach839RootTable[logical_idx % 838u];
+    }
+    if (l_ra <= 2) return 1;
+    std::size_t u = 1 + (logical_idx % (l_ra - 1));
+    while (std::gcd(u, l_ra) != 1) u = 1 + (u % (l_ra - 1));
+    return u;
 }
 
 } // namespace astrolabe::standards::threegpp

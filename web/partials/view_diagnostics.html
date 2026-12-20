@@ -1,0 +1,67 @@
+        <!-- ==================== VIEW 5: DIAGNOSTICS & SCPI ==================== -->
+        <section id="view-diagnostics" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="diag_title">系统诊断、日志与 SCPI 终端</h1>
+              <p class="page-sub" data-i18n="diag_sub">AsyncLogger 默认关闭以保持零磁盘开销；可直接查看 IEEE 488.2 错误队列并向指定实例发送指令</p>
+            </div>
+          </div>
+
+          <div class="grid-7-5">
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px;">
+              <div class="foot-row">
+                <span class="card-title" data-i18n="log_hd">异步按天轮转日志 (AsyncLogger)</span>
+                <button type="button" id="btn-log-toggle" class="ctrl-write btn btn-secondary btn-sm mono">--</button>
+              </div>
+              <div class="grid-stat-4 mono">
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_st">状态</div><div id="log-st-v" style="font-size:14px;font-weight:600;margin-top:2px;">OFF</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_wr">写入条数</div><div id="log-wr-v" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_dr">丢弃</div><div id="log-dr-v" class="ok" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+                <div class="well" style="padding:10px;"><div class="faint" style="font-size:11px;" data-i18n="log_rt">轮转</div><div id="log-rt-v" style="font-size:14px;font-weight:600;margin-top:2px;">0</div></div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;">
+                <span class="muted" data-i18n="log_lvl">级别</span>
+                <select id="sel-log-lvl" class="ctrl-write field field-sm mono" style="width:auto;">
+                  <option value="DEBUG">DEBUG</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+                <span class="muted" data-i18n="log_dir">目录</span>
+                <input id="in-log-dir" type="text" value="./logs" class="ctrl-write field field-sm mono" style="width:140px;" />
+                <button type="button" id="btn-log-apply" class="ctrl-write btn btn-secondary btn-sm" data-i18n="btn_save">保存</button>
+                <button type="button" id="btn-log-rot" class="ctrl-write btn btn-secondary btn-sm" style="margin-left:auto;" data-i18n="btn_rot">立即轮转</button>
+              </div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px;">
+              <div class="foot-row">
+                <span class="card-title" data-i18n="err_hd">错误与护栏队列 (SYST:ERR?)</span>
+                <button type="button" id="btn-cls" class="ctrl-write btn btn-ghost btn-sm mono brand">*CLS</button>
+              </div>
+              <div id="err-list" class="mono" style="display:flex;flex-direction:column;gap:8px;font-size:12px;max-height:150px;overflow-y:auto;"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="scpi_hd">交互式 SCPI-1999 控制台</span>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;" class="mono">
+                <button type="button" class="scpi-chip btn-chip">*IDN?</button>
+                <button type="button" class="scpi-chip btn-chip">HW:CAP?</button>
+                <button type="button" class="scpi-chip btn-chip">CAL:STAT?</button>
+                <button type="button" class="scpi-chip btn-chip">ROUT:INST:LIST?</button>
+                <button type="button" class="scpi-chip btn-chip">VSA:LOSS:EFF?</button>
+                <button type="button" class="scpi-chip btn-chip">LTE:PUSCh:RB?</button>
+                <button type="button" class="scpi-chip btn-chip">NR5G:CC0:PUSCh:RB?</button>
+                <button type="button" class="scpi-chip btn-chip">SYST:LOG:STATus?</button>
+              </div>
+            </div>
+            <div id="scpi-out" class="scpi-log mono"></div>
+            <form id="scpi-form" class="scpi-bar">
+              <span id="scpi-ctx" class="mono brand" style="font-size:12px;font-weight:500;flex-shrink:0;">[GLOBAL] &gt;</span>
+              <input id="scpi-in" type="text" class="field field-sm mono" style="flex:1;" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm" data-i18n="btn_send">发送</button>
+            </form>
+          </div>
+        </section>

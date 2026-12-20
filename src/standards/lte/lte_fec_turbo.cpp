@@ -1,4 +1,5 @@
 #include "lte_internal.hpp"
+#include "lte_turbo_internal.hpp"
 
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
 
@@ -14,75 +15,14 @@ namespace astrolabe::standards::lte {
 
 namespace {
 
-struct QppEntry {
-    std::size_t k;
-    std::size_t f1;
-    std::size_t f2;
-};
-
-// Complete 188-entry 3GPP TS 36.212 Table 5.1.3-3 Turbo internal interleaver parameters.
-constexpr std::array<QppEntry, 188> kQppTable{{
-    {40, 3, 10},      {48, 7, 12},      {56, 19, 42},     {64, 7, 16},      {72, 7, 18},      {80, 11, 20},
-    {88, 5, 22},      {96, 11, 24},     {104, 7, 26},     {112, 41, 84},    {120, 103, 90},   {128, 15, 32},
-    {136, 9, 34},     {144, 17, 108},   {152, 9, 38},     {160, 21, 120},   {168, 101, 84},   {176, 21, 44},
-    {184, 57, 46},    {192, 23, 48},    {200, 13, 50},    {208, 27, 52},    {216, 11, 36},    {224, 27, 56},
-    {232, 85, 58},    {240, 29, 60},    {248, 33, 62},    {256, 15, 32},    {264, 17, 198},   {272, 33, 68},
-    {280, 103, 210},  {288, 19, 36},    {296, 19, 74},    {304, 37, 76},    {312, 19, 78},    {320, 21, 120},
-    {328, 21, 82},    {336, 115, 84},   {344, 193, 86},   {352, 21, 44},    {360, 133, 90},   {368, 81, 46},
-    {376, 45, 94},    {384, 23, 48},    {392, 243, 98},   {400, 151, 40},   {408, 155, 102},  {416, 25, 52},
-    {424, 51, 106},   {432, 47, 72},    {440, 91, 110},   {448, 29, 168},   {456, 29, 114},   {464, 247, 58},
-    {472, 29, 118},   {480, 89, 180},   {488, 91, 122},   {496, 157, 62},   {504, 55, 84},    {512, 31, 64},
-    {528, 17, 66},    {544, 35, 68},    {560, 227, 420},  {576, 65, 96},    {592, 19, 74},    {608, 37, 76},
-    {624, 41, 234},   {640, 39, 80},    {656, 185, 82},   {672, 43, 252},   {688, 21, 86},    {704, 155, 44},
-    {720, 79, 120},   {736, 139, 92},   {752, 23, 94},    {768, 217, 48},   {784, 25, 98},    {800, 17, 80},
-    {816, 127, 102},  {832, 25, 52},    {848, 239, 106},  {864, 17, 48},    {880, 137, 110},  {896, 215, 112},
-    {912, 29, 114},   {928, 15, 58},    {944, 147, 118},  {960, 29, 60},    {976, 59, 122},   {992, 65, 124},
-    {1008, 55, 84},   {1024, 31, 64},   {1056, 17, 66},   {1088, 171, 204}, {1120, 67, 140},  {1152, 35, 72},
-    {1184, 19, 74},   {1216, 39, 76},   {1248, 19, 78},   {1280, 199, 240}, {1312, 21, 82},   {1344, 211, 252},
-    {1376, 21, 86},   {1408, 43, 88},   {1440, 149, 60},  {1472, 45, 92},   {1504, 49, 846},  {1536, 71, 48},
-    {1568, 13, 28},   {1600, 17, 80},   {1632, 25, 102},  {1664, 183, 104}, {1696, 55, 954},  {1728, 127, 96},
-    {1760, 27, 110},  {1792, 29, 112},  {1824, 29, 114},  {1856, 57, 116},  {1888, 45, 354},  {1920, 31, 120},
-    {1952, 59, 610},  {1984, 185, 124}, {2016, 113, 420}, {2048, 31, 64},   {2112, 17, 66},   {2176, 171, 136},
-    {2240, 209, 420}, {2304, 253, 216}, {2368, 367, 444}, {2432, 265, 456}, {2496, 181, 468}, {2560, 39, 80},
-    {2624, 27, 164},  {2688, 127, 504}, {2752, 143, 172}, {2816, 43, 88},   {2880, 29, 300},  {2944, 45, 92},
-    {3008, 157, 188}, {3072, 47, 96},   {3136, 13, 28},   {3200, 111, 240}, {3264, 443, 204}, {3328, 51, 104},
-    {3392, 51, 212},  {3456, 451, 192}, {3520, 257, 220}, {3584, 57, 336},  {3648, 313, 228}, {3712, 271, 232},
-    {3776, 179, 236}, {3840, 331, 120}, {3904, 363, 244}, {3968, 375, 248}, {4032, 127, 168}, {4096, 31, 64},
-    {4160, 33, 130},  {4224, 43, 264},  {4288, 33, 134},  {4352, 477, 408}, {4416, 35, 138},  {4480, 233, 280},
-    {4544, 357, 142}, {4608, 337, 480}, {4672, 37, 146},  {4736, 71, 444},  {4800, 71, 120},  {4864, 37, 152},
-    {4928, 39, 462},  {4992, 127, 234}, {5056, 39, 158},  {5120, 39, 80},   {5184, 31, 96},   {5248, 113, 902},
-    {5312, 41, 166},  {5376, 251, 336}, {5440, 43, 170},  {5504, 21, 86},   {5568, 43, 174},  {5632, 45, 176},
-    {5696, 45, 178},  {5760, 161, 120}, {5824, 89, 182},  {5888, 323, 184}, {5952, 47, 186},  {6016, 23, 94},
-    {6080, 47, 190},  {6144, 263, 480},
-}};
-
-// 3GPP TS 36.212 Table 5.1.4-1: 32-column sub-block interleaver permutation for Turbo code.
-constexpr std::array<std::size_t, 32> kTurboColPerm{{
-    0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
-    1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31,
-}};
+using turbo_detail::QppEntry;
+using turbo_detail::build_qpp_perm;
+using turbo_detail::build_turbo_cb_layout;
+using turbo_detail::select_qpp_block;
+using turbo_detail::turbo_rv_start_k0;
 
 constexpr std::uint8_t kNullBit = 0xFFu;
 constexpr float kNegInf = -1e20f;
-
-[[nodiscard]] const QppEntry& select_qpp_block(std::size_t min_k) noexcept {
-    for (const auto& e : kQppTable) {
-        if (e.k >= min_k) return e;
-    }
-    return kQppTable.back();
-}
-
-[[nodiscard]] std::vector<std::size_t> build_qpp_perm(const QppEntry& qpp) {
-    std::vector<std::size_t> pi(qpp.k);
-    const auto f1 = static_cast<std::uint64_t>(qpp.f1);
-    const auto f2 = static_cast<std::uint64_t>(qpp.f2);
-    const auto k64 = static_cast<std::uint64_t>(qpp.k);
-    for (std::size_t i = 0; i < qpp.k; ++i) {
-        const auto ii = static_cast<std::uint64_t>(i);
-        pi[i] = static_cast<std::size_t>(((f1 * ii) % k64 + (((f2 * ii) % k64) * ii) % k64) % k64);
-    }
-    return pi;
-}
 
 void rsc_step(std::uint8_t st,
               std::uint8_t u,
@@ -118,58 +58,6 @@ void encode_rsc_with_tail(std::span<const std::uint8_t> x_in,
     }
 }
 
-// Build TS 36.212 §5.1.4.1.1 sub-block permutation: v[k] reads stream index map[k] (-1 => <NULL>).
-[[nodiscard]] std::vector<int> build_subblock_index_map(std::size_t d_len,
-                                                        std::size_t n_filler,
-                                                        bool is_stream2) {
-    constexpr std::size_t kCols = 32;
-    const std::size_t rows = (d_len + kCols - 1) / kCols;
-    const std::size_t k_pi = rows * kCols;
-    const std::size_t n_dummy = k_pi - d_len;
-    std::vector<int> out(k_pi, -1);
-
-    for (std::size_t k = 0; k < k_pi; ++k) {
-        const std::size_t col = kTurboColPerm[k / rows];
-        const std::size_t row = k % rows;
-        const std::size_t y_idx =
-            is_stream2 ? ((col + kCols * row + 1) % k_pi) : (row * kCols + col);
-        if (y_idx < n_dummy) continue;
-        const std::size_t d_idx = y_idx - n_dummy;
-        // TS 36.212 §5.1.3.2.1: filler bits at 0..F-1 are <NULL> in d^(0) and d^(1), never in d^(2).
-        if (!is_stream2 && d_idx < n_filler) continue;
-        out[k] = static_cast<int>(d_idx);
-    }
-    return out;
-}
-
-struct TurboCircularBufferLayout {
-    std::size_t rows{0};
-    std::size_t k_pi{0};
-    std::size_t n_cb{0};
-    std::vector<int> map01; // Maps v_k^(0) and v_k^(1) -> d_idx in [0, K+4) or -1 (<NULL>)
-    std::vector<int> map2;  // Maps v_k^(2) -> d_idx in [0, K+4) or -1 (<NULL>)
-};
-
-[[nodiscard]] TurboCircularBufferLayout build_turbo_cb_layout(std::size_t k_len,
-                                                              std::size_t n_filler) {
-    const std::size_t d_len = k_len + 4;
-    const std::size_t rows = (d_len + 31) / 32;
-    TurboCircularBufferLayout lay;
-    lay.rows = rows;
-    lay.k_pi = rows * 32;
-    lay.n_cb = 3 * lay.k_pi;
-    lay.map01 = build_subblock_index_map(d_len, n_filler, false);
-    lay.map2 = build_subblock_index_map(d_len, n_filler, true);
-    return lay;
-}
-
-[[nodiscard]] std::size_t turbo_rv_start_k0(const TurboCircularBufferLayout& lay,
-                                            std::size_t rv_idx) noexcept {
-    // TS 36.212 §5.1.4.1.2: k_0 = R * (2 * ceil(N_cb / (8 * R)) * rv_idx + 2).
-    const std::size_t step_cols = 2 * ((lay.n_cb + 8 * lay.rows - 1) / (8 * lay.rows));
-    return lay.rows * (step_cols * (rv_idx & 3u) + 2);
-}
-
 void pack_turbo_streams(std::span<const std::uint8_t> x1,
                         std::span<const std::uint8_t> z1,
                         std::span<const std::uint8_t> z2,
@@ -186,7 +74,6 @@ void pack_turbo_streams(std::span<const std::uint8_t> x1,
         d_streams[1][k] = (k < n_filler) ? kNullBit : z1[k];
         d_streams[2][k] = z2[k];
     }
-    // TS 36.212 §5.1.3.2.2 trellis termination stream mapping.
     d_streams[0][k_len + 0] = xt1[0];
     d_streams[0][k_len + 1] = zt1[1];
     d_streams[0][k_len + 2] = xt2[0];
@@ -291,7 +178,7 @@ struct TurboChannelStreams {
     std::vector<float> cb_llr(lay.n_cb, 0.0f);
     const std::size_t k0 = turbo_rv_start_k0(lay, rv_idx);
     std::size_t j = 0;
-    for (std::size_t i = 0; i < coded_llrs.size(); ) {
+    for (std::size_t i = 0; i < coded_llrs.size();) {
         const std::size_t pos = (k0 + j++) % lay.n_cb;
         if (is_null[pos] != 0u) continue;
         cb_llr[pos] += coded_llrs[i++];
@@ -323,21 +210,17 @@ struct TurboChannelStreams {
     return ch;
 }
 
-} // namespace
-
-Result<std::vector<std::uint8_t>> lte_turbo_encode_tb(std::span<const std::uint8_t> payload_bits,
-                                                      std::size_t out_coded_bits,
-                                                      std::size_t rv_idx) {
-    if (payload_bits.empty() || payload_bits.size() > 6120 || out_coded_bits == 0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "LTE single-codeblock Turbo encoder expects 1..6120 payload bits");
-    }
-    const auto crc_blk = threegpp::append_crc_bits(payload_bits, threegpp::CrcType::Crc24A);
-    const auto& qpp = select_qpp_block(crc_blk.size());
-    const std::size_t n_filler = qpp.k - crc_blk.size();
+[[nodiscard]] std::vector<std::uint8_t> encode_single_turbo_cb(
+    std::span<const std::uint8_t> cb_with_crc,
+    std::size_t out_coded_bits,
+    std::size_t rv_idx,
+    std::size_t explicit_qpp_k = 0) {
+    const auto& qpp = select_qpp_block(explicit_qpp_k > 0 ? explicit_qpp_k : cb_with_crc.size());
+    const std::size_t n_filler = qpp.k - cb_with_crc.size();
 
     std::vector<std::uint8_t> x1(qpp.k, 0u);
-    std::copy(crc_blk.begin(), crc_blk.end(), x1.begin() + static_cast<std::ptrdiff_t>(n_filler));
+    std::copy(cb_with_crc.begin(), cb_with_crc.end(),
+              x1.begin() + static_cast<std::ptrdiff_t>(n_filler));
     const auto pi = build_qpp_perm(qpp);
     std::vector<std::uint8_t> x2(qpp.k, 0u);
     for (std::size_t i = 0; i < qpp.k; ++i) x2[i] = x1[pi[i]];
@@ -366,7 +249,7 @@ Result<std::vector<std::uint8_t>> lte_turbo_encode_tb(std::span<const std::uint8
     const std::size_t k0 = turbo_rv_start_k0(lay, rv_idx);
     std::vector<std::uint8_t> out(out_coded_bits);
     std::size_t j = 0;
-    for (std::size_t i = 0; i < out_coded_bits; ) {
+    for (std::size_t i = 0; i < out_coded_bits;) {
         const std::uint8_t bit = w_buf[(k0 + j++) % lay.n_cb];
         if (bit == kNullBit) continue;
         out[i++] = bit;
@@ -374,16 +257,14 @@ Result<std::vector<std::uint8_t>> lte_turbo_encode_tb(std::span<const std::uint8
     return out;
 }
 
-Result<LteTurboDecodeOutput> lte_turbo_decode_tb(std::span<const float> coded_llrs,
-                                                 std::size_t payload_bits_len,
-                                                 std::size_t rv_idx,
-                                                 std::size_t max_iters) {
-    if (payload_bits_len == 0 || payload_bits_len > 6120 || coded_llrs.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "Invalid payload length or empty LLRs for LTE Turbo decoder");
-    }
-    const std::size_t crc_len = payload_bits_len + 24;
-    const auto& qpp = select_qpp_block(crc_len);
+[[nodiscard]] bool decode_single_turbo_cb(std::span<const float> coded_llrs,
+                                          std::size_t crc_len,
+                                          threegpp::CrcType crc_type,
+                                          std::size_t rv_idx,
+                                          std::size_t max_iters,
+                                          std::vector<std::uint8_t>& cand_crc_out,
+                                          std::size_t explicit_qpp_k = 0) {
+    const auto& qpp = select_qpp_block(explicit_qpp_k > 0 ? explicit_qpp_k : crc_len);
     const std::size_t n_filler = qpp.k - crc_len;
     const auto ch = unpack_turbo_cb_llrs(coded_llrs, qpp, crc_len, rv_idx);
     const auto pi = build_qpp_perm(qpp);
@@ -394,10 +275,9 @@ Result<LteTurboDecodeOutput> lte_turbo_decode_tb(std::span<const float> coded_ll
     std::vector<float> ext1(qpp.k, 0.0f), ext2(qpp.k, 0.0f);
     std::vector<float> app1(qpp.k, 0.0f), app2(qpp.k, 0.0f);
     std::vector<std::array<float, 8>> alpha_scratch(qpp.k + 4);
-    std::vector<std::uint8_t> cand_crc(crc_len, 0u);
+    cand_crc_out.assign(crc_len, 0u);
 
     const std::size_t iters = std::clamp<std::size_t>(max_iters, 1, 12);
-    bool crc_ok = false;
     for (std::size_t it = 0; it < iters; ++it) {
         siso_max_log_map(ch.sys1, ch.par1, apr1, ch.ts1, ch.tp1, alpha_scratch, ext1, app1);
         for (std::size_t i = 0; i < qpp.k; ++i) apr2[i] = ext1[pi[i]];
@@ -406,18 +286,165 @@ Result<LteTurboDecodeOutput> lte_turbo_decode_tb(std::span<const float> coded_ll
 
         for (std::size_t i = 0; i < crc_len; ++i) {
             const float total = ch.sys1[n_filler + i] + apr1[n_filler + i] + ext1[n_filler + i];
-            cand_crc[i] = (total < 0.0f) ? 1u : 0u;
+            cand_crc_out[i] = (total < 0.0f) ? 1u : 0u;
         }
-        if (threegpp::verify_crc_bits(cand_crc, threegpp::CrcType::Crc24A)) {
-            crc_ok = true;
-            break;
+        if (threegpp::verify_crc_bits(cand_crc_out, crc_type)) return true;
+    }
+    return false;
+}
+
+// 3GPP TS 36.212 §5.1.2 & §5.1.4.1.2 normative multi-CB segmentation & Q_m-aligned E_r plan.
+struct TurboSegmentationPlan {
+    std::size_t num_cbs{1};
+    std::size_t c_minus{0};
+    std::size_t k_minus{0};
+    std::size_t k_plus{0};
+    std::size_t filler_cb0{0};
+};
+
+[[nodiscard]] TurboSegmentationPlan compute_turbo_seg_plan(std::size_t b_tb_crc) noexcept {
+    TurboSegmentationPlan p;
+    p.num_cbs = (b_tb_crc + 6120 - 1) / 6120;
+    const std::size_t b_prime = b_tb_crc + p.num_cbs * 24;
+    p.k_plus = select_qpp_block((b_prime + p.num_cbs - 1) / p.num_cbs).k;
+    if (p.num_cbs > 1 && p.k_plus > 40) {
+        const std::size_t step =
+            (p.k_plus <= 512) ? 8 : (p.k_plus <= 1024 ? 16 : (p.k_plus <= 2048 ? 32 : 64));
+        p.k_minus = select_qpp_block(p.k_plus - step).k;
+        const std::size_t delta_k = p.k_plus - p.k_minus;
+        p.c_minus = (p.num_cbs * p.k_plus - b_prime) / delta_k;
+    }
+    const std::size_t c_plus = p.num_cbs - p.c_minus;
+    p.filler_cb0 = c_plus * p.k_plus + p.c_minus * p.k_minus - b_prime;
+    return p;
+}
+
+[[nodiscard]] std::size_t compute_turbo_cb_er(std::size_t total_e,
+                                              std::size_t num_cbs,
+                                              std::size_t r,
+                                              std::size_t qm) noexcept {
+    const std::size_t qm_eff = std::max<std::size_t>(1, qm);
+    if (total_e >= num_cbs * qm_eff && (total_e % qm_eff) == 0) {
+        const std::size_t g_prime = total_e / qm_eff;
+        const std::size_t gamma = g_prime % num_cbs;
+        const std::size_t sym_r = (g_prime / num_cbs) + ((r + gamma >= num_cbs) ? 1u : 0u);
+        return sym_r * qm_eff;
+    }
+    return (total_e / num_cbs) + ((r + (total_e % num_cbs) >= num_cbs) ? 1u : 0u);
+}
+
+} // namespace
+
+Result<std::vector<std::uint8_t>> lte_turbo_encode_tb(std::span<const std::uint8_t> payload_bits,
+                                                      std::size_t out_coded_bits,
+                                                      std::size_t rv_idx) {
+    if (payload_bits.empty() || payload_bits.size() > 6120 || out_coded_bits == 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "LTE single-codeblock Turbo encoder expects 1..6120 payload bits");
+    }
+    const auto crc_blk = threegpp::append_crc_bits(payload_bits, threegpp::CrcType::Crc24A);
+    return encode_single_turbo_cb(crc_blk, out_coded_bits, rv_idx);
+}
+
+Result<LteTurboDecodeOutput> lte_turbo_decode_tb(std::span<const float> coded_llrs,
+                                                 std::size_t payload_bits_len,
+                                                 std::size_t rv_idx,
+                                                 std::size_t max_iters) {
+    if (payload_bits_len == 0 || payload_bits_len > 6120 || coded_llrs.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid payload length or empty LLRs for LTE Turbo decoder");
+    }
+    for (float v : coded_llrs) {
+        if (!std::isfinite(v)) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite LLR in LTE Turbo decoder");
         }
     }
-
+    std::vector<std::uint8_t> cand_crc;
     LteTurboDecodeOutput out;
-    out.crc_pass = crc_ok;
+    out.crc_pass = decode_single_turbo_cb(
+        coded_llrs, payload_bits_len + 24, threegpp::CrcType::Crc24A, rv_idx, max_iters, cand_crc);
     out.payload_bits.assign(cand_crc.begin(),
                             cand_crc.begin() + static_cast<std::ptrdiff_t>(payload_bits_len));
+    return out;
+}
+
+Result<std::vector<std::uint8_t>> lte_turbo_encode_segmented_tb(
+    std::span<const std::uint8_t> payload_bits,
+    std::size_t out_coded_bits,
+    std::size_t rv_idx,
+    std::size_t qm) {
+    if (payload_bits.empty() || payload_bits.size() > 131072 || out_coded_bits == 0) {
+        return make_error(ErrorCode::InvalidArgument, "Invalid payload/output size for LTE Turbo");
+    }
+    if (payload_bits.size() <= 6120) {
+        return lte_turbo_encode_tb(payload_bits, out_coded_bits, rv_idx);
+    }
+    const auto tb_crc = threegpp::append_crc_bits(payload_bits, threegpp::CrcType::Crc24A);
+    const auto plan = compute_turbo_seg_plan(tb_crc.size());
+    if (out_coded_bits < plan.num_cbs) {
+        return make_error(ErrorCode::InvalidArgument, "LTE Turbo output shorter than CB count");
+    }
+    std::vector<std::uint8_t> out;
+    out.reserve(out_coded_bits);
+    std::size_t bit_off = 0;
+    for (std::size_t r = 0; r < plan.num_cbs; ++r) {
+        const std::size_t k_r = (r < plan.c_minus) ? plan.k_minus : plan.k_plus;
+        const std::size_t f_r = (r == 0) ? plan.filler_cb0 : 0;
+        const std::size_t seg_info = k_r - 24 - f_r;
+        const auto cb_crc = threegpp::append_crc_bits(
+            std::span<const std::uint8_t>(tb_crc.data() + bit_off, seg_info),
+            threegpp::CrcType::Crc24B);
+        bit_off += seg_info;
+        const std::size_t e_r = compute_turbo_cb_er(out_coded_bits, plan.num_cbs, r, qm);
+        const auto enc_cb = encode_single_turbo_cb(cb_crc, e_r, rv_idx, k_r);
+        out.insert(out.end(), enc_cb.begin(), enc_cb.end());
+    }
+    return out;
+}
+
+Result<LteTurboDecodeOutput> lte_turbo_decode_segmented_tb(std::span<const float> coded_llrs,
+                                                           std::size_t payload_bits_len,
+                                                           std::size_t rv_idx,
+                                                           std::size_t max_iters,
+                                                           std::size_t qm) {
+    if (payload_bits_len == 0 || payload_bits_len > 131072 || coded_llrs.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "Invalid input for LTE Turbo decoder");
+    }
+    if (payload_bits_len <= 6120) {
+        return lte_turbo_decode_tb(coded_llrs, payload_bits_len, rv_idx, max_iters);
+    }
+    for (float v : coded_llrs) {
+        if (!std::isfinite(v)) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite LLR in LTE Turbo decoder");
+        }
+    }
+    const std::size_t b = payload_bits_len + 24;
+    const auto plan = compute_turbo_seg_plan(b);
+    if (coded_llrs.size() < plan.num_cbs) {
+        return make_error(ErrorCode::InvalidArgument, "LTE Turbo LLRs shorter than CB count");
+    }
+    std::vector<std::uint8_t> tb_reassembled;
+    tb_reassembled.reserve(b);
+    bool all_ok = true;
+    std::size_t llr_off = 0;
+    for (std::size_t r = 0; r < plan.num_cbs; ++r) {
+        const std::size_t k_r = (r < plan.c_minus) ? plan.k_minus : plan.k_plus;
+        const std::size_t f_r = (r == 0) ? plan.filler_cb0 : 0;
+        const std::size_t seg_info = k_r - 24 - f_r;
+        const std::size_t e_r = compute_turbo_cb_er(coded_llrs.size(), plan.num_cbs, r, qm);
+        std::vector<std::uint8_t> cb_cand;
+        const bool ok = decode_single_turbo_cb(
+            coded_llrs.subspan(llr_off, e_r), seg_info + 24, threegpp::CrcType::Crc24B, rv_idx,
+            max_iters, cb_cand, k_r);
+        all_ok = all_ok && ok;
+        tb_reassembled.insert(tb_reassembled.end(), cb_cand.begin(),
+                              cb_cand.begin() + static_cast<std::ptrdiff_t>(seg_info));
+        llr_off += e_r;
+    }
+    LteTurboDecodeOutput out;
+    out.crc_pass = all_ok && threegpp::verify_crc_bits(tb_reassembled, threegpp::CrcType::Crc24A);
+    out.payload_bits.assign(tb_reassembled.begin(),
+                            tb_reassembled.begin() + static_cast<std::ptrdiff_t>(payload_bits_len));
     return out;
 }
 

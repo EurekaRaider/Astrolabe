@@ -1,0 +1,61 @@
+# ---------------------------------------------------------------------------
+# Compiler warning, sanitizer, coverage, and host SIMD configuration
+# ---------------------------------------------------------------------------
+if(ASTROLABE_ENABLE_TSAN AND ASTROLABE_ENABLE_ASAN)
+    message(FATAL_ERROR "ASTROLABE_ENABLE_TSAN and ASTROLABE_ENABLE_ASAN are mutually exclusive")
+endif()
+
+add_library(astrolabe_compile_options INTERFACE)
+if(MSVC)
+    target_compile_options(astrolabe_compile_options INTERFACE
+        /W4 /permissive- /Zc:__cplusplus /utf-8
+        $<$<CONFIG:Release>:/O2>
+    )
+    if(ASTROLABE_ENABLE_NATIVE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        target_compile_options(astrolabe_compile_options INTERFACE /arch:AVX2)
+    endif()
+else()
+    target_compile_options(astrolabe_compile_options INTERFACE
+        -Wall -Wextra -Wpedantic
+        $<$<CONFIG:Release>:-O3>
+    )
+    if(ASTROLABE_ENABLE_TSAN)
+        target_compile_options(astrolabe_compile_options INTERFACE -fsanitize=thread -g -fno-omit-frame-pointer)
+        target_link_options(astrolabe_compile_options INTERFACE -fsanitize=thread)
+    endif()
+    if(ASTROLABE_ENABLE_ASAN)
+        target_compile_options(astrolabe_compile_options INTERFACE -fsanitize=address,undefined -g -fno-omit-frame-pointer)
+        target_link_options(astrolabe_compile_options INTERFACE -fsanitize=address,undefined)
+    endif()
+    if(ASTROLABE_ENABLE_COVERAGE)
+        target_compile_options(astrolabe_compile_options INTERFACE -fprofile-instr-generate -fcoverage-mapping)
+        target_link_options(astrolabe_compile_options INTERFACE -fprofile-instr-generate)
+    endif()
+    if(ASTROLABE_ENABLE_NATIVE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag("-mavx2" ASTROLABE_COMPILER_SUPPORTS_AVX2)
+        if(ASTROLABE_COMPILER_SUPPORTS_AVX2)
+            target_compile_options(astrolabe_compile_options INTERFACE -mavx2 -mfma)
+        endif()
+    endif()
+endif()
+
+function(astrolabe_apply_c_plugin_options target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        if(ASTROLABE_ENABLE_TSAN)
+            target_compile_options(${target_name} PRIVATE -fsanitize=thread -g -fno-omit-frame-pointer)
+            target_link_options(${target_name} PRIVATE -fsanitize=thread)
+        endif()
+        if(ASTROLABE_ENABLE_ASAN)
+            target_compile_options(${target_name} PRIVATE -fsanitize=address,undefined -g -fno-omit-frame-pointer)
+            target_link_options(${target_name} PRIVATE -fsanitize=address,undefined)
+        endif()
+        if(ASTROLABE_ENABLE_COVERAGE)
+            target_compile_options(${target_name} PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+            target_link_options(${target_name} PRIVATE -fprofile-instr-generate)
+        endif()
+    endif()
+endfunction()

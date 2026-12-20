@@ -6,6 +6,7 @@
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/plugin/scpi_param_rule.hpp>
 #include <astrolabe/standards/3gpp/ca_combiner.hpp>
+#include <astrolabe/standards/3gpp/param_merge.hpp>
 #include <astrolabe/standards/lte/lte_module.hpp>
 
 #include <algorithm>
@@ -41,7 +42,7 @@ constexpr std::array<LteUlDispatchRow, 4> kLteUlTable{{
     {LteUlChannel::Srs, &analyze_lte_srs, &generate_lte_srs},
 }};
 
-constexpr std::array<ScpiParamRule, 27> kLteScpiRules{{
+constexpr auto kLteScpiRules = std::to_array<ScpiParamRule>({
     {"PRESet", "preset", "", "NONE", "", ScpiParamArity::Single},
     {"DUPLex", "duplex", "", "FDD", "", ScpiParamArity::Single},
     {"DIRection", "dir", "", "UL", "", ScpiParamArity::Single},
@@ -50,26 +51,38 @@ constexpr std::array<ScpiParamRule, 27> kLteScpiRules{{
     {"CHANnel", "ch", "", "PUSCH", "", ScpiParamArity::Single},
     {"CELLid", "cell_id", "", "0", "", ScpiParamArity::Single},
     {"RNTI", "rnti", "", "61", "", ScpiParamArity::Single},
+    {"SUBFrame", "subframe_idx", "", "2", "", ScpiParamArity::Single},
+    {"SUBFrames", "subframes", "", "1", "", ScpiParamArity::Single},
+    {"POWer:CLASs", "pc", "", "PC3", "", ScpiParamArity::Single},
     {"CA", "ca", "", "1CC", "", ScpiParamArity::Single},
     {"CA:STATe", "ca", "", "1CC", "", ScpiParamArity::Single},
-    {"PUSCh:RB", "rb_start", "rb_num", "0", "100", ScpiParamArity::PairCsv},
-    {"PUSCh:MODulation", "mod", "", "64QAM", "", ScpiParamArity::Single},
-    {"PUSCh:MCS", "mcs", "", "16", "", ScpiParamArity::Single},
-    {"PUCCh:FORMat", "pucch_fmt", "", "1A", "", ScpiParamArity::Single},
-    {"PRACh:FORMat", "prach_fmt", "", "0", "", ScpiParamArity::Single},
-    {"PRACh:INDex", "prach_idx", "", "3", "", ScpiParamArity::Single},
-    {"SRS:COMB", "srs_comb", "", "0", "", ScpiParamArity::Single},
+    {"PUSCh:RB", "rb_start", "rb_num", "0", "100", ScpiParamArity::PairCsv, "ch", "PUSCH"},
+    {"PUSCh:MODulation", "mod", "", "64QAM", "", ScpiParamArity::Single, "ch", "PUSCH"},
+    {"PUSCh:MCS", "mcs", "", "16", "", ScpiParamArity::Single, "ch", "PUSCH"},
+    {"PUCCh:FORMat", "pucch_fmt", "", "1A", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:BITS", "uci_bits", "", "4", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PRACh:FORMat", "prach_fmt", "", "0", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"PRACh:INDex", "prach_idx", "", "3", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"PRACh:ROOT", "prach_root", "", "22", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"PRACh:NCS", "prach_ncs", "", "13", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"SRS:COMB", "srs_comb", "", "0", "", ScpiParamArity::Single, "ch", "SRS"},
     {"CC#:BANDwidth", "cc#.bw", "", "20", "", ScpiParamArity::Single},
     {"CC#:BW", "cc#.bw", "", "20", "", ScpiParamArity::Single},
     {"CC#:CHANnel", "cc#.ch", "", "PUSCH", "", ScpiParamArity::Single},
-    {"CC#:PUSCh:RB", "cc#.rb_start", "cc#.rb_num", "0", "100", ScpiParamArity::PairCsv},
-    {"CC#:PUSCh:MODulation", "cc#.mod", "", "64QAM", "", ScpiParamArity::Single},
-    {"CC#:PUSCh:MCS", "cc#.mcs", "", "16", "", ScpiParamArity::Single},
-    {"CC#:PUCCh:FORMat", "cc#.pucch_fmt", "", "1A", "", ScpiParamArity::Single},
-    {"CC#:PRACh:FORMat", "cc#.prach_fmt", "", "0", "", ScpiParamArity::Single},
-    {"CC#:PRACh:INDex", "cc#.prach_idx", "", "3", "", ScpiParamArity::Single},
-    {"CC#:SRS:COMB", "cc#.srs_comb", "", "0", "", ScpiParamArity::Single},
-}};
+    {"CC#:CELLid", "cc#.cell_id", "", "0", "", ScpiParamArity::Single},
+    {"CC#:RNTI", "cc#.rnti", "", "61", "", ScpiParamArity::Single},
+    {"CC#:SUBFrame", "cc#.subframe_idx", "", "2", "", ScpiParamArity::Single},
+    {"CC#:PUSCh:RB", "cc#.rb_start", "cc#.rb_num", "0", "100", ScpiParamArity::PairCsv, "cc#.ch", "PUSCH"},
+    {"CC#:PUSCh:MODulation", "cc#.mod", "", "64QAM", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
+    {"CC#:PUSCh:MCS", "cc#.mcs", "", "16", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
+    {"CC#:PUCCh:FORMat", "cc#.pucch_fmt", "", "1A", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:BITS", "cc#.uci_bits", "", "4", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PRACh:FORMat", "cc#.prach_fmt", "", "0", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:PRACh:INDex", "cc#.prach_idx", "", "3", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:PRACh:ROOT", "cc#.prach_root", "", "22", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:PRACh:NCS", "cc#.prach_ncs", "", "13", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:SRS:COMB", "cc#.srs_comb", "", "0", "", ScpiParamArity::Single, "cc#.ch", "SRS"},
+});
 
 [[nodiscard]] bool is_2cc_enabled(const ParameterMap& params) {
     if (auto it = params.find("ca"); it != params.end()) {
@@ -79,29 +92,17 @@ constexpr std::array<ScpiParamRule, 27> kLteScpiRules{{
     return false;
 }
 
-[[nodiscard]] Result<void> validate_lte_burst_iq(const CalibratedIqBurst& burst) {
-    if (burst.meta.num_channels == 0 || burst.channel_view(0).empty() ||
-        !std::isfinite(burst.meta.sample_rate_hz) || !(burst.meta.sample_rate_hz > 0.0)) {
-        return make_error(ErrorCode::InvalidArgument, "Empty or invalid IQ burst for LTE analysis");
-    }
-    for (const auto& s : burst.channel_view(0)) {
-        if (!std::isfinite(s.real()) || !std::isfinite(s.imag())) {
-            return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples in LTE burst");
-        }
-    }
-    return {};
-}
-
 [[nodiscard]] Result<MeasurementResult> analyze_single_lte_cc(const CalibratedIqBurst& burst,
                                                               const LteResolvedConfig& cfg,
                                                               dsp::IFftBackend& fft) {
-    if (auto v = validate_lte_burst_iq(burst); !v) return std::unexpected(v.error());
+    auto raw_iq_res = threegpp::validate_3gpp_burst_iq(burst, "LTE");
+    if (!raw_iq_res) return std::unexpected(raw_iq_res.error());
     if (cfg.dir == LteLinkDir::Downlink) {
         return make_error(ErrorCode::NotSupported,
                           "LTE Downlink presets/channels are for VSG TX or stitched SEM/ACLR; "
                           "VSA demodulates UL (PUSCH/PUCCH/PRACH/SRS)");
     }
-    const auto raw_iq = burst.channel_view(0);
+    const auto raw_iq = *raw_iq_res;
     const double raw_fs_hz = burst.meta.sample_rate_hz;
     const auto grid = make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, raw_fs_hz);
     const double target_fs_hz = grid.sample_rate_hz();
@@ -176,7 +177,9 @@ public:
 
     Result<MeasurementResult> analyze(const CalibratedIqBurst& burst,
                                       const ParameterMap& params) override {
-        if (auto v = validate_lte_burst_iq(burst); !v) return std::unexpected(v.error());
+        if (auto v = threegpp::validate_3gpp_burst_iq(burst, "LTE"); !v) {
+            return std::unexpected(v.error());
+        }
         if (!is_2cc_enabled(params)) {
             auto cfg = resolve_lte_config(params);
             if (!cfg) return std::unexpected(cfg.error());
@@ -189,45 +192,17 @@ private:
     std::unique_ptr<dsp::IFftBackend> fft_;
 };
 
-[[nodiscard]] Result<IdealBasebandWaveform> resample_lte_wf_if_needed(IdealBasebandWaveform&& wf,
-                                                                      double target_srate_hz) {
-    if (!(target_srate_hz > 0.0) || dsp::is_exact_sample_rate(wf.sample_rate_hz, target_srate_hz)) {
-        return std::move(wf);
-    }
-    const std::size_t pre_pkt = std::min(wf.packet_samples, wf.samples.size());
-    const double pre_pkt_mean =
-        (pre_pkt > 0)
-            ? dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples).subspan(0, pre_pkt)).mean_mw
-            : 1.0;
-    auto rs = dsp::resample_iq(wf.samples, wf.sample_rate_hz, target_srate_hz);
-    if (!rs) return std::unexpected(rs.error());
-    const double ratio = target_srate_hz / wf.sample_rate_hz;
-    wf.packet_samples = std::min<std::size_t>(
-        rs->size(),
-        std::max<std::size_t>(1, static_cast<std::size_t>(std::round(wf.packet_samples * ratio))));
-    wf.samples = std::move(*rs);
-    wf.idle_samples = wf.samples.size() - wf.packet_samples;
-    wf.sample_rate_hz = target_srate_hz;
-    const auto post_st = dsp::compute_power_stats_mw(
-        std::span<const ComplexF>(wf.samples).subspan(0, wf.packet_samples));
-    if (pre_pkt_mean > 1e-20 && post_st.mean_mw > 1e-20) {
-        const auto gain = static_cast<float>(std::sqrt(pre_pkt_mean / post_st.mean_mw));
-        for (auto& s : wf.samples) s *= gain;
-        const double scaled_peak = post_st.peak_mw * (pre_pkt_mean / post_st.mean_mw);
-        wf.papr_db = 10.0 * std::log10(std::max(1.0, scaled_peak));
-    }
-    return std::move(wf);
-}
-
 class LteWaveformGenerator final : public IWaveformGenerator {
 public:
     LteWaveformGenerator() : fft_(dsp::create_default_fft_backend()) {}
 
     Result<IdealBasebandWaveform> generate(const ParameterMap& params) override {
-        double target_srate_hz = 0.0;
+        std::optional<double> target_srate_hz;
         if (auto it = params.find("srate"); it != params.end()) {
             auto v = parse_double(it->second);
-            if (!v || *v <= 0.0) return make_error(ErrorCode::InvalidArgument, "Invalid srate");
+            if (!v || !std::isfinite(*v) || *v <= 0.0) {
+                return make_error(ErrorCode::InvalidArgument, "Invalid srate");
+            }
             target_srate_hz = *v;
         }
         if (!is_2cc_enabled(params)) {
@@ -235,7 +210,12 @@ public:
             if (!cfg) return std::unexpected(cfg.error());
             auto wf = generate_single_lte_cc(*cfg, *fft_);
             if (!wf) return wf;
-            return resample_lte_wf_if_needed(std::move(*wf), target_srate_hz);
+            if (auto r = threegpp::resample_3gpp_waveform_if_needed(
+                    *wf, target_srate_hz, wf->occupied_bw_hz, "LTE");
+                !r) {
+                return std::unexpected(r.error());
+            }
+            return wf;
         }
 
         auto cfg0 = resolve_lte_config(params, "cc0.");
@@ -251,7 +231,7 @@ public:
         const auto [off0_hz, off1_hz] =
             threegpp::compute_2cc_center_offsets_hz(cfg0->bw.bw_hz(), cfg1->bw.bw_hz(), spacing_hz);
         const double agg_bw_hz = spacing_hz + 0.5 * (cfg0->bw.bw_hz() + cfg1->bw.bw_hz());
-        const double wide_fs_hz = (target_srate_hz > 0.0) ? target_srate_hz : 61.44e6;
+        const double wide_fs_hz = target_srate_hz.value_or(61.44e6);
         return threegpp::combine_2cc_waveforms(*wf0, *wf1, off0_hz, off1_hz, wide_fs_hz, agg_bw_hz);
     }
 
@@ -308,7 +288,8 @@ SignalCharacteristics LteModule::signal_characteristics(const VsaConfig& vsa,
                                                         const ParameterMap& params) const {
     SignalCharacteristics sc;
     sc.papr_db = is_2cc_enabled(params) ? 10.5 : 8.5;
-    sc.occupied_bw_hz = (vsa.bandwidth_hz > 0.0) ? vsa.bandwidth_hz : 18.0e6;
+    sc.occupied_bw_hz =
+        (std::isfinite(vsa.bandwidth_hz) && vsa.bandwidth_hz > 0.0) ? vsa.bandwidth_hz : 18.0e6;
     sc.min_required_snr_db = 18.0;
     sc.required_evm_floor_db = -30.0;
 
@@ -341,6 +322,22 @@ SignalCharacteristics LteModule::signal_characteristics(const VsaConfig& vsa,
 Result<MeasurementResult> LteModule::evaluate_stitched_mask(const SpectrumTrace& trace,
                                                             double center_freq_hz,
                                                             const ParameterMap& params) const {
+    if (!std::isfinite(center_freq_hz) ||
+        (!trace.power_dbm.empty() &&
+         (!std::isfinite(trace.start_freq_hz) || !std::isfinite(trace.bin_spacing_hz) ||
+          trace.bin_spacing_hz <= 0.0 || !std::isfinite(trace.rbw_hz) || trace.rbw_hz <= 0.0 ||
+          !std::isfinite(trace.start_freq_hz +
+                         static_cast<double>(trace.power_dbm.size() - 1) *
+                             trace.bin_spacing_hz)))) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid SpectrumTrace geometry for LTE stitched spectral mask");
+    }
+    for (float p_dbm : trace.power_dbm) {
+        if (!std::isfinite(p_dbm)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "LTE stitched SpectrumTrace contains non-finite PSD bin");
+        }
+    }
     auto mp = resolve_stitched_mask_params(params);
     if (!mp) return std::unexpected(mp.error());
 
@@ -385,7 +382,7 @@ std::span<const ScpiParamRule> LteModule::scpi_param_rules() const noexcept {
 void LteModule::merge_param_entry(ParameterMap& params,
                                   std::string_view key,
                                   std::string_view value) const {
-    merge_standard_param_entry(params, key, value);
+    threegpp::merge_3gpp_param_entry(params, key, value);
 }
 
 std::shared_ptr<IStandardModule> create_lte_module() {

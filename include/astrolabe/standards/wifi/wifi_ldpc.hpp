@@ -78,17 +78,20 @@ struct LdpcRateMatchParams {
     const LdpcRateMatchParams& rm,
     WifiCodeRate rate);
 
-// IEEE Std 802.11ax-2021 §27.3.12.10 / 802.11be §36.3.12.12 LDPC Tone Mapper (D_TM)
-[[nodiscard]] std::size_t ldpc_tone_mapping_distance(std::size_t n_sd) noexcept;
+// IEEE Std 802.11ac-2013 Table 21-22 (VHT) & 802.11ax-2021 §27.3.12.10 / 802.11be §36.3.12.12 LDPC Tone Mapper (D_TM)
+[[nodiscard]] std::size_t ldpc_tone_mapping_distance(std::size_t n_sd,
+                                                     bool is_vht = false) noexcept;
 [[nodiscard]] std::vector<std::uint8_t> ldpc_tone_map_symbol(
     std::span<const std::uint8_t> sym_bits,
     std::size_t n_sd,
     std::size_t n_bpsc,
-    bool inverse = false);
+    bool inverse = false,
+    bool is_vht = false);
 void ldpc_tone_map_symbol_into(std::span<const std::uint8_t> sym_bits,
                                std::size_t n_sd,
                                std::size_t n_bpsc,
                                bool inverse,
-                               std::vector<std::uint8_t>& out);
+                               std::vector<std::uint8_t>& out,
+                               bool is_vht = false);
 
 } // namespace astrolabe::standards::wifi

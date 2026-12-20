@@ -54,13 +54,14 @@ namespace {
 }
 
 void write_pss_symbol(threegpp::ResourceGrid& grid,
-                      std::vector<std::vector<bool>>& occupied,
+                      std::vector<std::uint8_t>& occupied,
                       std::size_t sym_idx,
                       std::uint16_t cell_id) noexcept {
     constexpr std::array<std::size_t, 3> kPssRoots{{25, 29, 34}};
-    const std::size_t c0 = grid.num_subcarriers / 2 - 36;
-    const std::size_t start_62 = grid.num_subcarriers / 2 - 31;
-    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx][sc] = true;
+    const std::size_t n_sc = grid.num_subcarriers;
+    const std::size_t c0 = n_sc / 2 - 36;
+    const std::size_t start_62 = n_sc / 2 - 31;
+    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx * n_sc + sc] = 1u;
 
     auto row_pss = grid.symbol_row(sym_idx);
     const double u = static_cast<double>(kPssRoots[cell_id % 3]);
@@ -73,13 +74,14 @@ void write_pss_symbol(threegpp::ResourceGrid& grid,
 }
 
 void write_sss_symbol(threegpp::ResourceGrid& grid,
-                      std::vector<std::vector<bool>>& occupied,
+                      std::vector<std::uint8_t>& occupied,
                       std::size_t sym_idx,
                       std::uint16_t cell_id,
                       std::size_t sf_idx) noexcept {
-    const std::size_t c0 = grid.num_subcarriers / 2 - 36;
-    const std::size_t start_62 = grid.num_subcarriers / 2 - 31;
-    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx][sc] = true;
+    const std::size_t n_sc = grid.num_subcarriers;
+    const std::size_t c0 = n_sc / 2 - 36;
+    const std::size_t start_62 = n_sc / 2 - 31;
+    for (std::size_t sc = c0; sc < c0 + 72; ++sc) occupied[sym_idx * n_sc + sc] = 1u;
 
     const auto sss = generate_lte_sss_sequence(cell_id, sf_idx);
     auto row_sss = grid.symbol_row(sym_idx);
@@ -87,7 +89,7 @@ void write_sss_symbol(threegpp::ResourceGrid& grid,
 }
 
 void map_lte_pss_sss(threegpp::ResourceGrid& grid,
-                     std::vector<std::vector<bool>>& occupied,
+                     std::vector<std::uint8_t>& occupied,
                      const LteResolvedConfig& cfg,
                      std::size_t sf_idx) noexcept {
     if (grid.num_subcarriers < 72) return;
@@ -97,17 +99,16 @@ void map_lte_pss_sss(threegpp::ResourceGrid& grid,
         write_pss_symbol(grid, occupied, 6, cfg.cell_id);
         return;
     }
-    // 3GPP TS 36.211 §6.11.1.2 / §6.11.2.2 Frame Structure Type 2 (TDD, Normal CP):
-    // SSS at symbol 13 of subframes 0 & 5; PSS at symbol 2 of subframes 1 & 6.
     if ((sf_idx % 5) == 0) write_sss_symbol(grid, occupied, 13, cfg.cell_id, sf_idx);
     if ((sf_idx % 5) == 1) write_pss_symbol(grid, occupied, 2, cfg.cell_id);
 }
 
 void map_lte_crs(threegpp::ResourceGrid& grid,
-                 std::vector<std::vector<bool>>& occupied,
+                 std::vector<std::uint8_t>& occupied,
                  std::uint16_t cell_id,
                  std::size_t sf_idx) {
-    const std::size_t n_rb = grid.num_subcarriers / 12;
+    const std::size_t n_sc = grid.num_subcarriers;
+    const std::size_t n_rb = n_sc / 12;
     const std::size_t v_shift = cell_id % 6;
     for (std::size_t sym : {0u, 4u, 7u, 11u}) {
         const std::size_t slot_ns = 2 * (sf_idx % 10) + (sym >= 7 ? 1 : 0);
@@ -116,25 +117,25 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
             ((1u << 10u) * static_cast<std::uint32_t>(7 * (slot_ns + 1) + l_in_slot + 1) *
              static_cast<std::uint32_t>(2 * cell_id + 1)) +
             static_cast<std::uint32_t>(2 * cell_id) + 1u;
-        const auto crs_qpsk = threegpp::generate_gold_qpsk(c_init, 2 * 110);
+        const auto crs_qpsk = threegpp::generate_gold_qpsk_slice(c_init, 110 - n_rb, 2 * n_rb);
         const std::size_t v_off = (l_in_slot == 0) ? 0 : 3;
         auto row = grid.symbol_row(sym);
         for (std::size_t m = 0; m < 2 * n_rb; ++m) {
             const std::size_t sc = 6 * m + ((v_off + v_shift) % 6);
-            if (sc >= grid.num_subcarriers) continue;
-            row[sc] = crs_qpsk[m + 110 - n_rb];
-            occupied[sym][sc] = true;
+            if (sc >= n_sc) continue;
+            row[sc] = crs_qpsk[m];
+            occupied[sym * n_sc + sc] = 1u;
         }
     }
 }
 
 [[nodiscard]] Result<void> map_lte_pdcch(threegpp::ResourceGrid& grid,
-                                         std::vector<std::vector<bool>>& occupied,
+                                         std::vector<std::uint8_t>& occupied,
                                          const LteResolvedConfig& cfg,
                                          std::size_t sf_idx) {
     std::size_t pdcch_res = 0;
     for (std::size_t sc = 0; sc < grid.num_subcarriers; ++sc) {
-        if (!occupied[0][sc]) ++pdcch_res;
+        if (occupied[sc] == 0u) ++pdcch_res;
     }
     if (pdcch_res == 0) return {};
 
@@ -150,30 +151,30 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     auto row0 = grid.symbol_row(0);
     std::size_t idx = 0;
     for (std::size_t sc = 0; sc < grid.num_subcarriers; ++sc) {
-        if (occupied[0][sc]) continue;
+        if (occupied[sc] != 0u) continue;
         row0[sc] = (*dci_syms)[idx++];
-        occupied[0][sc] = true;
+        occupied[sc] = 1u;
     }
     return {};
 }
 
 [[nodiscard]] Result<void> map_lte_pbch(threegpp::ResourceGrid& grid,
-                                        std::vector<std::vector<bool>>& occupied,
+                                        std::vector<std::uint8_t>& occupied,
                                         const LteResolvedConfig& cfg,
                                         std::size_t sf_idx) {
-    if ((sf_idx % 10) != 0 || grid.num_subcarriers < 72) return {};
-    const std::size_t c0 = grid.num_subcarriers / 2 - 36;
+    const std::size_t n_sc = grid.num_subcarriers;
+    if ((sf_idx % 10) != 0 || n_sc < 72) return {};
+    const std::size_t c0 = n_sc / 2 - 36;
     const std::size_t crs_mod3 = cfg.cell_id % 3;
-    // TS 36.211 §6.6.4: reserve 4-port CRS REs on slot-1 symbols l=7,8 unconditionally.
     for (std::size_t l : {7u, 8u}) {
         for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
-            if ((sc % 3) == crs_mod3) occupied[l][sc] = true;
+            if ((sc % 3) == crs_mod3) occupied[l * n_sc + sc] = 1u;
         }
     }
     std::size_t pbch_res = 0;
     for (std::size_t l = 7; l <= 10; ++l) {
         for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
-            if (!occupied[l][sc]) ++pbch_res;
+            if (occupied[l * n_sc + sc] == 0u) ++pbch_res;
         }
     }
     if (pbch_res == 0) return {};
@@ -190,9 +191,9 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     for (std::size_t l = 7; l <= 10; ++l) {
         auto row = grid.symbol_row(l);
         for (std::size_t sc = c0; sc < c0 + 72; ++sc) {
-            if (occupied[l][sc]) continue;
+            if (occupied[l * n_sc + sc] != 0u) continue;
             row[sc] = (*pbch_qpsk)[idx++];
-            occupied[l][sc] = true;
+            occupied[l * n_sc + sc] = 1u;
         }
     }
     return {};
@@ -220,17 +221,17 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
 }
 
 [[nodiscard]] Result<void> fill_lte_pdsch_grid(threegpp::ResourceGrid& grid,
-                                               const std::vector<std::vector<bool>>& occupied,
+                                               const std::vector<std::uint8_t>& occupied,
                                                const LteResolvedConfig& cfg,
                                                std::size_t sf) {
-    // TS 36.141 §6.1.1.3: E-TM2 allocates a single 64-QAM PRB.
+    const std::size_t n_sc = grid.num_subcarriers;
     const std::size_t eff_rb_num = (cfg.dl_profile == "ETM_2") ? 1u : cfg.rb_num;
-    const std::size_t sc_lo = 12 * cfg.rb_start;
-    const std::size_t sc_hi = std::min(grid.num_subcarriers, sc_lo + 12 * eff_rb_num);
+    const std::size_t sc_lo = std::min(12 * cfg.rb_start, n_sc);
+    const std::size_t sc_hi = std::min(n_sc, sc_lo + 12 * eff_rb_num);
     std::size_t pdsch_res = 0;
     for (std::size_t l = 1; l < 14; ++l) {
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
-            if (!occupied[l][sc]) ++pdsch_res;
+            if (occupied[l * n_sc + sc] == 0u) ++pdsch_res;
         }
     }
     if (pdsch_res == 0) return {};
@@ -242,9 +243,11 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     if (cfg.dl_profile.rfind("ETM", 0) == 0) {
         scr_bits = threegpp::generate_gold_bits(c_init, pdsch_res * qm);
     } else {
-        const auto tb =
-            threegpp::generate_gold_bits(0xD100u + static_cast<std::uint32_t>(sf), cfg.tbs_bits);
-        auto coded = lte_turbo_encode_tb(tb, pdsch_res * qm, 0);
+        const auto tb = threegpp::generate_gold_bits(
+            0xD100u + static_cast<std::uint32_t>(sf % 10), cfg.tbs_bits);
+        auto coded = (cfg.tbs_bits > 6120)
+                         ? lte_turbo_encode_segmented_tb(tb, pdsch_res * qm, 0, qm)
+                         : lte_turbo_encode_tb(tb, pdsch_res * qm, 0);
         if (!coded) return std::unexpected(coded.error());
         scr_bits = threegpp::scramble_bits_gold(*coded, c_init);
     }
@@ -256,7 +259,7 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     for (std::size_t l = 1; l < 14; ++l) {
         auto row = grid.symbol_row(l);
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
-            if (occupied[l][sc]) continue;
+            if (occupied[l * n_sc + sc] != 0u) continue;
             const std::size_t rel_rb = (sc - sc_lo) / 12;
             row[sc] = (*pdsch_syms)[idx++] * rb_gains[rel_rb];
         }
@@ -270,7 +273,7 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     std::size_t sf,
     dsp::IFftBackend& fft) {
     threegpp::ResourceGrid grid(14, grid_spec.total_sc());
-    std::vector<std::vector<bool>> occupied(14, std::vector<bool>(grid_spec.total_sc(), false));
+    std::vector<std::uint8_t> occupied(14 * grid_spec.total_sc(), 0u);
     map_lte_pss_sss(grid, occupied, cfg, sf);
     map_lte_crs(grid, occupied, cfg.cell_id, sf);
     if (auto r = map_lte_pdcch(grid, occupied, cfg, sf); !r) return std::unexpected(r.error());

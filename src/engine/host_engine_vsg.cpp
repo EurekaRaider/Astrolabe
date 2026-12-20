@@ -130,7 +130,6 @@ Result<void> HostEngine::launch_tx_waveform_checked(
 
     auto res = device_->start_tx_waveform_shared(wf, norm_cfg);
     const bool fallback_active = res.has_value() ? true : device_->is_tx_active();
-
     bool global_stopped = false;
     bool ch_stopped = false;
     {
@@ -138,23 +137,16 @@ Result<void> HostEngine::launch_tx_waveform_checked(
         global_stopped = (tx_global_stop_epoch_ != start_global_ep);
         ch_stopped = global_stopped;
         for (std::size_t i = 0; !ch_stopped && i < target_chs.size(); ++i) {
-            if (target_chs[i] < tx_channel_stop_epoch_.size() &&
-                tx_channel_stop_epoch_[target_chs[i]] != start_ch_eps[i]) {
-                ch_stopped = true;
-            }
+            ch_stopped = (target_chs[i] < tx_channel_stop_epoch_.size() &&
+                          tx_channel_stop_epoch_[target_chs[i]] != start_ch_eps[i]);
         }
         if (!ch_stopped) {
-            if (res && store_loaded_wf) {
-                loaded_waveform_ = std::move(wf);
-            }
-            if (update_global_playing) {
-                vsg_cfg_.playing = fallback_active;
-            }
+            if (res && store_loaded_wf) loaded_waveform_ = std::move(wf);
+            if (update_global_playing) vsg_cfg_.playing = fallback_active;
         } else if (update_global_playing && global_stopped) {
             vsg_cfg_.playing = false;
         }
     }
-
     if (res && ch_stopped) {
         if (global_stopped) {
             (void)device_->stop_tx();
@@ -163,9 +155,7 @@ Result<void> HostEngine::launch_tx_waveform_checked(
             if (update_global_playing) {
                 const bool now_active = device_->is_tx_active();
                 std::lock_guard<std::mutex> st_lock(state_mu_);
-                if (tx_global_stop_epoch_ == start_global_ep) {
-                    vsg_cfg_.playing = now_active;
-                }
+                if (tx_global_stop_epoch_ == start_global_ep) vsg_cfg_.playing = now_active;
             }
         }
     }

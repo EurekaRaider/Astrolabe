@@ -1,0 +1,92 @@
+        <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+        <section id="view-overview" class="view-section">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="ov_title">仪表在线，运行平稳</h1>
+              <p class="page-sub" id="ov-sub">--</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btn-refresh-ov" class="btn btn-secondary" data-i18n="btn_refresh">刷新状态</button>
+              <button type="button" id="btn-parallel" class="ctrl-write btn btn-primary">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                <span data-i18n="ov_run_par">执行多工位并行测试</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="card card-pad">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid var(--hairline);">
+              <span class="card-title" data-i18n="ov_hw_cap">硬件射频能力边界</span>
+              <div id="ov-std-pills" style="display:flex;flex-wrap:wrap;gap:6px;" class="mono"></div>
+            </div>
+            <div class="grid-4">
+              <div>
+                <div class="kpi-label" data-i18n="hw_freq">射频频率覆盖</div>
+                <div class="kpi-val mono" id="hw-freq">--</div>
+                <div class="kpi-sub" id="hw-ch">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_bw">瞬时 / 平坦带宽</div>
+                <div class="kpi-val mono" id="hw-bw">--</div>
+                <div class="kpi-sub mono" id="hw-srate">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_dr">接收动态范围</div>
+                <div class="kpi-val mono" id="hw-dr">--</div>
+                <div class="kpi-sub mono" id="hw-nf">--</div>
+                <div class="kpi-sub mono" id="hw-gains" style="margin-top:2px;">--</div>
+              </div>
+              <div>
+                <div class="kpi-label" data-i18n="hw_evm">仪表本底 EVM</div>
+                <div class="kpi-val mono ok" id="hw-evm">--</div>
+                <div class="kpi-sub mono" id="hw-compute">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2-1">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="ov_stations">多工位独立实例 (Multi-DUT)</div>
+                  <div id="par-arb-note" class="faint" style="font-size:11.5px;margin-top:2px;" data-i18n="ov_arb_idle">已绑定的逻辑工位将在此实时汇总</div>
+                </div>
+                <span class="faint" style="font-size:11.5px;" data-i18n="ov_click_hint">点击工位进入波形分析</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="th_inst">工位 / 端口</th>
+                      <th data-i18n="th_ch">通道</th>
+                      <th data-i18n="th_std">制式</th>
+                      <th data-i18n="th_freq">中心频率</th>
+                      <th data-i18n="th_readout">最近测量读数</th>
+                      <th class="text-right" data-i18n="th_verdict">判定</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stations-tbody" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card card-pad" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+              <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                  <span class="card-title" data-i18n="ov_runtime">运行态快照</span>
+                  <button type="button" data-jump="calibration" class="btn btn-ghost btn-sm brand" data-i18n="btn_manage">管理</button>
+                </div>
+                <div class="list-divide" style="font-size:12.5px;">
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_cal">热校准快照</span><span class="mono" id="ov-cal-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_fix">活跃治具</span><span class="mono" id="ov-fix-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_endpoints">协议服务</span><span class="mono ok" id="ov-ep-label">--</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_log">异步文件日志</span><span class="mono" id="ov-log-badge">OFF</span></div>
+                  <div class="foot-row" style="padding:9px 0;"><span class="muted" data-i18n="rt_err">错误队列</span><button type="button" data-jump="diagnostics" class="btn btn-ghost btn-sm mono" id="ov-err-link">0</button></div>
+                </div>
+              </div>
+              <div class="well" style="padding:11px 12px;font-size:12px;color:var(--ink-2);" data-i18n="ov_hotpath_note">
+                网页服务运行在独立 I/O 线程，仅读取不可变结果快照与二进制降采样迹线，对 DSP 采样热路径零锁干扰。
+              </div>
+            </div>
+          </div>
+        </section>

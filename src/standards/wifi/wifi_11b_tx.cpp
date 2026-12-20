@@ -75,6 +75,33 @@ Result<double> parse_11b_tx_rate_mbps(const ParameterMap& params) {
     return rate_mbps;
 }
 
+[[nodiscard]] Result<void> parse_11b_preamble_and_scrambler(const ParameterMap& params,
+                                                            Dot11bTxConfig& cfg) {
+    if (auto it = params.find("preamble"); it != params.end()) {
+        const std::string p = to_upper(trim(it->second));
+        if (p == "SHORT") {
+            if (cfg.rate_mbps < 1.5) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "802.11b short PLCP preamble requires rate >= 2 Mbps");
+            }
+            cfg.short_preamble = true;
+        } else if (p != "LONG") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "802.11b preamble must be 'long' or 'short'");
+        }
+    }
+    cfg.scrambler_seed = cfg.short_preamble ? 0x1Bu : 0x6Cu;
+    if (auto it = params.find("scrambler"); it != params.end()) {
+        auto sc = parse_int(it->second);
+        if (!sc || *sc < 1 || *sc > 127) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "802.11b scrambler seed must be in 1..127");
+        }
+        cfg.scrambler_seed = static_cast<std::uint8_t>(*sc);
+    }
+    return {};
+}
+
 Result<Dot11bTxConfig> parse_11b_tx_config(const ParameterMap& params) {
     Dot11bTxConfig cfg;
     auto rate_res = parse_11b_tx_rate_mbps(params);
@@ -90,29 +117,8 @@ Result<Dot11bTxConfig> parse_11b_tx_config(const ParameterMap& params) {
     if (cfg.psdu_bytes == 0 || cfg.psdu_bytes > 4095) {
         return make_error(ErrorCode::InvalidArgument, "802.11b PSDU length must be 1..4095 bytes");
     }
-
-    if (auto it = params.find("preamble"); it != params.end()) {
-        const std::string p = to_upper(trim(it->second));
-        if (p == "SHORT") {
-            if (cfg.rate_mbps < 1.5) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "802.11b short PLCP preamble requires rate >= 2 Mbps");
-            }
-            cfg.short_preamble = true;
-        } else if (p != "LONG") {
-            return make_error(ErrorCode::InvalidArgument,
-                              "802.11b preamble must be 'long' or 'short'");
-        }
-    }
-
-    cfg.scrambler_seed = cfg.short_preamble ? 0x1Bu : 0x6Cu;
-    if (auto it = params.find("scrambler"); it != params.end()) {
-        auto sc = parse_int(it->second);
-        if (!sc || *sc < 1 || *sc > 127) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "802.11b scrambler seed must be in 1..127");
-        }
-        cfg.scrambler_seed = static_cast<std::uint8_t>(*sc);
+    if (auto pr = parse_11b_preamble_and_scrambler(params, cfg); !pr) {
+        return std::unexpected(pr.error());
     }
 
     const auto idle_it = params.contains("idle_us") ? params.find("idle_us") : params.find("idle");
@@ -124,7 +130,6 @@ Result<Dot11bTxConfig> parse_11b_tx_config(const ParameterMap& params) {
     if (!std::isfinite(cfg.idle_us) || cfg.idle_us < 0.0 || cfg.idle_us > 100000.0) {
         return make_error(ErrorCode::InvalidArgument, "802.11b idle_us must be in [0, 100000]");
     }
-
     if (auto it = params.find("srate"); it != params.end()) {
         auto r = parse_double(it->second);
         if (!r) return std::unexpected(r.error());

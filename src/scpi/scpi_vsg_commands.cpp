@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
@@ -95,7 +96,8 @@ Result<void> ScpiRouter::load_inst_waveform(std::string_view inst_id, const std:
 bool ScpiRouter::handle_vsg_basic_rf(InstContext& ctx,
                                      const ScpiCommand& cmd,
                                      std::optional<std::string>& out) {
-    if (match_leaf(cmd, 1, "FREQuency")) {
+    if (match_leaf(cmd, 1, "FREQuency") ||
+        (match(cmd, 1, "FREQuency") && match_leaf(cmd, 2, "CENTer"))) {
         if (cmd.is_query) {
             out = fmt_double(get_vsg_config(ctx).center_freq_hz, 2);
             return true;
@@ -120,7 +122,10 @@ bool ScpiRouter::handle_vsg_basic_rf(InstContext& ctx,
         }
         return true;
     }
-    if (!match_leaf(cmd, 1, "POWer")) return false;
+    if (!match_leaf(cmd, 1, "POWer") &&
+        !(match(cmd, 1, "POWer") && match_leaf(cmd, 2, "LEVel"))) {
+        return false;
+    }
     if (cmd.is_query) {
         out = fmt_double(get_vsg_config(ctx).power_dbm, 3);
     } else if (cmd.args.empty()) {
@@ -346,7 +351,7 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
         }
         return true;
     }
-    if (!match_leaf(cmd, 2, "STATe")) return false;
+    if (!match_leaf(cmd, 1, "PLAY") && !match_leaf(cmd, 2, "STATe")) return false;
     if (cmd.is_query) {
         out = is_ctx_tx_active(ctx) ? "1" : "0";
         return true;
@@ -357,7 +362,7 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
     }
     const auto enable = detail::parse_scpi_bool(cmd.args[0]);
     if (!enable) {
-        push_error(ctx, -108, "VSG:PLAY:STAT requires ON|OFF|1|0, got: " + cmd.args[0]);
+        push_error(ctx, -224, "VSG:PLAY:STAT requires ON|OFF|1|0, got: " + cmd.args[0]);
         return true;
     }
     if (!*enable) {

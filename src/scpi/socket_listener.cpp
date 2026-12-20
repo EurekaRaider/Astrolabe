@@ -68,13 +68,16 @@ Result<void> ManagedTcpListener::bind_and_listen_socket() {
     }
     listen_fd_ = static_cast<std::intptr_t>(fd);
     int opt = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+    // Use SO_EXCLUSIVEADDRUSE on Windows so no other local process can hijack the bound port.
+    setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&opt),
+               sizeof(opt));
 #else
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         return make_error(ErrorCode::InternalError, "Failed to create TCP socket");
     }
     listen_fd_ = fd;
+    set_socket_cloexec(listen_fd_);
     int opt = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 #endif
@@ -151,6 +154,7 @@ void ManagedTcpListener::send_loopback_wakeup() const noexcept {
     const int raw_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (raw_fd < 0) return;
     const std::intptr_t wake_fd = raw_fd;
+    set_socket_cloexec(wake_fd);
 #endif
     set_socket_nonblocking(wake_fd);
     sockaddr_in wake_addr{};
@@ -178,6 +182,15 @@ ManagedTcpListener::detach_finished_locked() {
         }
     }
     return finished;
+}
+
+void ManagedTcpListener::reap_finished_sessions() {
+    std::vector<std::shared_ptr<ClientSession>> reaped;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        reaped = detach_finished_locked();
+    }
+    join_sessions(reaped);
 }
 
 void ManagedTcpListener::join_sessions(
@@ -289,8 +302,11 @@ bool ManagedTcpListener::try_spawn_session(std::intptr_t client_fd) {
 
 void ManagedTcpListener::accept_loop(std::intptr_t listen_fd) {
     while (running_.load(std::memory_order_acquire)) {
-        const PollStatus st = poll_fd_readable(listen_fd, 25);
-        if (st == PollStatus::Timeout) continue;
+        const PollStatus st = poll_fd_readable(listen_fd, 250);
+        if (st == PollStatus::Timeout) {
+            reap_finished_sessions();
+            continue;
+        }
         if (st == PollStatus::Error || !running_.load(std::memory_order_acquire)) break;
 
         const std::intptr_t client_fd = accept_next_client(listen_fd);

@@ -1,7 +1,6 @@
 #include "uhd_rf_internal.hpp"
 
 #include <astrolabe/dsp/simd_ops.hpp>
-#include <astrolabe/hal/linear_cal_table.hpp>
 
 #include <uhd/stream.hpp>
 #include <uhd/types/metadata.hpp>
@@ -31,75 +30,46 @@ using detail::UhdHardwareCalibrator;
 
 namespace {
 
-void scale_raw_fc32_to_sqrt_mw(const HardwareCapabilities& caps,
-                               CalibratedIqBurst& burst) noexcept {
-    for (const auto& s : burst.samples) {
-        if (std::abs(s.real()) >= 0.999f || std::abs(s.imag()) >= 0.999f) {
-            burst.meta.is_saturated = true;
-            break;
+[[nodiscard]] float channel_fs_amp_sqrt_mw(const HardwareCapabilities& caps,
+                                           double ch_gain_db,
+                                           double& min_adc_fs_dbm) noexcept {
+    const double linear_0dbfs_dbm = caps.rx_zero_dbfs_gain_db - ch_gain_db;
+    min_adc_fs_dbm = std::min(min_adc_fs_dbm, linear_0dbfs_dbm);
+    return static_cast<float>(std::pow(10.0, linear_0dbfs_dbm / 20.0));
+}
+
+[[nodiscard]] bool channel_exceeds_fc32_clip(std::span<const ComplexF> ch_iq) noexcept {
+    const auto* fp = reinterpret_cast<const float*>(ch_iq.data());
+    const std::size_t n_floats = ch_iq.size() * 2;
+    constexpr std::size_t kChunk = 2048;
+    for (std::size_t off = 0; off < n_floats; off += kChunk) {
+        const std::size_t end = std::min(n_floats, off + kChunk);
+        float chunk_max = 0.0f;
+        for (std::size_t k = off; k < end; ++k) {
+            chunk_max = std::max(chunk_max, std::abs(fp[k]));
         }
+        if (chunk_max >= 0.999f) return true;
     }
+    return false;
+}
+
+void detect_raw_fc32_saturation(const HardwareCapabilities& caps,
+                                CalibratedIqBurst& burst,
+                                std::vector<float>& ch_fs_amp) {
+    const std::size_t num_ch = burst.meta.num_channels;
+    burst.meta.channel_saturated.assign(num_ch, 0u);
+    ch_fs_amp.resize(num_ch, 1.0f);
     double min_adc_fs_dbm = caps.rx_max_peak_input_dbm;
-    for (std::size_t c = 0; c < burst.meta.num_channels; ++c) {
-        const double ch_gain_db = burst.meta.channel_hw_gains_db[c];
-        const double linear_0dbfs_dbm = caps.rx_zero_dbfs_gain_db - ch_gain_db;
-        min_adc_fs_dbm = std::min(min_adc_fs_dbm, linear_0dbfs_dbm);
-        const auto fs_amp_sqrt_mw = static_cast<float>(std::pow(10.0, linear_0dbfs_dbm / 20.0));
-        for (auto& s : burst.channel_mutable_view(c)) {
-            s *= fs_amp_sqrt_mw;
+
+    for (std::size_t c = 0; c < num_ch; ++c) {
+        ch_fs_amp[c] =
+            channel_fs_amp_sqrt_mw(caps, burst.meta.channel_hw_gains_db[c], min_adc_fs_dbm);
+        if (channel_exceeds_fc32_clip(burst.channel_view(c))) {
+            burst.meta.channel_saturated[c] = 1u;
+            burst.meta.is_saturated = true;
         }
     }
     burst.meta.adc_full_scale_dbm = min_adc_fs_dbm;
-}
-
-[[nodiscard]] Result<double> apply_uhd_rx_channel_cal(const IRfDevice& dev,
-                                                      CalibratedIqBurst& burst,
-                                                      const VsaConfig& cfg,
-                                                      const UhdCalibrationSnapshot* ucal,
-                                                      std::size_t c,
-                                                      double fallback_gain_db,
-                                                      double dphi_rad) {
-    const std::size_t phys_ch = cfg.channels[c];
-    const double ch_rx_gain_db = (c < burst.meta.channel_hw_gains_db.size())
-                                     ? burst.meta.channel_hw_gains_db[c]
-                                     : fallback_gain_db;
-    if (ucal) {
-        // Allow +0.25 dB tolerance to absorb UHD step-attenuator quantization round-trip
-        // when VSA:MASK:AGAI ON clamps outer-shoulder gain via nominal_rx_ref_level_dbm_for_gain.
-        if (auto ceil_g = ucal->rx_ceiling_index.lookup(cfg.center_freq_hz, phys_ch);
-            ceil_g && ch_rx_gain_db > *ceil_g + 0.25) {
-            return std::unexpected(
-                make_uhd_rx_ceiling_error(dev, ch_rx_gain_db, *ceil_g, phys_ch));
-        }
-    }
-    const double rx_off_db =
-        ucal ? ucal->lookup_rx_offset_db(cfg.center_freq_hz, ch_rx_gain_db, phys_ch) : 0.0;
-    const double fixture_loss_db =
-        resolve_channel_loss_db(cfg, c, phys_ch, [&](std::size_t p) noexcept {
-            return ucal ? ucal->lookup_fixture_loss_db(cfg.center_freq_hz, p, RfDirection::Rx,
-                                                       cfg.fixture_id)
-                        : 0.0;
-        });
-    const auto scale = static_cast<float>(std::pow(10.0, (rx_off_db + fixture_loss_db) / 20.0));
-
-    ComplexF ch_dc = ucal ? ucal->dc_offset : ComplexF{0.0f, 0.0f};
-    const float iq00 = ucal ? ucal->iq_m00 : 1.0f;
-    const float iq01 = ucal ? ucal->iq_m01 : 0.0f;
-    float ch_m10 = ucal ? ucal->iq_m10 : 0.0f;
-    float ch_m11 = ucal ? ucal->iq_m11 : 1.0f;
-    if (ucal && !ucal->rx_iq_channels.empty()) {
-        const auto ch_iq = lookup_channel_iq_dc(
-            ucal->rx_iq_channels, ucal->dc_offset, ucal->rx_iq_gain, ucal->rx_iq_phase, phys_ch);
-        ch_dc = ch_iq.dc_offset;
-        compute_iq_compensation_matrix(ch_iq.iq_phase, ch_iq.iq_gain, ch_m10, ch_m11);
-    }
-    auto ch_view = burst.channel_mutable_view(c);
-    dsp::apply_rx_linear_cal_inplace(ch_view, ch_dc, scale * iq00, scale * iq01, scale * ch_m10,
-                                     scale * ch_m11);
-    if (std::abs(dphi_rad) > 0.0) {
-        dsp::frequency_shift_inplace(ch_view, dphi_rad);
-    }
-    return fixture_loss_db;
 }
 
 void invalidate_conflicting_rx_sibling_state(
@@ -223,6 +193,52 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
     }
 }
 
+[[nodiscard]] Result<CalibratedIqBurst> capture_raw_fc32_burst(const UhdRfDevice& dev,
+                                                               UhdRfDevice::Impl& impl,
+                                                               const VsaConfig& cfg,
+                                                               std::vector<float>& ch_fs_amp) {
+    if (auto v = dev.validate_vsa_config(cfg); !v) {
+        return std::unexpected(v.error());
+    }
+    try {
+        const std::size_t num_ch = cfg.channels.size();
+        const auto n_samp = static_cast<std::size_t>(
+            std::max<double>(64.0, std::round(cfg.sample_rate_hz * cfg.capture_time_s)));
+        const double req_rx_gain_db = cfg.hw_gain_override_db
+                                          ? *cfg.hw_gain_override_db
+                                          : dev.nominal_rx_gain_db(cfg.ref_level_dbm);
+
+        CalibratedIqBurst burst;
+        burst.meta.center_freq_hz = cfg.center_freq_hz;
+        burst.meta.bandwidth_hz = cfg.bandwidth_hz;
+        burst.meta.num_channels = num_ch;
+        burst.meta.samples_per_channel = n_samp;
+        burst.meta.timestamp_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        burst.meta.noise_floor_dbm_hz = -174.0 + impl.caps.rx_noise_figure_db;
+        burst.samples.resize(num_ch * n_samp);
+
+        std::lock_guard<std::mutex> rx_lock(impl.rx_stream_mu);
+        uhd::rx_streamer::sptr rx_stream;
+        {
+            std::lock_guard<std::mutex> lock(impl.hw_mu);
+            rx_stream = prepare_rx_burst_locked(impl, cfg, req_rx_gain_db, n_samp, burst);
+        }
+
+        // Perform blocking UHD sample receive OUTSIDE hw_mu so concurrent TX setup/stop never waits.
+        if (auto rx_ok = receive_rx_burst_samples(rx_stream, burst, num_ch, n_samp); !rx_ok) {
+            return std::unexpected(rx_ok.error());
+        }
+        detect_raw_fc32_saturation(impl.caps, burst, ch_fs_amp);
+        return burst;
+    } catch (const std::exception& ex) {
+        return make_error(ErrorCode::HardwareIoError,
+                          std::string("UHD capture exception: ") + ex.what());
+    }
+}
+
 } // namespace
 
 UhdRfDevice::UhdRfDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -242,6 +258,7 @@ Result<std::unique_ptr<UhdRfDevice>> UhdRfDevice::open(const std::string& uhd_ar
             return std::unexpected(ok.error());
         }
         impl->ch_stop_epoch.assign(impl->caps.num_tx_channels, 0);
+        impl->ch_stopping_count.assign(impl->caps.num_tx_channels, 0);
         impl->rx_tuned_state.assign(impl->caps.num_rx_channels, Impl::TunedRxChannelState{});
         impl->calibrator = std::make_unique<UhdHardwareCalibrator>(impl->caps.backend_type);
         impl->active_cal.publish(impl->calibrator->make_default_snapshot({}));
@@ -285,41 +302,17 @@ double UhdRfDevice::lookup_port_fixture_loss_db(double freq_hz,
     return g ? g->lookup_port_fixture_loss_db(freq_hz, port_id, fixture_id) : 0.0;
 }
 
+double UhdRfDevice::lookup_rx_cal_offset_db(double freq_hz,
+                                            double gain_db,
+                                            std::size_t channel) const {
+    auto cal_guard = impl_->active_cal.acquire();
+    const auto* ucal =
+        cal_guard ? dynamic_cast<const UhdCalibrationSnapshot*>(cal_guard.get()) : nullptr;
+    return ucal ? ucal->lookup_rx_offset_db(freq_hz, gain_db, channel) : 0.0;
+}
+
 Result<void> UhdRfDevice::validate_vsa_config(const VsaConfig& cfg) const {
-    if (!std::isfinite(cfg.center_freq_hz) || !std::isfinite(cfg.bandwidth_hz) ||
-        !std::isfinite(cfg.sample_rate_hz) || !std::isfinite(cfg.ref_level_dbm) ||
-        !std::isfinite(cfg.capture_time_s) || !std::isfinite(cfg.trigger_level_dbm)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite VSA numeric parameter");
-    }
-    if (cfg.center_freq_hz < impl_->caps.min_freq_hz ||
-        cfg.center_freq_hz > impl_->caps.max_freq_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Frequency out of USRP tuning range");
-    }
-    if (cfg.bandwidth_hz <= 0.0 || cfg.bandwidth_hz > impl_->caps.max_instantaneous_bw_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Bandwidth exceeds USRP single-shot limit");
-    }
-    if (cfg.sample_rate_hz <= 0.0 || cfg.sample_rate_hz > impl_->caps.max_sample_rate_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded, "Sample rate exceeds USRP limit");
-    }
-    if (cfg.capture_time_s <= 0.0 || cfg.capture_time_s > 1.0 ||
-        (cfg.sample_rate_hz * cfg.capture_time_s) > 67108864.0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "capture_time_s out of range (max 1.0 s / 64M samples)");
-    }
-    if (cfg.trigger_source == TriggerSource::External) {
-        return make_error(ErrorCode::NotSupported,
-                          "Hardware EXTERNAL trigger input is not wired on UHD backend");
-    }
-    if (auto ch_ok = validate_uhd_unique_channels(cfg.channels, impl_->caps.num_rx_channels,
-                                                  /*allow_empty=*/false, "RX");
-        !ch_ok) {
-        return ch_ok;
-    }
-    return validate_uhd_loss_and_gain_overrides(
-        cfg.path_loss_override_db, cfg.channel_loss_override_db, cfg.hw_gain_override_db,
-        impl_->caps.rx_min_gain_db, impl_->caps.rx_max_gain_db, "VSA", "RX");
+    return validate_common_vsa_config(impl_->caps, cfg);
 }
 
 std::optional<double> UhdRfDevice::calibrated_max_rx_gain_db(double freq_hz,
@@ -343,50 +336,23 @@ double UhdRfDevice::nominal_tx_power_dbm_for_gain(double gain_db) const noexcept
 }
 
 Result<CalibratedIqBurst> UhdRfDevice::capture_raw_uncalibrated_burst(const VsaConfig& cfg) {
-    if (auto v = validate_vsa_config(cfg); !v) {
-        return std::unexpected(v.error());
+    std::vector<float> ch_fs_amp;
+    auto burst_res = capture_raw_fc32_burst(*this, *impl_, cfg, ch_fs_amp);
+    if (!burst_res) {
+        return std::unexpected(burst_res.error());
     }
-    try {
-        const std::size_t num_ch = cfg.channels.size();
-        const auto n_samp = static_cast<std::size_t>(
-            std::max<double>(64.0, std::round(cfg.sample_rate_hz * cfg.capture_time_s)));
-        const double req_rx_gain_db = cfg.hw_gain_override_db
-                                          ? *cfg.hw_gain_override_db
-                                          : nominal_rx_gain_db(cfg.ref_level_dbm);
-
-        CalibratedIqBurst burst;
-        burst.meta.center_freq_hz = cfg.center_freq_hz;
-        burst.meta.bandwidth_hz = cfg.bandwidth_hz;
-        burst.meta.num_channels = num_ch;
-        burst.meta.samples_per_channel = n_samp;
-        burst.meta.timestamp_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
-        burst.meta.noise_floor_dbm_hz = -174.0 + impl_->caps.rx_noise_figure_db;
-        burst.samples.resize(num_ch * n_samp);
-
-        std::lock_guard<std::mutex> rx_lock(impl_->rx_stream_mu);
-        uhd::rx_streamer::sptr rx_stream;
-        {
-            std::lock_guard<std::mutex> lock(impl_->hw_mu);
-            rx_stream = prepare_rx_burst_locked(*impl_, cfg, req_rx_gain_db, n_samp, burst);
+    for (std::size_t c = 0; c < burst_res->meta.num_channels; ++c) {
+        const float fs_amp = ch_fs_amp[c];
+        for (auto& s : burst_res->channel_mutable_view(c)) {
+            s *= fs_amp;
         }
-
-        // Perform blocking UHD sample receive OUTSIDE hw_mu so concurrent TX setup/stop never waits.
-        if (auto rx_ok = receive_rx_burst_samples(rx_stream, burst, num_ch, n_samp); !rx_ok) {
-            return std::unexpected(rx_ok.error());
-        }
-        scale_raw_fc32_to_sqrt_mw(impl_->caps, burst);
-        return burst;
-    } catch (const std::exception& ex) {
-        return make_error(ErrorCode::HardwareIoError,
-                          std::string("UHD capture exception: ") + ex.what());
     }
+    return burst_res;
 }
 
 Result<CalibratedIqBurst> UhdRfDevice::capture_calibrated_burst(const VsaConfig& cfg) {
-    auto burst_res = capture_raw_uncalibrated_burst(cfg);
+    std::vector<float> ch_fs_amp;
+    auto burst_res = capture_raw_fc32_burst(*this, *impl_, cfg, ch_fs_amp);
     if (!burst_res) {
         return std::unexpected(burst_res.error());
     }
@@ -406,10 +372,13 @@ Result<CalibratedIqBurst> UhdRfDevice::capture_calibrated_burst(const VsaConfig&
         burst.meta.calibration_version = ucal->version();
     }
 
+    // Fold raw fc32 -> sqrt(mW) scaling directly into apply_hal_rx_channel_cal (single memory pass).
+    // Allow +0.25 dB ceiling tolerance to absorb UHD step-attenuator quantization round-trip.
     double applied_loss_db = 0.0;
     burst.meta.channel_fixture_loss_db.assign(num_ch, 0.0);
     for (std::size_t c = 0; c < num_ch; ++c) {
-        auto loss_res = apply_uhd_rx_channel_cal(*this, burst, cfg, ucal, c, rx_gain_db, dphi_rad);
+        auto loss_res = apply_hal_rx_channel_cal(*this, burst, cfg, ucal, c, rx_gain_db, dphi_rad,
+                                                 /*ceiling_tol_db=*/0.25, ch_fs_amp[c]);
         if (!loss_res) {
             return std::unexpected(loss_res.error());
         }

@@ -46,6 +46,9 @@ struct ResourceGrid {
     }
 };
 
+// Validate 3GPP SlotGridSpec invariants (non-empty RB allocation, exact integer CP lengths).
+[[nodiscard]] bool is_valid_slot_grid_spec(const SlotGridSpec& spec) noexcept;
+
 // Compute exact 3GPP normal-CP sample lengths for all symbols in a 14-symbol slot.
 [[nodiscard]] std::array<std::size_t, 14> compute_normal_cp_lengths(
     const SlotGridSpec& spec,
@@ -55,8 +58,11 @@ struct ResourceGrid {
 [[nodiscard]] std::size_t slot_total_samples(const SlotGridSpec& spec,
                                              std::size_t slot_in_subframe = 0) noexcept;
 
-// 3GPP Annex F EVM exclusion window length W (samples) for a given FFT size and normal CP.
-[[nodiscard]] std::size_t annex_f_evm_window_samples(const SlotGridSpec& spec) noexcept;
+// 3GPP Annex F EVM window length W (samples) for normal CP:
+//   - NR (is_lte == false): TS 38.101-1 Tables F.5.3-1..3 (50% of N_CP_normal).
+//   - LTE (is_lte == true): TS 36.101 Table F.5.3-1 ({5, 12, 32, 66, 102, 136}).
+[[nodiscard]] std::size_t annex_f_evm_window_samples(const SlotGridSpec& spec,
+                                                     bool is_lte = false) noexcept;
 
 // Map a 14-symbol ResourceGrid to unitary time-domain CP-OFDM samples.
 [[nodiscard]] Result<std::vector<ComplexF>> modulate_slot_grid(const SlotGridSpec& spec,
@@ -76,6 +82,9 @@ struct ResourceGrid {
 // Unitary DFT-s-OFDM transform precoder (1/sqrt(M) * DFT_M) and inverse (sqrt(M) * IDFT_M).
 [[nodiscard]] Result<std::vector<ComplexF>> transform_precode(std::span<const ComplexF> syms,
                                                               dsp::IFftBackend& fft);
+[[nodiscard]] Result<void> transform_deprecode_into(std::span<const ComplexF> subcs,
+                                                    std::vector<ComplexF>& out,
+                                                    dsp::IFftBackend& fft);
 [[nodiscard]] Result<std::vector<ComplexF>> transform_deprecode(std::span<const ComplexF> subcs,
                                                                 dsp::IFftBackend& fft);
 

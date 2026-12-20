@@ -150,28 +150,21 @@ void reject_and_drain_socket(std::intptr_t fd,
 bool recv_hislip_header(std::intptr_t fd,
                         std::array<std::uint8_t, kHeaderBytes>& hdr,
                         const std::atomic<bool>& running,
-                        bool initialized,
-                        std::chrono::steady_clock::time_point hs_deadline,
+                        std::chrono::steady_clock::time_point phase_deadline,
                         const std::atomic<bool>* peer_closed) noexcept {
     while (running.load(std::memory_order_acquire)) {
         if (peer_closed != nullptr && peer_closed->load(std::memory_order_acquire)) {
             return false;
         }
-        int step_ms = 500;
-        if (!initialized) {
-            const int rem_ms = remaining_ms_until(hs_deadline);
-            if (rem_ms <= 0) return false;
-            step_ms = std::min(rem_ms, 250);
-        }
+        const int rem_ms = remaining_ms_until(phase_deadline);
+        if (rem_ms <= 0) return false;
+        const int step_ms = std::min(rem_ms, 250);
         const long n = detail::recv_some_bytes_timeout(fd, hdr.data(), 1, step_ms);
         if (n == detail::kRecvTimeout) continue;
         if (n <= 0) return false;
 
-        int tail_timeout_ms = 15000;
-        if (!initialized) {
-            tail_timeout_ms = remaining_ms_until(hs_deadline);
-            if (tail_timeout_ms <= 0) return false;
-        }
+        const int tail_timeout_ms = std::min(remaining_ms_until(phase_deadline), 15000);
+        if (tail_timeout_ms <= 0) return false;
         return detail::recv_exact_bytes_timeout(fd, hdr.data() + 1, hdr.size() - 1, tail_timeout_ms);
     }
     return false;

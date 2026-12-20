@@ -9,6 +9,7 @@
 #include <astrolabe/waveform/sigmf.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
@@ -94,40 +95,46 @@ void print_usage() {
                                      "' (expected cf32|fc32|ci16|sc16)");
 }
 
-[[nodiscard]] astrolabe::Result<void> apply_wavegen_flag(const std::string& arg,
+[[nodiscard]] astrolabe::Result<void> apply_wavegen_flag(std::string_view arg,
                                                          const char* val,
                                                          WavegenOptions& opts) {
-    if (arg == "--inspect") {
-        opts.inspect_path = val;
-    } else if (arg == "--import-raw") {
-        opts.import_raw_path = val;
-    } else if (arg == "--standard") {
-        opts.standard = val;
-    } else if (arg == "--params") {
-        opts.params_str = val;
-    } else if (arg == "--out") {
-        opts.out_stem = val;
-    } else if (arg == "--export-raw") {
-        opts.export_raw_path = val;
-    } else if (arg == "--plugins-dir") {
-        opts.plugins_dir = val;
-    } else if (arg == "--srate" || arg == "--sample-rate") {
+    struct StrOpt {
+        std::string_view flag;
+        std::string WavegenOptions::* field;
+    };
+    constexpr std::array<StrOpt, 7> kStrOpts{{
+        {"--inspect", &WavegenOptions::inspect_path},
+        {"--import-raw", &WavegenOptions::import_raw_path},
+        {"--standard", &WavegenOptions::standard},
+        {"--params", &WavegenOptions::params_str},
+        {"--out", &WavegenOptions::out_stem},
+        {"--export-raw", &WavegenOptions::export_raw_path},
+        {"--plugins-dir", &WavegenOptions::plugins_dir},
+    }};
+    for (const auto& so : kStrOpts) {
+        if (arg == so.flag) {
+            opts.*(so.field) = val;
+            return {};
+        }
+    }
+    if (arg == "--srate" || arg == "--sample-rate") {
         auto sr_hz = astrolabe::parse_double(val);
         if (!sr_hz || !std::isfinite(*sr_hz) || !(*sr_hz > 0.0)) {
             return astrolabe::make_error(astrolabe::ErrorCode::InvalidArgument,
-                                         "Invalid positive sample rate for " + arg + ": '" +
-                                             std::string(val) + "'");
+                                         "Invalid positive sample rate for " + std::string(arg) +
+                                             ": '" + std::string(val) + "'");
         }
         opts.sample_rate_hz = *sr_hz;
-    } else if (arg == "--encoding") {
+        return {};
+    }
+    if (arg == "--encoding") {
         auto enc = parse_encoding_arg(val);
         if (!enc) return std::unexpected(enc.error());
         opts.encoding = *enc;
-    } else {
-        return astrolabe::make_error(astrolabe::ErrorCode::InvalidArgument,
-                                     "Unknown argument: " + arg);
+        return {};
     }
-    return {};
+    return astrolabe::make_error(astrolabe::ErrorCode::InvalidArgument,
+                                 "Unknown argument: " + std::string(arg));
 }
 
 [[nodiscard]] bool is_wavegen_value_flag(std::string_view arg) noexcept {
@@ -289,7 +296,7 @@ int run_import_raw(const WavegenOptions& opts) {
     }
     if (!plugins_dir.empty()) {
         if (auto count = reg.load_external_plugins_from_dir(plugins_dir); !count) {
-            std::cerr << "Warning: external plugin load error: " << count.error().message << "\n";
+            return std::unexpected(count.error());
         }
     }
     return {};
@@ -298,7 +305,7 @@ int run_import_raw(const WavegenOptions& opts) {
 int run_generate(const WavegenOptions& opts) {
     astrolabe::StandardRegistry registry;
     if (auto r = register_wavegen_standards(registry, opts.plugins_dir); !r) {
-        std::cerr << "Failed to register built-in module: " << r.error().message << "\n";
+        std::cerr << "Failed to initialize standards/plugins: " << r.error().message << "\n";
         return 1;
     }
     auto mod = registry.find_by_prefix(opts.standard);
@@ -311,12 +318,14 @@ int run_generate(const WavegenOptions& opts) {
         std::cerr << "Standard does not support waveform generation: " << opts.standard << "\n";
         return 1;
     }
-    auto params = parse_kv_params(opts.params_str);
-    if (!params) {
-        std::cerr << params.error().message << "\n";
+    auto raw_params = parse_kv_params(opts.params_str);
+    if (!raw_params) {
+        std::cerr << raw_params.error().message << "\n";
         return 1;
     }
-    auto wf_res = gen->generate(*params);
+    astrolabe::ParameterMap normalized_params;
+    mod->merge_param_map(normalized_params, *raw_params);
+    auto wf_res = gen->generate(normalized_params);
     if (!wf_res) {
         std::cerr << "Waveform generation failed: " << wf_res.error().message << "\n";
         return 1;

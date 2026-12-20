@@ -43,6 +43,24 @@ struct SplitSegment {
     return true;
 }
 
+void flush_split_segment(std::vector<SplitSegment>& out,
+                         std::string& cur,
+                         std::size_t& protected_end,
+                         bool& malformed_blk,
+                         bool keep_empty_segments) {
+    std::size_t ltrim_count = 0;
+    while (ltrim_count < cur.size() && is_ascii_space(cur[ltrim_count])) ++ltrim_count;
+    const std::string_view trimmed = detail::trim_view_protecting_tail(cur, protected_end);
+    const std::size_t adj_protected =
+        (protected_end > ltrim_count) ? std::min(trimmed.size(), protected_end - ltrim_count) : 0;
+    if (keep_empty_segments || !trimmed.empty() || malformed_blk) {
+        out.push_back(SplitSegment{std::string(trimmed), adj_protected, malformed_blk});
+    }
+    cur.clear();
+    protected_end = 0;
+    malformed_blk = false;
+}
+
 std::vector<SplitSegment> split_preserving_quotes_and_blocks(
     std::string_view sv,
     char delim,
@@ -54,33 +72,13 @@ std::vector<SplitSegment> split_preserving_quotes_and_blocks(
     bool malformed_blk = false;
     char quote_char = '\0';
 
-    auto flush_cur = [&]() {
-        std::size_t ltrim_count = 0;
-        while (ltrim_count < cur.size() && is_ascii_space(cur[ltrim_count])) {
-            ++ltrim_count;
-        }
-        const std::string_view trimmed = detail::trim_view_protecting_tail(cur, protected_end);
-        const std::size_t adj_protected =
-            (protected_end > ltrim_count) ? std::min(trimmed.size(), protected_end - ltrim_count)
-                                          : 0;
-        if (keep_empty_segments || !trimmed.empty() || malformed_blk) {
-            out.push_back(SplitSegment{std::string(trimmed), adj_protected, malformed_blk});
-        }
-        cur.clear();
-        protected_end = 0;
-        malformed_blk = false;
-    };
-
     for (std::size_t i = 0; i < sv.size(); ++i) {
         const char c = sv[i];
         if (quote_char != '\0') {
             cur.push_back(c);
             if (c == quote_char) {
-                if (i + 1 < sv.size() && sv[i + 1] == quote_char) {
-                    cur.push_back(sv[++i]);
-                } else {
-                    quote_char = '\0';
-                }
+                if (i + 1 < sv.size() && sv[i + 1] == quote_char) cur.push_back(sv[++i]);
+                else quote_char = '\0';
             }
             continue;
         }
@@ -94,27 +92,28 @@ std::vector<SplitSegment> split_preserving_quotes_and_blocks(
                 protected_end = cur.size();
                 i += blk.total_bytes - 1;
             } else {
-                if (blk.status != detail::BinaryBlockScan::NotBlock) {
-                    malformed_blk = true;
-                }
+                if (blk.status != detail::BinaryBlockScan::NotBlock) malformed_blk = true;
                 cur.push_back(c);
             }
         } else if (c == delim) {
-            flush_cur();
+            flush_split_segment(out, cur, protected_end, malformed_blk, keep_empty_segments);
         } else {
             cur.push_back(c);
         }
     }
 
-    if (unterminated_quote_out != nullptr) {
-        *unterminated_quote_out = (quote_char != '\0');
-    }
-    flush_cur();
+    if (unterminated_quote_out != nullptr) *unterminated_quote_out = (quote_char != '\0');
+    flush_split_segment(out, cur, protected_end, malformed_blk, keep_empty_segments);
     return out;
 }
 
-bool decode_argument_token(const SplitSegment& seg, std::string& out_arg, std::string& err_out) {
+bool decode_argument_token(const SplitSegment& seg,
+                           std::string& out_arg,
+                           std::string& err_out,
+                           bool& block_err_out) {
+    block_err_out = false;
     if (seg.malformed_block) {
+        block_err_out = true;
         err_out = "Malformed or truncated IEEE 488.2 binary block";
         return false;
     }
@@ -130,6 +129,7 @@ bool decode_argument_token(const SplitSegment& seg, std::string& out_arg, std::s
             return true;
         }
         if (blk.status != detail::BinaryBlockScan::NotBlock) {
+            block_err_out = true;
             err_out = "Malformed IEEE 488.2 binary block parameter";
             return false;
         }
@@ -247,6 +247,7 @@ ScpiCommand parse_single_segment(const SplitSegment& part, bool trailing_untermi
 
     if (part.malformed_block && !cmd.syntax_error) {
         cmd.syntax_error = true;
+        cmd.block_data_error = true;
         cmd.error_detail = "Malformed or truncated IEEE 488.2 binary block";
     }
 
@@ -261,9 +262,11 @@ ScpiCommand parse_single_segment(const SplitSegment& part, bool trailing_untermi
         for (const auto& seg : raw_args) {
             std::string decoded;
             std::string arg_err;
-            if (!decode_argument_token(seg, decoded, arg_err)) {
+            bool blk_err = false;
+            if (!decode_argument_token(seg, decoded, arg_err, blk_err)) {
                 if (!cmd.syntax_error) {
                     cmd.syntax_error = true;
+                    cmd.block_data_error = blk_err;
                     cmd.error_detail = std::move(arg_err);
                 }
             }

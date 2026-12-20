@@ -251,18 +251,27 @@ private:
     [[nodiscard]] bool skip_value(int depth) {
         if (depth > kMaxDepth) return false;
         skip_ws();
-        const char c = peek();
-        if (c == '"') {
+        switch (peek()) {
+        case '"': {
             std::string tmp;
             return parse_string(tmp);
         }
-        if (c == '{') return skip_object(depth);
-        if (c == '[') return skip_array(depth);
-        if (c == 't' && src_.substr(pos_, 4) == "true") { pos_ += 4; return true; }
-        if (c == 'f' && src_.substr(pos_, 5) == "false") { pos_ += 5; return true; }
-        if (c == 'n' && src_.substr(pos_, 4) == "null") { pos_ += 4; return true; }
-        double num = 0.0;
-        return parse_number(num);
+        case '{': return skip_object(depth);
+        case '[': return skip_array(depth);
+        case 't':
+            if (src_.substr(pos_, 4) == "true") { pos_ += 4; return true; }
+            return false;
+        case 'f':
+            if (src_.substr(pos_, 5) == "false") { pos_ += 5; return true; }
+            return false;
+        case 'n':
+            if (src_.substr(pos_, 4) == "null") { pos_ += 4; return true; }
+            return false;
+        default: {
+            double num = 0.0;
+            return parse_number(num);
+        }
+        }
     }
 
     [[nodiscard]] bool parse_global_object(SigMfGlobalFields& out) {

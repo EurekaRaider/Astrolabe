@@ -88,11 +88,20 @@ std::string AsyncLogger::level_to_string(LogLevel lvl) {
 }
 
 Result<LogLevel> AsyncLogger::parse_level(std::string_view text) {
+    struct LevelAlias {
+        std::string_view name;
+        LogLevel level;
+    };
+    static constexpr std::array<LevelAlias, 8> kAliases{{
+        {"DEBUG", LogLevel::Debug}, {"DBG", LogLevel::Debug},
+        {"INFO", LogLevel::Info},   {"INF", LogLevel::Info},
+        {"WARN", LogLevel::Warn},   {"WARNING", LogLevel::Warn},
+        {"ERROR", LogLevel::Error}, {"ERR", LogLevel::Error},
+    }};
     const std::string up = to_upper(trim(text));
-    if (up == "DEBUG" || up == "DBG") return LogLevel::Debug;
-    if (up == "INFO" || up == "INF") return LogLevel::Info;
-    if (up == "WARN" || up == "WARNING") return LogLevel::Warn;
-    if (up == "ERROR" || up == "ERR") return LogLevel::Error;
+    for (const auto& entry : kAliases) {
+        if (up == entry.name) return entry.level;
+    }
     return make_error(ErrorCode::InvalidArgument, "Unknown log level: " + std::string(text));
 }
 

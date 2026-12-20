@@ -22,12 +22,12 @@ constexpr int kViterbiInf = 1000000;
 
 std::size_t select_bcc_ncol(std::size_t n_sd) noexcept {
     // IEEE 802.11-2020 Table 19-7 / Table 21-15 & IEEE 802.11ax-2021 Table 27-32
-    if (n_sd == 24) return 8;   // RU26 (24 data + 2 pilot tones)
-    if (n_sd == 48) return 16;  // Legacy 20 MHz / RU52
-    if (n_sd == 52) return 13;  // HT/VHT 20 MHz & HE-SIG-A / U-SIG / EHT-SIG
-    if (n_sd == 102) return 17; // RU106
-    if (n_sd == 108) return 18; // HT/VHT 40 MHz
-    if (n_sd == 234) return 26; // VHT 80 MHz / HE 20 MHz (RU242)
+    static constexpr std::array<std::pair<std::size_t, std::size_t>, 6> kNcolTable{{
+        {24, 8}, {48, 16}, {52, 13}, {102, 17}, {108, 18}, {234, 26},
+    }};
+    for (const auto& [sd, ncol] : kNcolTable) {
+        if (n_sd == sd) return ncol;
+    }
     for (std::size_t d = 26; d >= 2; --d) {
         if (n_sd % d == 0) return d;
     }
@@ -253,11 +253,18 @@ void bcc_interleave_symbol_into(std::span<const std::uint8_t> in_bits,
         out.assign(in_bits.begin(), in_bits.end());
         return;
     }
-    const std::size_t n_col = select_bcc_ncol(n_sd);
+    // IEEE 802.11ac-2013 §21.3.10.8: VHT 160 MHz BCC interleaves two 234-tone 80 MHz segments.
+    const std::size_t seg_sd = (n_sd == 468) ? 234 : n_sd;
+    const std::size_t n_segs = n_sd / seg_sd;
+    const std::size_t seg_cbps = seg_sd * n_bpsc;
+    const std::size_t n_col = select_bcc_ncol(seg_sd);
     out.resize(n_cbps);
-    for (std::size_t k = 0; k < n_cbps; ++k) {
-        const std::size_t r = bcc_interleave_index(k, n_sd, n_bpsc, n_col, stream_idx);
-        out[r] = in_bits[k] & 1u;
+    for (std::size_t seg = 0; seg < n_segs; ++seg) {
+        const std::size_t base = seg * seg_cbps;
+        for (std::size_t k = 0; k < seg_cbps; ++k) {
+            const std::size_t r = bcc_interleave_index(k, seg_sd, n_bpsc, n_col, stream_idx);
+            out[base + r] = in_bits[base + k] & 1u;
+        }
     }
 }
 
@@ -280,11 +287,17 @@ void bcc_deinterleave_symbol_into(std::span<const std::uint8_t> in_bits,
         out.assign(in_bits.begin(), in_bits.end());
         return;
     }
-    const std::size_t n_col = select_bcc_ncol(n_sd);
+    const std::size_t seg_sd = (n_sd == 468) ? 234 : n_sd;
+    const std::size_t n_segs = n_sd / seg_sd;
+    const std::size_t seg_cbps = seg_sd * n_bpsc;
+    const std::size_t n_col = select_bcc_ncol(seg_sd);
     out.resize(n_cbps);
-    for (std::size_t k = 0; k < n_cbps; ++k) {
-        const std::size_t r = bcc_interleave_index(k, n_sd, n_bpsc, n_col, stream_idx);
-        out[k] = in_bits[r] & 1u;
+    for (std::size_t seg = 0; seg < n_segs; ++seg) {
+        const std::size_t base = seg * seg_cbps;
+        for (std::size_t k = 0; k < seg_cbps; ++k) {
+            const std::size_t r = bcc_interleave_index(k, seg_sd, n_bpsc, n_col, stream_idx);
+            out[base + k] = in_bits[base + r] & 1u;
+        }
     }
 }
 
@@ -295,6 +308,56 @@ std::vector<std::uint8_t> bcc_deinterleave_symbol(std::span<const std::uint8_t> 
     std::vector<std::uint8_t> out;
     bcc_deinterleave_symbol_into(in_bits, n_sd, n_bpsc, stream_idx, out);
     return out;
+}
+
+void segment_parse_stream_bits(std::span<const std::uint8_t> in_bits,
+                               std::size_t n_sd,
+                               std::size_t n_bpsc,
+                               std::vector<std::uint8_t>& out_bits,
+                               bool is_vht) {
+    const std::size_t n_segs =
+        (n_sd == 3920) ? 4u : (((is_vht && n_sd == 468) || n_sd == 1960) ? 2u : 1u);
+    const std::size_t n_cbps = n_sd * n_bpsc;
+    if (n_segs <= 1 || n_bpsc == 0 || in_bits.size() != n_cbps) {
+        out_bits.assign(in_bits.begin(), in_bits.end());
+        return;
+    }
+    const std::size_t s_blk = std::max<std::size_t>(1, n_bpsc / 2);
+    const std::size_t seg_cbps = n_cbps / n_segs;
+    const std::size_t n_blks = seg_cbps / s_blk;
+    out_bits.resize(n_cbps);
+    for (std::size_t blk = 0; blk < n_blks; ++blk) {
+        for (std::size_t seg = 0; seg < n_segs; ++seg) {
+            const std::size_t src = (blk * n_segs + seg) * s_blk;
+            const std::size_t dst = seg * seg_cbps + blk * s_blk;
+            for (std::size_t b = 0; b < s_blk; ++b) out_bits[dst + b] = in_bits[src + b] & 1u;
+        }
+    }
+}
+
+void segment_deparse_stream_bits(std::span<const std::uint8_t> in_bits,
+                                 std::size_t n_sd,
+                                 std::size_t n_bpsc,
+                                 std::vector<std::uint8_t>& out_bits,
+                                 bool is_vht) {
+    const std::size_t n_segs =
+        (n_sd == 3920) ? 4u : (((is_vht && n_sd == 468) || n_sd == 1960) ? 2u : 1u);
+    const std::size_t n_cbps = n_sd * n_bpsc;
+    if (n_segs <= 1 || n_bpsc == 0 || in_bits.size() != n_cbps) {
+        out_bits.assign(in_bits.begin(), in_bits.end());
+        return;
+    }
+    const std::size_t s_blk = std::max<std::size_t>(1, n_bpsc / 2);
+    const std::size_t seg_cbps = n_cbps / n_segs;
+    const std::size_t n_blks = seg_cbps / s_blk;
+    out_bits.resize(n_cbps);
+    for (std::size_t blk = 0; blk < n_blks; ++blk) {
+        for (std::size_t seg = 0; seg < n_segs; ++seg) {
+            const std::size_t src = seg * seg_cbps + blk * s_blk;
+            const std::size_t dst = (blk * n_segs + seg) * s_blk;
+            for (std::size_t b = 0; b < s_blk; ++b) out_bits[dst + b] = in_bits[src + b] & 1u;
+        }
+    }
 }
 
 std::array<std::vector<std::uint8_t>, 4> stream_parse_symbol(

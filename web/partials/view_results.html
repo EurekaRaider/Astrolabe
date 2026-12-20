@@ -1,0 +1,142 @@
+        <!-- ==================== VIEW 2: RESULTS & SIGNALS ==================== -->
+        <section id="view-results" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="font-editorial page-title" data-i18n="res_title">测试结果与实时信号分析</h1>
+              <p class="page-sub">
+                <span data-i18n="res_ctx_prefix">当前上下文</span>
+                <span id="res-ctx" class="mono" style="color:var(--ink);font-weight:500;">GLOBAL</span>
+                <span> · </span>
+                <span data-i18n="res_perf_sub">二进制流直传 (Float32 / 2D 密度网格)，大点数频谱 / 星座 / 时域低延迟渲染</span>
+              </p>
+            </div>
+            <div class="head-actions">
+              <div class="seg-track mono" id="std-seg-group"></div>
+              <button type="button" id="btn-init-meas" class="ctrl-write btn btn-primary" data-i18n="btn_run_test">发起测试</button>
+              <button type="button" id="btn-spec-stitch" class="ctrl-write btn btn-secondary" data-i18n="btn_spec_stitch">宽带频谱</button>
+              <button type="button" id="btn-mask-stitch" class="ctrl-write btn btn-secondary" data-i18n="btn_mask_stitch">分段模板</button>
+              <button type="button" id="btn-export-csv" class="btn btn-secondary" data-i18n="btn_export">导出 CSV</button>
+            </div>
+          </div>
+
+          <div class="card card-pad">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid var(--hairline);">
+              <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                <div id="verdict-pill" class="verdict-pill mono pill">--</div>
+                <div style="min-width:0;">
+                  <div id="res-mode" class="font-editorial truncate" style="font-size:18px;font-weight:500;">--</div>
+                  <div id="res-submeta" class="mono faint truncate" style="font-size:12px;margin-top:2px;">--</div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;" class="mono">
+                <span class="pill" id="badge-payload">Binary: 0 KB</span>
+                <span class="pill pill-ok" id="badge-frametime">Render: 0.0 ms</span>
+              </div>
+            </div>
+            <div class="grid-4">
+              <div><div class="kpi-label" id="kpi-lbl-1">--</div><div class="kpi-val mono" id="kpi-val-1">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-2">--</div><div class="kpi-val mono" id="kpi-val-2">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-3">--</div><div class="kpi-val mono" id="kpi-val-3">--</div></div>
+              <div><div class="kpi-label" id="kpi-lbl-4">--</div><div class="kpi-val mono" id="kpi-val-4">--</div></div>
+            </div>
+          </div>
+
+          <!-- Spectrum + Constellation -->
+          <div class="grid-7-5">
+            <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="card-title" data-i18n="plot_spec">频谱迹线 (Spectrum)</span>
+                  <span id="spec-seg-pill" class="pill pill-brand mono">--</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;">
+                  <button type="button" id="btn-mask-overlay" class="btn-chip hidden" data-active="true" data-i18n="btn_mask_line">模板线</button>
+                  <button type="button" id="btn-spec-zoom-reset" class="btn-chip hidden" data-i18n="btn_zoom_reset">重置缩放</button>
+                  <span id="spec-readout" class="mono faint">--</span>
+                </div>
+              </div>
+              <div class="plot-frame"><canvas id="cv-spectrum" class="plot-canvas plot-spec"></canvas></div>
+            </div>
+
+            <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="card-title" data-i18n="plot_const">星座图 (I / Q)</span>
+                  <span id="const-perf-pill" class="pill mono">0 pts</span>
+                </div>
+                <div class="seg-track">
+                  <button type="button" id="const-mode-density" class="seg-item" data-active="true" data-i18n="const_density">2D 密度</button>
+                  <button type="button" id="const-mode-scatter" class="seg-item" data-active="false" data-i18n="const_scatter">散点</button>
+                </div>
+              </div>
+              <div class="plot-frame"><canvas id="cv-const" class="plot-canvas plot-const"></canvas></div>
+            </div>
+          </div>
+
+          <!-- Time-Domain IQ Burst Envelope -->
+          <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="card-title" data-i18n="plot_time">时域包络与突发功率 (Time-Domain IQ)</span>
+                <span id="time-meta-pill" class="pill pill-ok mono">--</span>
+              </div>
+              <span id="time-readout" class="mono faint" style="font-size:11.5px;">--</span>
+            </div>
+            <div class="plot-frame"><canvas id="cv-time" class="plot-canvas plot-time"></canvas></div>
+          </div>
+
+          <!-- 3GPP Cellular RF & Resource Grid Section (LTE / NR5G) -->
+          <div id="cellular-section" class="hidden" style="display:flex;flex-direction:column;gap:20px;">
+            <div id="ca-split-card" class="card card-pad-sm hidden"></div>
+            <div class="grid-7-5">
+              <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="card-title" data-i18n="plot_rb">RB 频域功率与带内杂散 (Resource Blocks)</span>
+                    <span id="rb-meta-pill" class="pill pill-brand mono">--</span>
+                  </div>
+                  <span id="rb-readout" class="mono faint" style="font-size:11.5px;">--</span>
+                </div>
+                <div class="plot-frame"><canvas id="cv-rb-profile" class="plot-canvas plot-rb"></canvas></div>
+              </div>
+
+              <div class="card card-pad-sm" style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <span class="card-title" data-i18n="plot_aclr">邻道泄漏比 (3GPP ACLR)</span>
+                  <span id="aclr-meta-pill" class="pill mono">--</span>
+                </div>
+                <div class="plot-frame"><canvas id="cv-aclr" class="plot-canvas plot-aclr"></canvas></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Full Metrics + History Replay -->
+          <div class="grid-7-5">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="tbl_metrics">全量测量指标</span>
+                <span class="mono faint" style="font-size:11.5px;">FETCh:&lt;STD&gt;:ALL?</span>
+              </div>
+              <div class="table-wrap scroll-y">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="th_mkey">指标</th>
+                      <th class="text-right" data-i18n="th_mval">数值</th>
+                      <th data-i18n="th_munit">单位</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metrics-tbody" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title" data-i18n="tbl_history">最近测试回放</span>
+                <span class="faint" style="font-size:11.5px;" data-i18n="hist_hint">点击切换快照</span>
+              </div>
+              <div id="history-list" class="list-divide scroll-y"></div>
+            </div>
+          </div>
+        </section>

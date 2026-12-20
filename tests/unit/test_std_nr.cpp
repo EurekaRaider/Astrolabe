@@ -126,11 +126,11 @@ INSTANTIATE_TEST_SUITE_P(
     LdpcCases,
     NrLdpcCodecTest,
     ::testing::Values(
-        LdpcCase{128, 384, 0.33, 0},    // BG2 + CRC16
-        LdpcCase{512, 2600, 0.42, 1},   // BG2 + self-decodable RV1 wraparound
-        LdpcCase{1024, 1600, 0.75, 2},  // BG1 (rate > 0.67) + CRC16 + RV2
+        LdpcCase{128, 384, 0.33, 0},    // 42x52 BG2 + CRC16
+        LdpcCase{512, 3100, 0.42, 1},   // 42x52 BG2 + self-decodable RV1 wraparound
+        LdpcCase{1024, 2560, 0.75, 2},  // 46x68 BG1 (rate > 0.67) + CRC16 + RV2 wraparound
         LdpcCase{4096, 8192, 0.50, 0},  // BG2/BG1 > 3824 -> CRC24A
-        LdpcCase{4096, 6200, 0.70, 3})); // BG1 + CRC24A + RV3
+        LdpcCase{4096, 6200, 0.70, 3})); // 46x68 BG1 + CRC24A + RV3
 
 TEST(NrLdpcValidationTest, RejectsInvalidSizesAndFailsCorruptedCodeword) {
     EXPECT_FALSE(nr_ldpc_encode_tb({}, 256, 0.5, 0).has_value());
@@ -140,6 +140,18 @@ TEST(NrLdpcValidationTest, RejectsInvalidSizesAndFailsCorruptedCodeword) {
     auto dec = nr_ldpc_decode_tb(garbage, 256, 0.5, 0, 8);
     ASSERT_TRUE(dec.has_value());
     EXPECT_FALSE(dec->crc_pass);
+
+    // All-zero systematic erasure on non-self-decodable high-rate RV1 must NOT false-pass CRC-16!
+    const auto msg512 = threegpp::generate_gold_bits(0x2469u, 512);
+    auto rv1_unwrapped = nr_ldpc_encode_tb(msg512, 1200, 0.42, 1);
+    ASSERT_TRUE(rv1_unwrapped.has_value());
+    std::vector<float> rv1_llrs(rv1_unwrapped->size());
+    for (std::size_t i = 0; i < rv1_unwrapped->size(); ++i) {
+        rv1_llrs[i] = (*rv1_unwrapped)[i] ? -5.0f : 5.0f;
+    }
+    auto rv1_dec = nr_ldpc_decode_tb(rv1_llrs, 512, 0.42, 1, 8);
+    ASSERT_TRUE(rv1_dec.has_value());
+    EXPECT_FALSE(rv1_dec->crc_pass);
 }
 
 TEST(NrPhyContractTest, PucchFormat0NoiseRejectionAmplitudeStepAndShortPolarF2) {
@@ -169,6 +181,12 @@ TEST(NrPhyContractTest, PucchFormat0NoiseRejectionAmplitudeStepAndShortPolarF2) 
             }
         }
     }
+}
+
+TEST(NrPhyContractTest, PucchFormat0AmplitudeStepAndShortPolarF2) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
 
     // P3b: +3 dB amplitude step on symbol 13 of PUCCH F0 must report ~41.4% EVM (NOT 0.0%!) and FAIL
     {
@@ -257,6 +275,12 @@ TEST(NrPhyContractTest, SacredBasebandActivePowerAndNativeSpectrumOob) {
         EXPECT_EQ(ASTROLABE_EXPECT_METRIC(r_spur, "MASK_PASS"), 0.0);
         EXPECT_FALSE(r_spur->pass);
     }
+}
+
+TEST(NrPhyContractTest, RejectsNanIqDownlinkVsaAndInvalidConfigs) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
 
     // P1 & S5: NaN IQ, Downlink VSA, and invalid config flags rejected cleanly
     {
@@ -318,6 +342,12 @@ TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrier
         EXPECT_TRUE(ca_res->pass);
         EXPECT_LT(ASTROLABE_EXPECT_METRIC(ca_res, "EVM_RMS_PCT"), 1.5);
     }
+}
+
+TEST(NrDownlinkCaAndPucchFormatsTest, Pusch100MhzSemOverlayMonotonicOutOfBand) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
 
     // 4. 100 MHz PUSCH SEM overlay must omit the in-band span and step monotonically down outward
     {
@@ -342,6 +372,85 @@ TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrier
             EXPECT_GE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm - 1e-6);
         }
     }
+}
+
+TEST(NrWave3StandardsTest, PuschDmrsType2PucchFormat4OccAndMultiCodeblockLdpc) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    // 1. CP-OFDM PUSCH with DMRS Configuration Type 2 ({0, 1, 6, 7} REs/RB)
+    {
+        const ParameterMap pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"}, {"scs", "30"},
+                              {"mcs", "12"}, {"dmrs_type", "2"}, {"rb_start", "4"}, {"rb_len", "20"}};
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_burst(*wf, -10.0, 3500e6, 220.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "CRC_PASS"), 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "DMRS_EVM_RMS_PCT"), 0.5);
+    }
+
+    // 2. PUCCH Format 4 with length-4 pre-DFT OCC index 1 and post-OCC Annex F EVM
+    {
+        const ParameterMap pm{{"dir", "UL"}, {"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
+                              {"pucch_fmt", "4"}, {"pucch_occ_len", "4"}, {"pucch_occ_idx", "1"},
+                              {"uci_bits", "16"}, {"rb_start", "6"}};
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_burst(*wf, -10.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "UCI_PASS"), 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.0);
+    }
+
+    // 3. Multi-codeblock LDPC segmentation (payload > 8424 bits -> C=2 codeblocks + CRC24B + Qm=6)
+    {
+        const auto msg = threegpp::generate_gold_bits(0x5150u, 10000);
+        auto enc = nr_ldpc_encode_tb(msg, 18000, 0.60, 0, 6);
+        ASSERT_TRUE(enc.has_value()) << enc.error().message;
+        std::vector<float> llrs(enc->size());
+        for (std::size_t i = 0; i < enc->size(); ++i) llrs[i] = (*enc)[i] ? -5.0f : 5.0f;
+        auto dec = nr_ldpc_decode_tb(llrs, msg.size(), 0.60, 0, 15, 6);
+        ASSERT_TRUE(dec.has_value()) << dec.error().message;
+        EXPECT_TRUE(dec->crc_pass);
+        EXPECT_EQ(dec->payload_bits, msg);
+    }
+}
+
+TEST(NrWave3StandardsTest, All39Fr1GridsPrachBoundsMultiSlotSyncAndUtra2Metrics) {
+    for (const auto& r : threegpp::kNrFr1CanonicalRbTable) {
+        auto g = lookup_nr_fr1_grid(r.bw_mhz, r.scs_khz);
+        ASSERT_TRUE(g.has_value()) << r.bw_mhz << "MHz/" << r.scs_khz << "kHz";
+        EXPECT_EQ(g->max_rb, r.max_rb);
+    }
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    // PRACH Format A1 occupies 12 RBs -> rb_offset=45 on 51-RB BWP (45 + 12 = 57 > 51) must fail!
+    EXPECT_FALSE(gen->generate({{"ch", "PRACH"},
+                                {"bw", "20"},
+                                {"scs", "30"},
+                                {"prach_fmt", "A1"},
+                                {"prach_rb_offset", "45"}})
+                     .has_value());
+
+    // Multi-slot PUSCH (slots=6) targeting slot_idx=4 must acquire DMRS lock and emit UTRA2 ACLR
+    const ParameterMap ms_pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"},
+                             {"scs", "30"}, {"mcs", "8"},    {"slots", "6"},
+                             {"slot_idx", "4"}};
+    auto wf6 = gen->generate(ms_pm);
+    ASSERT_TRUE(wf6.has_value()) << wf6.error().message;
+    auto res6 = demod->analyze(make_burst(*wf6, -10.0, 3500e6, -180.0), ms_pm);
+    ASSERT_TRUE(res6.has_value()) << res6.error().message;
+    EXPECT_TRUE(res6->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res6, "CRC_PASS"), 1.0);
+    (void)ASTROLABE_EXPECT_METRIC(res6, "ACLR_UTRA2_LOWER_DBC");
+    (void)ASTROLABE_EXPECT_METRIC(res6, "ACLR_UTRA2_UPPER_DBC");
 }
 
 } // namespace

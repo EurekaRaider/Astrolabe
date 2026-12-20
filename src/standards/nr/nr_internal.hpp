@@ -5,8 +5,10 @@
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
 #include <astrolabe/standards/3gpp/modulation_llr.hpp>
 #include <astrolabe/standards/3gpp/ofdm_grid.hpp>
+#include <astrolabe/standards/3gpp/phy_common.hpp>
 #include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -53,6 +55,7 @@ struct NrResolvedConfig {
     std::size_t tbs_bits{1536};
     bool transform_precoding{false}; // false = CP-OFDM, true = DFT-s-OFDM
     char dmrs_mapping_type{'A'};     // 'A' (l0=2) or 'B' (front-loaded l0=0)
+    int dmrs_config_type{1};         // TS 38.211 §6.4.1.1.3 Configuration Type 1 or Type 2
     bool dual_dmrs{true};
     std::uint16_t cell_id{0};
     std::uint16_t rnti{0x4601u};
@@ -91,6 +94,28 @@ struct NrResolvedConfig {
     bool skip_single_cc_oob{false};
 };
 
+[[nodiscard]] constexpr std::size_t nr_slots_per_frame(std::size_t mu) noexcept {
+    return std::size_t{10} << std::min<std::size_t>(mu, 4);
+}
+
+[[nodiscard]] constexpr std::size_t nr_slot_in_subframe(std::size_t slot_idx,
+                                                        std::size_t mu) noexcept {
+    const std::size_t slots_per_sf = std::size_t{1} << std::min<std::size_t>(mu, 4);
+    return slot_idx % slots_per_sf;
+}
+
+// 3GPP TS 38.211 §6.4.1.1.1.1 / §6.4.1.3.2.1 / §7.4.1.1.1 / §7.4.1.3.1 DMRS Gold initializer.
+[[nodiscard]] constexpr std::uint32_t nr_dmrs_gold_c_init(std::size_t slot_in_frame,
+                                                          std::size_t sym_l,
+                                                          std::uint16_t scrambling_id,
+                                                          std::uint32_t n_scid = 0) noexcept {
+    const auto sym_term = static_cast<std::uint64_t>(14u * slot_in_frame + sym_l + 1u);
+    const auto id_term = static_cast<std::uint64_t>(2u * scrambling_id + 1u);
+    const std::uint64_t raw =
+        ((std::uint64_t{1} << 17u) * sym_term * id_term) + 2ULL * scrambling_id + (n_scid & 1u);
+    return static_cast<std::uint32_t>(raw & 0x7FFFFFFFULL);
+}
+
 [[nodiscard]] Result<NrFr1GridEntry> lookup_nr_fr1_grid(int bw_mhz, int scs_khz);
 [[nodiscard]] Result<NrResolvedConfig> resolve_nr_config(const ParameterMap& params,
                                                          std::string_view cc_prefix = "");
@@ -122,12 +147,14 @@ struct NrPolarDecodeOutput {
     std::span<const std::uint8_t> payload_bits,
     threegpp::CrcType crc_type,
     std::size_t out_coded_bits,
-    std::uint32_t rnti_mask = 0);
+    std::uint32_t rnti_mask = 0,
+    bool is_downlink = false);
 [[nodiscard]] Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
     std::span<const float> coded_llrs,
     std::size_t payload_bits_len,
     threegpp::CrcType crc_type,
-    std::uint32_t rnti_mask = 0);
+    std::uint32_t rnti_mask = 0,
+    bool is_downlink = false);
 
 // 5G NR Quasi-Cyclic LDPC (BG1 & BG2) codec + 2*Zc puncturing + layered Min-Sum decoder.
 struct NrQcShiftEdge {
@@ -142,8 +169,9 @@ struct NrBaseGraphView {
     std::span<const std::span<const NrQcShiftEdge>> rows;
 };
 
-[[nodiscard]] const NrBaseGraphView& get_nr_ldpc_bg1() noexcept;
-[[nodiscard]] const NrBaseGraphView& get_nr_ldpc_bg2() noexcept;
+[[nodiscard]] std::size_t lookup_nr_ldpc_ils(std::size_t zc) noexcept;
+[[nodiscard]] const NrBaseGraphView& get_nr_ldpc_bg1(std::size_t i_ls = 0) noexcept;
+[[nodiscard]] const NrBaseGraphView& get_nr_ldpc_bg2(std::size_t i_ls = 0) noexcept;
 
 struct NrLdpcDecodeOutput {
     std::vector<std::uint8_t> payload_bits;
@@ -154,13 +182,15 @@ struct NrLdpcDecodeOutput {
     std::span<const std::uint8_t> payload_bits,
     std::size_t out_coded_bits,
     double target_code_rate = 0.5,
-    std::size_t rv_idx = 0);
+    std::size_t rv_idx = 0,
+    std::size_t qm = 1);
 [[nodiscard]] Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(
     std::span<const float> coded_llrs,
     std::size_t payload_bits_len,
     double target_code_rate = 0.5,
     std::size_t rv_idx = 0,
-    std::size_t max_iters = 12);
+    std::size_t max_iters = 12,
+    std::size_t qm = 1);
 
 // Channel-specific UL TX/RX & DL TX entry points (table-dispatched in nr_module.cpp).
 [[nodiscard]] Result<IdealBasebandWaveform> generate_nr_pusch(const NrResolvedConfig& cfg,

@@ -38,6 +38,16 @@ enum class AggKind {
     Discrete,
 };
 
+[[nodiscard]] AggKind classify_unit_based_metric(std::string_view nu,
+                                                 std::string_view unit) noexcept {
+    if (unit == "dBm") return AggKind::LinearDbm;
+    if (nu.find("EVM") != std::string_view::npos) {
+        if (unit == "dB") return AggKind::LinearRatioDb;
+        if (unit == "%") return AggKind::RmsPct;
+    }
+    return AggKind::ArithMean;
+}
+
 [[nodiscard]] AggKind classify_metric(const MetricEntry& me) {
     const std::string nu = to_upper(me.name);
     if (is_peak_metric_name(nu)) return AggKind::MaxPeak;
@@ -45,10 +55,7 @@ enum class AggKind {
     if (nu.rfind("DETECTED_", 0) == 0 || nu == "STITCHED_SEGMENTS" || nu == "BURST_COUNT") {
         return AggKind::Discrete;
     }
-    if (me.unit == "dBm") return AggKind::LinearDbm;
-    if (me.unit == "dB" && nu.find("EVM") != std::string::npos) return AggKind::LinearRatioDb;
-    if (me.unit == "%" && nu.find("EVM") != std::string::npos) return AggKind::RmsPct;
-    return AggKind::ArithMean;
+    return classify_unit_based_metric(nu, me.unit);
 }
 
 [[nodiscard]] double init_metric_acc(AggKind k, double val) noexcept {
@@ -167,46 +174,56 @@ void finalize_aggregated_metrics(MeasurementResult& agg,
     return agg;
 }
 
-struct InflightLimiter {
-    explicit InflightLimiter(std::ptrdiff_t permits) : sem(permits) {}
+struct DemodBatchCtx {
+    explicit DemodBatchCtx(std::ptrdiff_t permits,
+                           std::shared_ptr<IStandardModule> module,
+                           std::string key,
+                           ParameterMap p,
+                           VsaConfig c)
+        : sem(permits),
+          mod(std::move(module)),
+          std_key(std::move(key)),
+          params(std::move(p)),
+          cfg(std::move(c)) {}
+
     std::counting_semaphore<1024> sem;
     std::atomic<bool> demod_failed{false};
+    std::shared_ptr<IStandardModule> mod;
+    std::string std_key;
+    ParameterMap params;
+    VsaConfig cfg;
 };
 
 [[nodiscard]] Result<MeasurementResult> execute_demod_task(
-    const std::shared_ptr<InflightLimiter>& limiter,
-    const std::shared_ptr<IStandardModule>& mod,
-    const std::string& std_key,
+    const std::shared_ptr<DemodBatchCtx>& batch,
     const CalibratedIqBurst& burst,
-    const ParameterMap& params,
-    const VsaConfig& cfg,
     bool want_visuals) noexcept {
     struct PermitRelease {
         std::counting_semaphore<1024>& s;
         ~PermitRelease() { s.release(); }
-    } release_guard{limiter->sem};
+    } release_guard{batch->sem};
 
     try {
-        auto demod = mod->create_demodulator();
+        auto demod = batch->mod->create_demodulator();
         if (!demod) {
-            limiter->demod_failed.store(true, std::memory_order_release);
+            batch->demod_failed.store(true, std::memory_order_release);
             return make_error(ErrorCode::NotSupported,
-                              "Standard does not provide demodulator: " + std_key);
+                              "Standard does not provide demodulator: " + batch->std_key);
         }
-        auto r = demod->analyze(burst, params);
+        auto r = demod->analyze(burst, batch->params);
         if (!r) {
-            limiter->demod_failed.store(true, std::memory_order_release);
+            batch->demod_failed.store(true, std::memory_order_release);
             return r;
         }
         if (want_visuals) {
-            engine_detail::attach_capture_visuals(*r, burst, cfg);
+            engine_detail::attach_capture_visuals(*r, burst, batch->cfg);
         }
         return r;
     } catch (const std::exception& ex) {
-        limiter->demod_failed.store(true, std::memory_order_release);
+        batch->demod_failed.store(true, std::memory_order_release);
         return make_error(ErrorCode::InternalError, ex.what());
     } catch (...) {
-        limiter->demod_failed.store(true, std::memory_order_release);
+        batch->demod_failed.store(true, std::memory_order_release);
         return make_error(ErrorCode::InternalError,
                           "Unknown exception in VSA demodulation task");
     }
@@ -251,14 +268,14 @@ Result<MeasurementResult> HostEngine::run_multi_burst_measurement(
     const auto& caps = device_->capabilities();
     const auto max_inflight =
         static_cast<std::ptrdiff_t>(std::clamp<std::size_t>(pool_.worker_count() * 2, 2, 1024));
-    auto limiter = std::make_shared<InflightLimiter>(max_inflight);
+    auto batch = std::make_shared<DemodBatchCtx>(max_inflight, mod, std_key, params, cfg);
     std::vector<std::future<Result<MeasurementResult>>> demod_futs;
     demod_futs.reserve(count);
     engine_detail::FutureDrainGuard<Result<MeasurementResult>> drain_guard{demod_futs};
 
     std::optional<Error> capture_err;
     for (std::size_t i = 0; i < count; ++i) {
-        if (limiter->demod_failed.load(std::memory_order_acquire)) {
+        if (batch->demod_failed.load(std::memory_order_acquire)) {
             break;
         }
         auto burst_res = capture_calibrated_burst_arbitrated(cfg);
@@ -273,21 +290,19 @@ Result<MeasurementResult> HostEngine::run_multi_burst_measurement(
             break;
         }
 
-        limiter->sem.acquire();
+        batch->sem.acquire();
         const bool want_visuals = (i == 0);
         try {
             demod_futs.push_back(pool_.submit(
-                [limiter, mod, std_key, burst = std::move(*burst_res), params, cfg,
-                 want_visuals]() -> Result<MeasurementResult> {
-                    return execute_demod_task(limiter, mod, std_key, burst, params, cfg,
-                                              want_visuals);
+                [batch, burst = std::move(*burst_res), want_visuals]() -> Result<MeasurementResult> {
+                    return execute_demod_task(batch, burst, want_visuals);
                 }));
         } catch (const std::exception& ex) {
-            limiter->sem.release();
+            batch->sem.release();
             capture_err = Error{ErrorCode::InternalError, ex.what()};
             break;
         } catch (...) {
-            limiter->sem.release();
+            batch->sem.release();
             capture_err = Error{ErrorCode::InternalError,
                                 "Failed to submit VSA demodulation task"};
             break;
@@ -356,20 +371,27 @@ std::shared_ptr<const MeasurementResult> HostEngine::last_result_ptr(
     const std::string& standard_prefix) const {
     const std::string key = to_upper(standard_prefix);
     std::lock_guard<std::mutex> lock(state_mu_);
-    auto it = last_results_.find(key);
-    if (it == last_results_.end()) {
-        return nullptr;
+    if (auto it = last_results_.find(key); it != last_results_.end()) {
+        return it->second;
     }
-    return it->second;
+    if (auto st_it = last_station_results_.find(key); st_it != last_station_results_.end()) {
+        return st_it->second;
+    }
+    return nullptr;
 }
 
 std::vector<std::pair<std::string, std::shared_ptr<const MeasurementResult>>>
 HostEngine::all_last_results_ptrs() const {
     std::lock_guard<std::mutex> lock(state_mu_);
     std::vector<std::pair<std::string, std::shared_ptr<const MeasurementResult>>> out;
-    out.reserve(last_results_.size());
+    out.reserve(last_results_.size() + last_station_results_.size());
     for (const auto& [k, v] : last_results_) {
         if (v) {
+            out.emplace_back(k, v);
+        }
+    }
+    for (const auto& [k, v] : last_station_results_) {
+        if (v && last_results_.find(k) == last_results_.end()) {
             out.emplace_back(k, v);
         }
     }

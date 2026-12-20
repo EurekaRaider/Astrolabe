@@ -187,4 +187,9 @@ std::vector<ComplexF> convolve_same_real_fir(std::span<const ComplexF> in,
     return out;
 }
 
+ComplexF dot_complex_real_fir(const ComplexF* src, std::span<const float> taps) noexcept {
+    if (!src || taps.empty()) return ComplexF{0.0f, 0.0f};
+    return dot_complex_real_fir_simd(reinterpret_cast<const float*>(src), taps.data(), taps.size());
+}
+
 } // namespace astrolabe::dsp

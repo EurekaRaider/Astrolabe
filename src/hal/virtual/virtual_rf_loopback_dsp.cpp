@@ -1,16 +1,12 @@
 #include "virtual_rf_internal.hpp"
 
-#include <astrolabe/hal/linear_cal_table.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
-#include <random>
 #include <span>
-#include <vector>
 
 namespace astrolabe::hal::virtual_detail {
 
@@ -56,8 +52,6 @@ const std::array<float, kPolyPhases * kUpTaps>& upsample_polyphase_table() {
     return table;
 }
 
-// Precomputed 256-phase-per-crossing continuous Blackman-windowed sinc prototype table
-// g(u) = sinc(u) * w_blackman(u / K) over u in [-K, +K] (zero heap allocations per burst).
 const std::array<float, kDownProtoSpan + 2>& downsample_polyphase_table() {
     static const auto table = []() {
         std::array<float, kDownProtoSpan + 2> proto{};
@@ -71,9 +65,7 @@ const std::array<float, kDownProtoSpan + 2>& downsample_polyphase_table() {
                 continue;
             }
             const double sinc =
-                (std::abs(u) < 1e-12)
-                    ? 1.0
-                    : (std::sin(std::numbers::pi * u) / (std::numbers::pi * u));
+                (std::abs(u) < 1e-12) ? 1.0 : (std::sin(std::numbers::pi * u) / (std::numbers::pi * u));
             const double w = 0.42 + 0.50 * std::cos(std::numbers::pi * norm) +
                              0.08 * std::cos(2.0 * std::numbers::pi * norm);
             proto[idx] = static_cast<float>(sinc * w);
@@ -82,6 +74,27 @@ const std::array<float, kDownProtoSpan + 2>& downsample_polyphase_table() {
         return proto;
     }();
     return table;
+}
+
+[[nodiscard]] ComplexF eval_upsample_window(const ComplexF* src_data,
+                                            std::int64_t len_i64,
+                                            std::int64_t c_idx,
+                                            const float* taps,
+                                            const TxModulatorParams& mod) noexcept {
+    ComplexF bb{0.0f, 0.0f};
+    const std::int64_t base_mod = ((c_idx % len_i64) + len_i64) % len_i64;
+    if (base_mod >= kUpHalf && base_mod + kUpHalf < len_i64) {
+        const ComplexF* row = src_data + (base_mod - kUpHalf);
+        for (std::size_t k = 0; k < kUpTaps; ++k) {
+            bb += mod.apply(row[k]) * taps[k];
+        }
+        return bb;
+    }
+    for (int m = -kUpHalf; m <= kUpHalf; ++m) {
+        const auto wrapped = static_cast<std::size_t>(((base_mod + m) % len_i64 + len_i64) % len_i64);
+        bb += mod.apply(src_data[wrapped]) * taps[static_cast<std::size_t>(m + kUpHalf)];
+    }
+    return bb;
 }
 
 void mix_tx_upsampled(std::span<ComplexF> out,
@@ -115,14 +128,8 @@ void mix_tx_upsampled(std::span<ComplexF> out,
             const double frac = center_pos - static_cast<double>(c_idx);
             const auto p_idx = std::min<std::size_t>(
                 kPolyPhases - 1, static_cast<std::size_t>(frac * static_cast<double>(kPolyPhases)));
-            const float* taps = &poly[p_idx * kUpTaps];
-
-            ComplexF bb{0.0f, 0.0f};
-            for (int m = -kUpHalf; m <= kUpHalf; ++m) {
-                const auto wrapped =
-                    static_cast<std::size_t>(((c_idx + m) % len_i64 + len_i64) % len_i64);
-                bb += mod.apply(src_data[wrapped]) * taps[static_cast<std::size_t>(m + kUpHalf)];
-            }
+            const ComplexF bb =
+                eval_upsample_window(src_data, len_i64, c_idx, &poly[p_idx * kUpTaps], mod);
             const ComplexF rot(static_cast<float>(ore), static_cast<float>(oim));
             out[n] += (bb * h_scaled) * rot;
             const double nre = ore * step_re - oim * step_im;
@@ -149,6 +156,7 @@ void mix_tx_upsampled(std::span<ComplexF> out,
     const TxModulatorParams& mod) noexcept {
     ComplexF mixed{0.0f, 0.0f};
     float wsum = 0.0f;
+    std::int64_t cur_wrap = (((c_idx - aa_half) % len_i64) + len_i64) % len_i64;
     for (int m = -aa_half; m <= aa_half; ++m) {
         const double u = two_fc * (static_cast<double>(m) - frac);
         if (std::abs(u) < static_cast<double>(kDownProtoCrossings)) {
@@ -157,12 +165,11 @@ void mix_tx_upsampled(std::span<ComplexF> out,
             const auto idx = std::min<std::size_t>(static_cast<std::size_t>(pos), kDownProtoSpan);
             const auto mu = static_cast<float>(pos - static_cast<double>(idx));
             const float tap = proto[idx] + mu * (proto[idx + 1] - proto[idx]);
-            const auto wrapped =
-                static_cast<std::size_t>(((c_idx + m) % len_i64 + len_i64) % len_i64);
             const ComplexF rot(static_cast<float>(osc_re), static_cast<float>(osc_im));
-            mixed += (mod.apply(src_data[wrapped]) * h_scaled) * rot * tap;
+            mixed += (mod.apply(src_data[static_cast<std::size_t>(cur_wrap)]) * h_scaled) * rot * tap;
             wsum += tap;
         }
+        if (++cur_wrap >= len_i64) cur_wrap = 0;
         const double nre = osc_re * step_re - osc_im * step_im;
         const double nim = osc_re * step_im + osc_im * step_re;
         osc_re = nre;
@@ -182,6 +189,25 @@ struct DownsamplePhasorStep {
     double ceil_re{1.0};
     double ceil_im{0.0};
 };
+
+[[nodiscard]] DownsamplePhasorStep init_downsample_phasor_step(double rate_ratio,
+                                                               double two_fc,
+                                                               double freq_diff_hz,
+                                                               double tx_fs_hz) noexcept {
+    DownsamplePhasorStep st;
+    st.floor_r = static_cast<std::int64_t>(std::floor(rate_ratio));
+    st.aa_half = std::clamp(
+        static_cast<int>(std::ceil(static_cast<double>(kDownProtoCrossings) / two_fc)),
+        14, kMaxDownHalfTaps);
+    st.dphi_tx_rad = 2.0 * std::numbers::pi * freq_diff_hz / tx_fs_hz;
+    st.step_re = std::cos(st.dphi_tx_rad);
+    st.step_im = std::sin(st.dphi_tx_rad);
+    st.floor_re = std::cos(st.dphi_tx_rad * static_cast<double>(st.floor_r));
+    st.floor_im = std::sin(st.dphi_tx_rad * static_cast<double>(st.floor_r));
+    st.ceil_re = st.floor_re * st.step_re - st.floor_im * st.step_im;
+    st.ceil_im = st.floor_re * st.step_im + st.floor_im * st.step_re;
+    return st;
+}
 
 void advance_window_phasor(const DownsamplePhasorStep& st,
                            std::int64_t c_idx,
@@ -222,19 +248,8 @@ void mix_tx_downsampled(std::span<ComplexF> out,
     const double min_fc =
         static_cast<double>(kDownProtoCrossings) / (2.0 * static_cast<double>(kMaxDownHalfTaps));
     const double two_fc = 2.0 * std::clamp(0.42 * rx_fs_hz / tx_fs_hz, min_fc, 0.45);
-
-    DownsamplePhasorStep st;
-    st.floor_r = static_cast<std::int64_t>(std::floor(rate_ratio));
-    st.aa_half = std::clamp(
-        static_cast<int>(std::ceil(static_cast<double>(kDownProtoCrossings) / two_fc)),
-        14, kMaxDownHalfTaps);
-    st.dphi_tx_rad = 2.0 * std::numbers::pi * freq_diff_hz / tx_fs_hz;
-    st.step_re = std::cos(st.dphi_tx_rad);
-    st.step_im = std::sin(st.dphi_tx_rad);
-    st.floor_re = std::cos(st.dphi_tx_rad * static_cast<double>(st.floor_r));
-    st.floor_im = std::sin(st.dphi_tx_rad * static_cast<double>(st.floor_r));
-    st.ceil_re = st.floor_re * st.step_re - st.floor_im * st.step_im;
-    st.ceil_im = st.floor_re * st.step_im + st.floor_im * st.step_re;
+    const DownsamplePhasorStep st =
+        init_downsample_phasor_step(rate_ratio, two_fc, freq_diff_hz, tx_fs_hz);
     const auto len_i64 = static_cast<std::int64_t>(tx_ch_len);
     constexpr std::size_t kAnchor = 256;
 
@@ -251,9 +266,7 @@ void mix_tx_downsampled(std::span<ComplexF> out,
             if (repeat_count > 0 && center_pos >= static_cast<double>(max_tx_samp)) return;
             const auto c_idx = static_cast<std::int64_t>(std::floor(center_pos));
             const double frac = center_pos - static_cast<double>(c_idx);
-            if (n > base) {
-                advance_window_phasor(st, c_idx, prev_c_idx, win_re, win_im);
-            }
+            if (n > base) advance_window_phasor(st, c_idx, prev_c_idx, win_re, win_im);
             out[n] += eval_downsampled_window(proto, src_data, len_i64, c_idx, frac, st.aa_half,
                                               two_fc, win_re, win_im, st.step_re, st.step_im,
                                               h_scaled, mod);
@@ -263,29 +276,6 @@ void mix_tx_downsampled(std::span<ComplexF> out,
 
 } // namespace
 
-TxModulatorParams make_tx_modulator(const VirtualHwImpairments& imp,
-                                    const VirtualCalibrationSnapshot* tx_vcal,
-                                    const VsgConfig& tx_cfg,
-                                    std::size_t tx_phys_ch) noexcept {
-    TxModulatorParams p;
-    if (!tx_cfg.raw_uncalibrated && tx_vcal) {
-        const auto ch_iq = lookup_channel_iq_dc(
-            tx_vcal->tx_iq_channels, tx_vcal->tx_dc_offset, tx_vcal->tx_iq_gain,
-            tx_vcal->tx_iq_phase, tx_phys_ch);
-        p.cal_dc = ch_iq.dc_offset;
-        compute_iq_compensation_matrix(ch_iq.iq_phase, ch_iq.iq_gain, p.m10, p.m11);
-    }
-    p.hw_dc = imp.tx_dc_offset;
-    p.cos_p = std::cos(imp.tx_iq_phase_imbal_rad);
-    p.sin_p = std::sin(imp.tx_iq_phase_imbal_rad);
-    p.g_imp = 1.0 + imp.tx_iq_gain_imbal;
-    p.active = (p.cal_dc != ComplexF{0.0f, 0.0f}) || (std::abs(p.m10) > 1e-7f) ||
-               (std::abs(p.m11 - 1.0f) > 1e-7f) || (p.hw_dc != ComplexF{0.0f, 0.0f}) ||
-               (std::abs(imp.tx_iq_gain_imbal) > 1e-9) ||
-               (std::abs(imp.tx_iq_phase_imbal_rad) > 1e-9);
-    return p;
-}
-
 std::uint64_t compute_required_tx_samples(std::size_t n_samp,
                                           double tx_fs_hz,
                                           double rx_fs_hz) noexcept {
@@ -294,9 +284,7 @@ std::uint64_t compute_required_tx_samples(std::size_t n_samp,
         return static_cast<std::uint64_t>(n_samp);
     }
     const double req = std::ceil(static_cast<double>(n_samp) * (tx_fs_hz / rx_fs_hz));
-    if (!std::isfinite(req) || req <= 1.0) {
-        return 1;
-    }
+    if (!std::isfinite(req) || req <= 1.0) return 1;
     return static_cast<std::uint64_t>(req);
 }
 
@@ -304,14 +292,10 @@ std::uint64_t compute_max_tx_samples(const VsgConfig& tx_cfg,
                                      std::uint64_t remaining_repeats,
                                      std::size_t tx_ch_len,
                                      std::uint64_t required_tx_samps) noexcept {
-    if (tx_cfg.repeat_count == 0) {
-        return required_tx_samps;
-    }
+    if (tx_cfg.repeat_count == 0) return required_tx_samps;
     const auto len64 = static_cast<std::uint64_t>(tx_ch_len);
     if (len64 == 0) return 0;
-    if (remaining_repeats > required_tx_samps / len64) {
-        return required_tx_samps;
-    }
+    if (remaining_repeats > required_tx_samps / len64) return required_tx_samps;
     return remaining_repeats * len64;
 }
 
@@ -358,75 +342,6 @@ void mix_tx_resampled(std::span<ComplexF> out,
     }
     mix_tx_downsampled(out, src_data, tx_ch_len, repeat_count, max_tx_samp, freq_diff_hz, tx_fs_hz,
                        rx_fs_hz, h_scaled, mod);
-}
-
-void mix_dut_tones(std::span<ComplexF> out,
-                   const std::vector<VirtualRfTone>& tones,
-                   const VirtualHwImpairments& imp,
-                   double actual_lo_hz,
-                   double sample_rate_hz,
-                   double usable_flat_bw_hz,
-                   double hw_gain_lin,
-                   std::size_t phys_ch) noexcept {
-    const double half_fs_hz = 0.5 * sample_rate_hz;
-    const double flat_half_bw_hz = 0.5 * usable_flat_bw_hz;
-    constexpr std::size_t kAnchor = 256;
-
-    for (const auto& tone : tones) {
-        const double f_bb_hz = tone.rf_freq_hz - actual_lo_hz;
-        if (std::abs(f_bb_hz) >= half_fs_hz * 0.98) continue;
-
-        double edge_atten_db = 0.0;
-        if (imp.simulate_edge_rolloff && std::abs(f_bb_hz) > flat_half_bw_hz) {
-            const double frac = (std::abs(f_bb_hz) - flat_half_bw_hz) /
-                                std::max(1.0, half_fs_hz - flat_half_bw_hz);
-            edge_atten_db = -12.0 * frac * frac;
-        }
-        const double amp = std::pow(10.0, (tone.power_dbm + edge_atten_db) / 20.0) * hw_gain_lin;
-        const double omega_rad = 2.0 * std::numbers::pi * f_bb_hz / sample_rate_hz;
-        const double ph0_rad = tone.initial_phase_rad + 0.1 * static_cast<double>(phys_ch);
-        const double step_re = std::cos(omega_rad);
-        const double step_im = std::sin(omega_rad);
-
-        for (std::size_t base = 0; base < out.size(); base += kAnchor) {
-            const double aph_rad = ph0_rad + omega_rad * static_cast<double>(base);
-            double ore = std::cos(aph_rad);
-            double oim = std::sin(aph_rad);
-            const std::size_t end = std::min(out.size(), base + kAnchor);
-            for (std::size_t n = base; n < end; ++n) {
-                out[n] += ComplexF(static_cast<float>(amp * ore), static_cast<float>(amp * oim));
-                const double nre = ore * step_re - oim * step_im;
-                const double nim = ore * step_im + oim * step_re;
-                ore = nre;
-                oim = nim;
-            }
-        }
-    }
-}
-
-void apply_rx_impairments_and_clip(std::span<ComplexF> out,
-                                   const VirtualHwImpairments& imp,
-                                   float adc_clip_amp,
-                                   std::mt19937& rng,
-                                   std::normal_distribution<float>& gauss,
-                                   bool& is_saturated) noexcept {
-    const double g_imbal = imp.rx_iq_gain_imbal;
-    const double cos_p = std::cos(imp.rx_iq_phase_imbal_rad);
-    const double sin_p = std::sin(imp.rx_iq_phase_imbal_rad);
-
-    for (auto& sample : out) {
-        const float i_val = sample.real();
-        const float q_val = sample.imag();
-        float i_imp = i_val + imp.rx_dc_offset.real() + gauss(rng);
-        float q_imp = static_cast<float>((1.0 + g_imbal) * (-sin_p * i_val + cos_p * q_val)) +
-                      imp.rx_dc_offset.imag() + gauss(rng);
-        if (std::abs(i_imp) > adc_clip_amp || std::abs(q_imp) > adc_clip_amp) {
-            is_saturated = true;
-            i_imp = std::clamp(i_imp, -adc_clip_amp, adc_clip_amp);
-            q_imp = std::clamp(q_imp, -adc_clip_amp, adc_clip_amp);
-        }
-        sample = ComplexF(i_imp, q_imp);
-    }
 }
 
 } // namespace astrolabe::hal::virtual_detail

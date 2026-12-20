@@ -271,8 +271,11 @@ public:
     [[nodiscard]] std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_ptr() const;
 
     // Multi-DUT virtual station bindings & LO-conflict-aware parallel execution
+    static constexpr std::size_t kMaxStations = 64;
     [[nodiscard]] Result<void> bind_station(const std::string& station_name,
                                             const std::vector<std::size_t>& channels);
+    [[nodiscard]] Result<void> unbind_station(const std::string& station_name);
+    void clear_stations();
     [[nodiscard]] Result<void> configure_station(const std::string& station_name,
                                                  const std::string& standard_prefix,
                                                  double center_freq_hz,
@@ -360,6 +363,8 @@ private:
     std::optional<double> cal_vsg_loss_override_db_;                 // Guarded by state_mu_.
     std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_;   // Guarded by state_mu_.
     std::map<std::string, std::shared_ptr<const MeasurementResult>> last_results_; // Guarded by state_mu_.
+    std::map<std::string, std::shared_ptr<const MeasurementResult>>
+        last_station_results_;                                       // Guarded by state_mu_.
     std::map<std::string, StationBinding> stations_;                 // Guarded by state_mu_.
     std::string active_fixture_id_{"DEFAULT"};                       // Guarded by state_mu_.
     std::atomic<std::size_t> staged_cal_points_{0};                  // Acq/rel atomic counter.

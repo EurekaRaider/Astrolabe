@@ -1,5 +1,6 @@
 #pragma once
 
+#include <astrolabe/core/fixture_loss.hpp>
 #include <astrolabe/core/types.hpp>
 
 #include <cstdint>

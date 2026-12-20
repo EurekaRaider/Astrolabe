@@ -147,6 +147,7 @@ public:
     }
 
     [[nodiscard]] bool supports_waveform_generation() const noexcept override { return false; }
+    [[nodiscard]] bool is_external_plugin() const noexcept override { return true; }
 
     [[nodiscard]] SignalCharacteristics signal_characteristics(
         const VsaConfig& vsa,
@@ -312,7 +313,7 @@ std::int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, voi
 } // namespace
 
 StandardRegistry::~StandardRegistry() {
-    std::vector<std::shared_ptr<void>> handles;
+    std::unordered_map<std::string, std::shared_ptr<void>> handles;
     {
         std::lock_guard<std::mutex> lock(mu_);
         modules_.clear();
@@ -354,8 +355,12 @@ Result<std::size_t> StandardRegistry::load_external_plugins_from_dir(const std::
         }
         if (committed > 0) {
             total_registered += committed;
+            std::error_code canon_ec;
+            const auto canon_path = fs::weakly_canonical(candidate, canon_ec);
+            const std::string key_path =
+                canon_ec ? candidate.lexically_normal().string() : canon_path.string();
             std::lock_guard<std::mutex> lock(mu_);
-            loaded_handles_.push_back(std::move(shared_handle));
+            loaded_handles_[key_path] = std::move(shared_handle);
         }
     }
 

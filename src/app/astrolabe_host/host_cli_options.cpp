@@ -2,12 +2,14 @@
 
 #include <astrolabe/core/string_utils.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -37,55 +39,69 @@ namespace {
     return argv[++idx];
 }
 
-[[nodiscard]] Result<void> apply_port_option(const std::string& arg,
-                                             const char* val,
-                                             HostCliOptions& opts) {
-    if (arg == "--port") {
-        auto p = parse_port_value(val, true, "--port");
-        if (!p) return std::unexpected(p.error());
-        opts.port = *p;
-        return {};
-    }
-    if (arg == "--inst-base-port") {
-        auto p = parse_port_value(val, false, "--inst-base-port");
-        if (!p) return std::unexpected(p.error());
-        opts.inst_base_port = *p;
-        return {};
-    }
-    if (arg == "--hislip-port") {
-        auto p = parse_port_value(val, true, "--hislip-port");
-        if (!p) return std::unexpected(p.error());
-        opts.hislip_port = *p;
-        opts.hislip_port_explicit = true;
-        return {};
-    }
-    auto p = parse_port_value(val, true, "--web-port");
-    if (!p) return std::unexpected(p.error());
-    opts.web_port = *p;
-    opts.web_port_explicit = true;
-    return {};
-}
+struct HostPortFlagDesc {
+    std::string_view flag;
+    std::uint16_t HostCliOptions::* port_member;
+    bool allow_zero;
+    bool HostCliOptions::* explicit_member;
+};
 
-[[nodiscard]] Result<void> apply_string_option(const std::string& arg,
-                                               const char* val,
-                                               HostCliOptions& opts) {
-    if (arg == "--bind") {
-        opts.bind_addr = val;
-    } else if (arg == "--inst-ports") {
-        opts.inst_ports_arg = val;
-        opts.inst_ports_explicit = true;
-    } else if (arg == "--web-token") {
-        opts.web_token = val;
-    } else if (arg == "--web-root") {
-        opts.web_root = val;
-    } else if (arg == "--device") {
-        opts.device_spec = val;
-    } else if (arg == "--cal-db") {
-        opts.cal_db_path = val;
-    } else if (arg == "--plugins-dir") {
-        opts.plugins_dir = val;
-    } else {
-        return make_error(ErrorCode::InvalidArgument, "Unknown argument: " + arg);
+constexpr std::array<HostPortFlagDesc, 4> kPortFlags{{
+    {"--port", &HostCliOptions::port, true, nullptr},
+    {"--inst-base-port", &HostCliOptions::inst_base_port, false, nullptr},
+    {"--hislip-port", &HostCliOptions::hislip_port, true, &HostCliOptions::hislip_port_explicit},
+    {"--web-port", &HostCliOptions::web_port, true, &HostCliOptions::web_port_explicit},
+}};
+
+struct HostStringFlagDesc {
+    std::string_view flag;
+    std::string HostCliOptions::* str_member;
+    bool HostCliOptions::* explicit_member;
+};
+
+constexpr std::array<HostStringFlagDesc, 7> kStringFlags{{
+    {"--bind", &HostCliOptions::bind_addr, nullptr},
+    {"--inst-ports", &HostCliOptions::inst_ports_arg, &HostCliOptions::inst_ports_explicit},
+    {"--web-token", &HostCliOptions::web_token, nullptr},
+    {"--web-root", &HostCliOptions::web_root, nullptr},
+    {"--device", &HostCliOptions::device_spec, nullptr},
+    {"--cal-db", &HostCliOptions::cal_db_path, nullptr},
+    {"--plugins-dir", &HostCliOptions::plugins_dir, nullptr},
+}};
+
+[[nodiscard]] Result<void> validate_unique_listening_ports(const HostCliOptions& opts) {
+    std::unordered_map<std::uint16_t, std::string> claimed;
+    auto claim = [&](std::uint16_t port, std::string label) -> Result<void> {
+        if (port == 0) return {};
+        const auto [it, inserted] = claimed.emplace(port, label);
+        if (!inserted) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Duplicate TCP listening port " + std::to_string(port) +
+                                  " shared between " + it->second + " and " + label);
+        }
+        return {};
+    };
+    if (auto r = claim(opts.port, "--port"); !r) return r;
+    if (auto r = claim(opts.hislip_port, "--hislip-port"); !r) return r;
+    if (auto r = claim(opts.web_port, "--web-port"); !r) return r;
+    if (opts.inst_ports_explicit) {
+        std::istringstream iss(opts.inst_ports_arg);
+        std::string item;
+        std::size_t idx = 0;
+        while (std::getline(iss, item, ',')) {
+            item = trim(item);
+            if (item.empty()) continue;
+            ++idx;
+            const auto colon = item.find(':');
+            const std::string port_str = (colon == std::string::npos) ? item : item.substr(0, colon);
+            if (const auto p = parse_u64(port_str); p && *p <= 65535) {
+                if (auto r = claim(static_cast<std::uint16_t>(*p),
+                                   "--inst-ports(INST" + std::to_string(idx) + ")");
+                    !r) {
+                    return r;
+                }
+            }
+        }
     }
     return {};
 }
@@ -102,7 +118,7 @@ namespace {
         return make_error(ErrorCode::InvalidArgument,
                           "--loopback is only supported with virtual devices, not uhd:");
     }
-    return {};
+    return validate_unique_listening_ports(opts);
 }
 
 [[nodiscard]] Result<std::vector<std::size_t>> parse_inst_channel_list(
@@ -213,7 +229,7 @@ void print_host_usage() {
 Result<HostCliOptions> parse_host_cli_args(int argc, char** argv) {
     HostCliOptions opts;
     for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+        const std::string_view arg = argv[i];
         if (arg == "--help" || arg == "-h") {
             opts.show_help = true;
             return opts;
@@ -222,20 +238,33 @@ Result<HostCliOptions> parse_host_cli_args(int argc, char** argv) {
             opts.virtual_loopback = true;
             continue;
         }
-        const bool is_port_flag = (arg == "--port" || arg == "--inst-base-port" ||
-                                   arg == "--hislip-port" || arg == "--web-port");
-        const bool is_str_flag = (arg == "--bind" || arg == "--inst-ports" ||
-                                  arg == "--web-token" || arg == "--web-root" ||
-                                  arg == "--device" || arg == "--cal-db" ||
-                                  arg == "--plugins-dir");
-        if (!is_port_flag && !is_str_flag) {
-            return make_error(ErrorCode::InvalidArgument, "Unknown argument: " + arg);
+        bool matched = false;
+        for (const auto& pf : kPortFlags) {
+            if (arg == pf.flag) {
+                auto val = next_cli_value(argc, argv, arg, i);
+                if (!val) return std::unexpected(val.error());
+                auto p = parse_port_value(*val, pf.allow_zero, pf.flag);
+                if (!p) return std::unexpected(p.error());
+                opts.*(pf.port_member) = *p;
+                if (pf.explicit_member) opts.*(pf.explicit_member) = true;
+                matched = true;
+                break;
+            }
         }
-        auto val = next_cli_value(argc, argv, arg, i);
-        if (!val) return std::unexpected(val.error());
-        auto applied = is_port_flag ? apply_port_option(arg, *val, opts)
-                                    : apply_string_option(arg, *val, opts);
-        if (!applied) return std::unexpected(applied.error());
+        if (matched) continue;
+        for (const auto& sf : kStringFlags) {
+            if (arg == sf.flag) {
+                auto val = next_cli_value(argc, argv, arg, i);
+                if (!val) return std::unexpected(val.error());
+                opts.*(sf.str_member) = *val;
+                if (sf.explicit_member) opts.*(sf.explicit_member) = true;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            return make_error(ErrorCode::InvalidArgument, "Unknown argument: " + std::string(arg));
+        }
     }
     if (auto valid = validate_host_cli_options(opts); !valid) {
         return std::unexpected(valid.error());
@@ -280,8 +309,13 @@ Result<std::vector<InstPortSpec>> resolve_inst_specs(const HostCliOptions& opts,
             return make_error(ErrorCode::InvalidArgument,
                               "--inst-base-port overflowed port 65535");
         }
-        specs.push_back(
-            InstPortSpec{"INST" + std::to_string(ch + 1), static_cast<std::uint16_t>(p), {ch}});
+        const auto port_u16 = static_cast<std::uint16_t>(p);
+        if (port_u16 == opts.port || port_u16 == opts.hislip_port || port_u16 == opts.web_port) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "--inst-base-port collides with another listening port on " +
+                                  std::to_string(port_u16));
+        }
+        specs.push_back(InstPortSpec{"INST" + std::to_string(ch + 1), port_u16, {ch}});
     }
     return specs;
 }

@@ -6,23 +6,32 @@
 #include <astrolabe/scpi/scpi_parser.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iomanip>
-#include <locale>
+#include <cstdio>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace astrolabe::scpi::detail {
 
 [[nodiscard]] inline std::string fmt_double(double val, int prec = 6) {
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << std::fixed << std::setprecision(prec) << val;
-    return oss.str();
+    const int clamped_prec = std::clamp(prec, 0, 12);
+    if (std::isnan(val)) return "nan";
+    if (std::isinf(val)) return (val < 0.0) ? "-inf" : "inf";
+    std::array<char, 64> buf{};
+    const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), val,
+                                         std::chars_format::fixed, clamped_prec);
+    if (ec == std::errc{}) {
+        return std::string(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+    const int n = std::snprintf(buf.data(), buf.size(), "%.*f", clamped_prec, val);
+    return (n > 0) ? std::string(buf.data(), std::min<std::size_t>(buf.size() - 1, n)) : "0";
 }
 
 [[nodiscard]] inline int map_cal_scpi_err(ErrorCode code) noexcept {
@@ -64,12 +73,43 @@ namespace astrolabe::scpi::detail {
 
 [[nodiscard]] inline std::string format_channels_plus(const std::vector<std::size_t>& chs) {
     if (chs.empty()) return "0";
-    std::ostringstream oss;
+    std::string out;
     for (std::size_t i = 0; i < chs.size(); ++i) {
-        if (i > 0) oss << '+';
-        oss << chs[i];
+        if (i > 0) out.push_back('+');
+        out.append(std::to_string(chs[i]));
     }
-    return oss.str();
+    return out;
+}
+
+[[nodiscard]] inline std::optional<std::string> normalize_fixture_port_token(
+    std::string_view raw_tok,
+    std::size_t default_one_based_idx = 0,
+    std::size_t max_ports = 64) {
+    const std::string tok = to_upper(trim(raw_tok));
+    if (tok.empty()) return std::nullopt;
+    if (default_one_based_idx >= 1 && default_one_based_idx <= max_ports) {
+        if (ScpiParser::match_mnemonic(tok, "PORT")) {
+            return "PORT" + std::to_string(default_one_based_idx);
+        }
+        if (ScpiParser::match_mnemonic(tok, "VSA")) {
+            return "VSA" + std::to_string(default_one_based_idx);
+        }
+        if (ScpiParser::match_mnemonic(tok, "VSG")) {
+            return "VSG" + std::to_string(default_one_based_idx);
+        }
+    }
+    for (const auto& [pat, canon] :
+         std::array<std::pair<std::string_view, const char*>, 3>{{
+             {"PORT", "PORT"},
+             {"VSA", "VSA"},
+             {"VSG", "VSG"},
+         }}) {
+        if (const auto idx = ScpiParser::match_indexed_mnemonic(tok, pat);
+            idx && *idx >= 1 && *idx <= max_ports) {
+            return std::string(canon) + std::to_string(*idx);
+        }
+    }
+    return std::nullopt;
 }
 
 inline void merge_semicolon_kv_tokens(std::string_view raw_kv,

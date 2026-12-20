@@ -106,6 +106,16 @@ void ensure_winsock() noexcept {
 void ensure_winsock() noexcept {}
 #endif
 
+void set_socket_cloexec(std::intptr_t fd) noexcept {
+    if (fd < 0) return;
+#ifndef _WIN32
+    const int fd_flags = ::fcntl(static_cast<NativeSocket>(fd), F_GETFD, 0);
+    if (fd_flags >= 0) {
+        (void)::fcntl(static_cast<NativeSocket>(fd), F_SETFD, fd_flags | FD_CLOEXEC);
+    }
+#endif
+}
+
 PollStatus poll_fd_readable(std::intptr_t fd, int timeout_ms) noexcept {
     return poll_fd_direction(fd, timeout_ms, /*for_write=*/false);
 }
@@ -114,8 +124,39 @@ PollStatus poll_fd_writable(std::intptr_t fd, int timeout_ms) noexcept {
     return poll_fd_direction(fd, timeout_ms, /*for_write=*/true);
 }
 
+bool is_socket_peer_closed(std::intptr_t fd) noexcept {
+    if (fd < 0) return true;
+#ifdef _WIN32
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(static_cast<SOCKET>(fd), &fds);
+    timeval tv{0, 0};
+    const int rc = select(0, &fds, nullptr, nullptr, &tv);
+    if (rc <= 0) return rc < 0;
+    u_long avail = 0;
+    if (ioctlsocket(static_cast<SOCKET>(fd), FIONREAD, &avail) != 0) return true;
+    return avail == 0;
+#else
+    pollfd pfd{};
+    pfd.fd = static_cast<int>(fd);
+    pfd.events = POLLIN;
+    const int rc = ::poll(&pfd, 1, 0);
+    if (rc < 0) return errno != EINTR;
+    if (rc == 0) return false;
+    if ((pfd.revents & (POLLERR | POLLNVAL)) != 0) return true;
+    if ((pfd.revents & (POLLIN | POLLHUP)) != 0) {
+        char b = 0;
+        const ssize_t n = ::recv(static_cast<int>(fd), &b, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n == 0) return true;
+        if (n < 0) return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
+    }
+    return false;
+#endif
+}
+
 void configure_accepted_socket(std::intptr_t client_fd) noexcept {
     if (client_fd < 0) return;
+    set_socket_cloexec(client_fd);
     int one = 1;
 #ifdef _WIN32
     // Clear FIONBIO inherited from non-blocking listen socket so SO_SNDTIMEO governs blocking sends.

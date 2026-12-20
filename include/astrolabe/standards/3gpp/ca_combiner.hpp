@@ -13,10 +13,13 @@ namespace astrolabe::standards::threegpp {
 // 3GPP TS 36.101 §5.7.1A nominal intra-band contiguous 2CC spacing (300 kHz raster multiple).
 [[nodiscard]] double compute_lte_2cc_spacing_hz(double bw0_mhz, double bw1_mhz) noexcept;
 
-// 3GPP TS 38.101-1 §5.4.1.2 nominal intra-band contiguous FR1 2CC spacing.
+// 3GPP TS 38.101-1 §5.4A.1 nominal intra-band contiguous FR1 2CC spacing (including asymmetric
+// Table 5.3.3-1 minimum guardband adjustment -2 * |GB0 - GB1| when BW or SCS differ).
 [[nodiscard]] double compute_nr_fr1_2cc_spacing_hz(double bw0_mhz,
                                                    double bw1_mhz,
-                                                   double max_scs_khz) noexcept;
+                                                   double max_scs_khz,
+                                                   double scs0_khz = 0.0,
+                                                   double scs1_khz = 0.0) noexcept;
 
 // Returns {cc0_offset_hz, cc1_offset_hz} relative to the aggregated channel center so the
 // combined occupied span [cc0_low, cc1_high] is symmetrically centered around 0 Hz.

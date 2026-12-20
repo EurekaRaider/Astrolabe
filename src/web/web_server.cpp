@@ -55,19 +55,27 @@ void handle_sse_stream(std::intptr_t client_fd,
     std::uint64_t last_seq = router.event_seq();
     if (!send_sse_event_json(client_fd, last_seq, "connected", "GLOBAL", "")) return;
 
+    constexpr auto kWaitSlice = std::chrono::milliseconds(250);
+    constexpr auto kKeepalivePeriod = std::chrono::seconds(10);
+    auto next_keepalive = std::chrono::steady_clock::now() + kKeepalivePeriod;
     while (running.load(std::memory_order_acquire) && !stopping.load(std::memory_order_acquire)) {
         scpi::RouterChangeEvent ev;
-        if (router.wait_for_event(last_seq, std::chrono::seconds(10), running, ev, &stopping)) {
+        if (router.wait_for_event(last_seq, kWaitSlice, running, ev, &stopping)) {
             if (stopping.load(std::memory_order_acquire)) break;
             last_seq = ev.seq;
             if (!send_sse_event_json(client_fd, ev.seq, ev.kind, ev.inst_id, ev.standard)) break;
-        } else {
-            if (!running.load(std::memory_order_acquire) ||
-                stopping.load(std::memory_order_acquire)) {
-                break;
-            }
+            next_keepalive = std::chrono::steady_clock::now() + kKeepalivePeriod;
+            continue;
+        }
+        if (!running.load(std::memory_order_acquire) || stopping.load(std::memory_order_acquire) ||
+            scpi::detail::is_socket_peer_closed(client_fd)) {
+            break;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_keepalive) {
             const std::string_view ping = ": keepalive\n\n";
             if (!scpi::detail::send_exact_bytes(client_fd, ping.data(), ping.size())) break;
+            next_keepalive = now + kKeepalivePeriod;
         }
     }
 }
@@ -103,8 +111,9 @@ void handle_sse_stream(std::intptr_t client_fd,
             stopping.load(std::memory_order_acquire)) {
             return false;
         }
+        const std::size_t scan_from = (rx_buf.size() > 3) ? (rx_buf.size() - 3) : 0;
         rx_buf.append(chunk, static_cast<std::size_t>(n));
-        hdr_end = rx_buf.find("\r\n\r\n");
+        hdr_end = rx_buf.find("\r\n\r\n", scan_from);
     }
     if (hdr_end > kMaxHeaderBytes) {
         const auto err = HttpResponse::error_json(431, "Request Header Fields Too Large",

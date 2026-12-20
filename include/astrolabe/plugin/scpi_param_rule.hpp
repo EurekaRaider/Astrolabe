@@ -32,6 +32,8 @@ struct ScpiParamRule {
     std::string_view default_first{};
     std::string_view default_second{};
     ScpiParamArity arity{ScpiParamArity::Single};
+    std::string_view implied_key{};
+    std::string_view implied_value{};
 };
 
 // Returns true if `subnodes` (header nodes after <STD>) match any rule in `rules`.
@@ -58,15 +60,5 @@ void merge_plain_param_entry(ParameterMap& params,
                              std::string_view key,
                              std::string_view value);
 void merge_plain_param_map(ParameterMap& dst, const ParameterMap& incoming);
-
-// Merge a single 3GPP/CA-aware standard parameter key/value while keeping 1CC unprefixed keys and
-// `cc0.*` / `cc1.*` carrier-prefixed keys mutually consistent across `1CC <-> 2CC` and preset transitions.
-void merge_standard_param_entry(ParameterMap& params,
-                                std::string_view key,
-                                std::string_view value);
-
-// Merge a batch ParameterMap (e.g. from JSON API) applying `ca` and `preset` mode transitions
-// before per-field overrides so alphabetical map iteration order never clobbers explicit fields.
-void merge_standard_param_map(ParameterMap& dst, const ParameterMap& incoming);
 
 } // namespace astrolabe

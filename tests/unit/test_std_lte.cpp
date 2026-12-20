@@ -201,6 +201,12 @@ TEST(LtePhyContractTest, NativeRateSemFailClosedEtmProfilesAndValidation) {
         EXPECT_EQ(ASTROLABE_EXPECT_METRIC(r, "MASK_PASS"), 0.0);
         EXPECT_FALSE(r->pass);
     }
+}
+
+TEST(LtePhyContractTest, EtmProfilesAndInvalidConfigRejection) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
 
     // E-TM profiles + NaN IQ + invalid config rejection
     for (const char* etm : {"ETM_1.1", "ETM_1.2", "ETM_2", "ETM_3.2", "ETM_3.3"}) {
@@ -226,6 +232,90 @@ TEST(LtePhyContractTest, NativeRateSemFailClosedEtmProfilesAndValidation) {
     auto m_empty = mod->evaluate_stitched_mask(empty_tr, 1950e6, {{"bw", "20"}});
     ASSERT_TRUE(m_empty.has_value());
     EXPECT_FALSE(m_empty->pass);
+}
+
+TEST(LteWave3StandardsTest, PucchFormat3DualRmFormat1AxialSem1p4MhzAndSegmentedTurbo) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    // 1. PUCCH Format 3 (16-bit dual RM + length-5 DFT OCC) & Format 1A/1B axial constellation
+    for (const auto& pm : std::vector<ParameterMap>{
+             {{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "3"}, {"uci_bits", "16"}},
+             {{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "1A"}, {"uci_bits", "1"}},
+             {{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "1B"}, {"uci_bits", "2"}}}) {
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_lte_burst(*wf, -10.0, 1950e6, 180.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "UCI_PASS"), 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.5);
+    }
+
+    // 2. LTE 1.4 MHz narrow [2.5, 2.8] MHz SEM segment must be evaluated (not skipped!)
+    {
+        SpectrumTrace tr;
+        tr.start_freq_hz = 1940e6;
+        tr.bin_spacing_hz = 15e3;
+        tr.rbw_hz = 15e3;
+        tr.power_dbm.assign(1334, -85.0f); // 1940..1960 MHz clean floor
+        for (std::size_t b = 630; b <= 703; ++b) tr.power_dbm[b] = -25.0f; // In-band 1.08 MHz carrier
+        auto mask_ok = mod->evaluate_stitched_mask(tr, 1950e6, {{"bw", "1.4"}});
+        ASSERT_TRUE(mask_ok.has_value());
+        EXPECT_TRUE(mask_ok->pass);
+
+        // Inject a 0 dBm spur at +3.35 MHz from carrier center (+2.65 MHz from 0.7 MHz edge -> inside [2.5, 2.8] MHz!)
+        const std::size_t spur_bin = static_cast<std::size_t>((1953.35e6 - tr.start_freq_hz) / tr.bin_spacing_hz);
+        tr.power_dbm[spur_bin] = 0.0f;
+        auto mask_bad = mod->evaluate_stitched_mask(tr, 1950e6, {{"bw", "1.4"}});
+        ASSERT_TRUE(mask_bad.has_value());
+        EXPECT_FALSE(mask_bad->pass);
+    }
+
+    // 3. Multi-codeblock segmented Turbo codec with filler bits F=8 in CB 0 only + Qm=6 alignment
+    {
+        const auto msg = threegpp::generate_gold_bits(0x6144u, 6128);
+        auto enc = lte_turbo_encode_segmented_tb(msg, 18000, 0, 6);
+        ASSERT_TRUE(enc.has_value()) << enc.error().message;
+        std::vector<float> llrs(enc->size());
+        for (std::size_t i = 0; i < enc->size(); ++i) llrs[i] = (*enc)[i] ? -4.5f : 4.5f;
+        auto dec = lte_turbo_decode_segmented_tb(llrs, msg.size(), 0, 8, 6);
+        ASSERT_TRUE(dec.has_value()) << dec.error().message;
+        EXPECT_TRUE(dec->crc_pass);
+        EXPECT_EQ(dec->payload_bits, msg);
+    }
+}
+
+TEST(LteWave3StandardsTest, PucchFormat3CellCyclicShiftAndFormat1OccOrthogonality) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    const ParameterMap f3_pm{{"ch", "PUCCH"},      {"bw", "20"},     {"pucch_fmt", "3"},
+                             {"uci_bits", "16"},   {"cell_id", "17"}, {"subframe", "3"},
+                             {"pucch_occ_idx", "2"}};
+    auto wf_f3 = gen->generate(f3_pm);
+    ASSERT_TRUE(wf_f3.has_value()) << wf_f3.error().message;
+    auto res_f3 = demod->analyze(make_lte_burst(*wf_f3, -10.0, 1950e6, 150.0), f3_pm);
+    ASSERT_TRUE(res_f3.has_value()) << res_f3.error().message;
+    EXPECT_TRUE(res_f3->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res_f3, "UCI_PASS"), 1.0);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(res_f3, "EVM_RMS_PCT"), 1.5);
+
+    const ParameterMap f1_occ1{{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "1A"},
+                               {"uci_bits", "1"}, {"pucch_occ_idx", "1"}};
+    const ParameterMap f1_occ2{{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "1A"},
+                               {"uci_bits", "1"}, {"pucch_occ_idx", "2"}};
+    auto wf_f1 = gen->generate(f1_occ1);
+    ASSERT_TRUE(wf_f1.has_value());
+    auto ok_f1 = demod->analyze(make_lte_burst(*wf_f1, -10.0), f1_occ1);
+    ASSERT_TRUE(ok_f1.has_value());
+    EXPECT_TRUE(ok_f1->pass);
+    auto mismatch_f1 = demod->analyze(make_lte_burst(*wf_f1, -10.0), f1_occ2);
+    ASSERT_TRUE(mismatch_f1.has_value());
+    EXPECT_FALSE(mismatch_f1->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(mismatch_f1, "UCI_PASS"), 0.0);
 }
 
 } // namespace

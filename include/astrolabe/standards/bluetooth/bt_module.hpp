@@ -3,6 +3,7 @@
 #include <astrolabe/plugin/standard_module.hpp>
 
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -47,6 +48,7 @@ public:
     [[nodiscard]] SignalCharacteristics signal_characteristics(
         const VsaConfig& vsa,
         const ParameterMap& params) const override;
+    [[nodiscard]] std::span<const ScpiParamRule> scpi_param_rules() const noexcept override;
 };
 
 [[nodiscard]] std::shared_ptr<IStandardModule> create_bluetooth_module();

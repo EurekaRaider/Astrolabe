@@ -80,17 +80,23 @@ constexpr std::array<UlChRow, 6> kUlChAliases{{
     return std::nullopt;
 }
 
-[[nodiscard]] Result<bool> parse_bool_flag(std::string_view raw, std::string_view label) {
-    const std::string u = to_upper(trim(raw));
-    if (u == "1" || u == "ON" || u == "TRUE") return true;
-    if (u == "0" || u == "OFF" || u == "FALSE") return false;
-    return make_error(ErrorCode::InvalidArgument, "Invalid LTE " + std::string(label) + ": " + u);
-}
+// 3GPP TS 36.213 Table 8.6.1-1 / Table 8.6.1-2 UL MCS modulation mapping (note I_MCS=10 is QPSK!).
+constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
+    threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,
+    threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,
+    threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,
+    threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qpsk,   threegpp::ModScheme::Qam16,
+    threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,
+    threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,
+    threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,  threegpp::ModScheme::Qam16,
+    threegpp::ModScheme::Qam64,  threegpp::ModScheme::Qam64,  threegpp::ModScheme::Qam64,
+    threegpp::ModScheme::Qam64,  threegpp::ModScheme::Qam256, threegpp::ModScheme::Qam256,
+    threegpp::ModScheme::Qam256, threegpp::ModScheme::Qam256,
+}};
 
 [[nodiscard]] std::size_t compute_lte_tbs_bits(std::size_t rb_num,
                                                threegpp::ModScheme mod,
                                                int mcs) noexcept {
-    // 3GPP-proportional TBS quantized to 8-bit byte boundary within valid QPP block range.
     const std::size_t qm = threegpp::bits_per_symbol(mod);
     const double code_rate = std::clamp(0.18 + 0.025 * static_cast<double>(std::clamp(mcs, 0, 28)),
                                         0.15, 0.85);
@@ -204,15 +210,10 @@ constexpr std::array<UlChRow, 6> kUlChAliases{{
                                                  std::string_view pfx,
                                                  LteResolvedConfig& cfg) {
     if (auto ms = find_prefixed(pm, pfx, "mcs")) {
-        auto v = parse_int(*ms);
-        if (!v || *v < 0 || *v > 28) {
-            return make_error(ErrorCode::InvalidArgument, "LTE MCS must be in [0, 28]");
-        }
+        auto v = threegpp::parse_3gpp_int_range(*ms, "mcs", 0, 28);
+        if (!v) return std::unexpected(v.error());
         cfg.mcs = *v;
-        cfg.mod = (*v <= 9) ? threegpp::ModScheme::Qpsk
-                            : (*v <= 16 ? threegpp::ModScheme::Qam16
-                                        : (*v <= 24 ? threegpp::ModScheme::Qam64
-                                                    : threegpp::ModScheme::Qam256));
+        cfg.mod = kLteUlMcsModTable[static_cast<std::size_t>(*v)];
     }
     if (auto mod_s = find_prefixed(pm, pfx, "mod")) {
         auto m = threegpp::parse_mod_scheme(*mod_s);
@@ -221,25 +222,28 @@ constexpr std::array<UlChRow, 6> kUlChAliases{{
     }
     cfg.tbs_bits = compute_lte_tbs_bits(cfg.rb_num, cfg.mod, cfg.mcs);
     if (auto tbs_s = find_prefixed(pm, pfx, "tbs")) {
-        auto v = parse_size(*tbs_s);
-        if (!v || *v < 16 || *v > 6120) {
-            return make_error(ErrorCode::InvalidArgument, "LTE tbs override must be in [16, 6120]");
-        }
+        auto v = threegpp::parse_3gpp_size_range(*tbs_s, "tbs", 16, 65536);
+        if (!v) return std::unexpected(v.error());
         cfg.tbs_bits = *v;
     }
     if (auto cid = find_prefixed(pm, pfx, "cell_id")) {
-        auto v = parse_u64(*cid);
-        if (!v || *v > 503) return make_error(ErrorCode::InvalidArgument, "LTE cell_id in [0,503]");
+        auto v = threegpp::parse_3gpp_size_range(*cid, "cell_id", 0, 503);
+        if (!v) return std::unexpected(v.error());
         cfg.cell_id = static_cast<std::uint16_t>(*v);
     }
     if (auto rnti = find_prefixed(pm, pfx, "rnti")) {
-        auto v = parse_u64(*rnti);
-        if (!v || *v > 65535) return make_error(ErrorCode::InvalidArgument, "Invalid RNTI");
+        auto v = threegpp::parse_3gpp_size_range(*rnti, "rnti", 0, 65535);
+        if (!v) return std::unexpected(v.error());
         cfg.rnti = static_cast<std::uint16_t>(*v);
     }
+    if (auto sf_a = find_prefixed(pm, pfx, "subframe")) {
+        auto v = threegpp::parse_3gpp_size_range(*sf_a, "subframe", 0, 9);
+        if (!v) return std::unexpected(v.error());
+        cfg.subframe_idx = *v;
+    }
     if (auto sf_i = find_prefixed(pm, pfx, "subframe_idx")) {
-        auto v = parse_size(*sf_i);
-        if (!v || *v > 9) return make_error(ErrorCode::InvalidArgument, "LTE subframe_idx in 0..9");
+        auto v = threegpp::parse_3gpp_size_range(*sf_i, "subframe_idx", 0, 9);
+        if (!v) return std::unexpected(v.error());
         cfg.subframe_idx = *v;
     }
     return {};
@@ -249,38 +253,34 @@ constexpr std::array<UlChRow, 6> kUlChAliases{{
                                                        std::string_view pfx,
                                                        LteResolvedConfig& cfg) {
     if (auto pf = find_prefixed(pm, pfx, "pucch_fmt")) {
-        const std::string u = to_upper(trim(*pf));
-        constexpr std::array<std::string_view, 9> kValidPucch{{
-            "1", "1A", "1B", "2", "2A", "2B", "3", "4", "5"}};
-        if (std::find(kValidPucch.begin(), kValidPucch.end(), u) == kValidPucch.end()) {
-            return make_error(ErrorCode::InvalidArgument, "Invalid LTE PUCCH format: " + u);
-        }
-        cfg.pucch_format = u;
+        auto parsed = parse_lte_pucch_format(*pf);
+        if (!parsed) return std::unexpected(parsed.error());
+        cfg.pucch_fmt = *parsed;
+        cfg.pucch_format = std::string(lte_pucch_format_name(*parsed));
+    }
+    if (auto poi = find_prefixed(pm, pfx, "pucch_occ_idx")) {
+        auto v = threegpp::parse_3gpp_size_range(*poi, "pucch_occ_idx", 0, 4);
+        if (!v) return std::unexpected(v.error());
+        cfg.pucch_occ_idx = *v;
     }
     if (auto ub = find_prefixed(pm, pfx, "uci_bits")) {
-        auto v = parse_size(*ub);
-        if (!v || *v < 1 || *v > 64) {
-            return make_error(ErrorCode::InvalidArgument, "LTE uci_bits must be in [1, 64]");
-        }
+        auto v = threegpp::parse_3gpp_size_range(*ub, "uci_bits", 1, 64);
+        if (!v) return std::unexpected(v.error());
         cfg.uci_bits = *v;
     }
     if (auto up = find_prefixed(pm, pfx, "uci_payload")) {
-        auto v = parse_u64(*up);
-        if (!v || *v > 0xFFFFFFFFuLL) {
-            return make_error(ErrorCode::InvalidArgument, "Invalid LTE uci_payload");
-        }
-        cfg.uci_payload = static_cast<std::uint32_t>(*v);
+        auto v = threegpp::parse_3gpp_u32(*up, "uci_payload");
+        if (!v) return std::unexpected(v.error());
+        cfg.uci_payload = *v;
         cfg.expected_uci_payload = cfg.uci_payload;
     }
     if (auto exp_u = find_prefixed(pm, pfx, "expected_uci_payload")) {
-        auto v = parse_u64(*exp_u);
-        if (!v || *v > 0xFFFFFFFFuLL) {
-            return make_error(ErrorCode::InvalidArgument, "Invalid LTE expected_uci_payload");
-        }
-        cfg.expected_uci_payload = static_cast<std::uint32_t>(*v);
+        auto v = threegpp::parse_3gpp_u32(*exp_u, "expected_uci_payload");
+        if (!v) return std::unexpected(v.error());
+        cfg.expected_uci_payload = *v;
     }
     if (auto mux = find_prefixed(pm, pfx, "mux_uci")) {
-        auto b = parse_bool_flag(*mux, "mux_uci flag");
+        auto b = threegpp::parse_3gpp_bool(*mux, "mux_uci");
         if (!b) return std::unexpected(b.error());
         cfg.pusch_mux_uci = *b;
     }
@@ -334,7 +334,7 @@ constexpr std::array<UlChRow, 6> kUlChAliases{{
                                                        LteResolvedConfig& cfg) {
     cfg.half_sc_shift = (cfg.dir == LteLinkDir::Uplink);
     if (auto hs = find_prefixed(pm, pfx, "half_sc_shift")) {
-        auto b = parse_bool_flag(*hs, "half_sc_shift flag");
+        auto b = threegpp::parse_3gpp_bool(*hs, "half_sc_shift");
         if (!b) return std::unexpected(b.error());
         cfg.half_sc_shift = *b;
     }

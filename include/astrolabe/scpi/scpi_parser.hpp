@@ -14,6 +14,7 @@ struct ScpiCommand {
     bool is_query{false};
     bool has_leading_colon{false};
     bool syntax_error{false};
+    bool block_data_error{false};
     std::string error_detail;
     std::vector<std::string> args;
 };

@@ -220,30 +220,85 @@ void compute_mimo_mmse_weights(const OfdmLayout& layout,
     }
 }
 
+int lookup_inner_flatness_max_k(bool is_he_eht, WifiBandwidth bw) noexcept {
+    struct InnerSpec {
+        WifiBandwidth bw;
+        int legacy_ht_vht_k;
+        int he_eht_k;
+    };
+    static constexpr std::array<InnerSpec, 5> kTable{{
+        {WifiBandwidth::Bw20, 16, 84},
+        {WifiBandwidth::Bw40, 42, 168},
+        {WifiBandwidth::Bw80, 84, 336},
+        {WifiBandwidth::Bw160, 172, 688},
+        {WifiBandwidth::Bw320, 344, 1376},
+    }};
+    for (const auto& r : kTable) {
+        if (r.bw == bw) return is_he_eht ? r.he_eht_k : r.legacy_ht_vht_k;
+    }
+    return is_he_eht ? 84 : 16;
+}
+
 void measure_channel_flatness_db(
+    WifiStandard std,
+    WifiBandwidth bw,
+    bool has_partial_ru,
     const OfdmLayout& layout,
     std::size_t n_rx,
     std::size_t n_sts,
     std::size_t n_fft_data,
     const std::vector<std::array<std::array<ComplexF, 4>, 4>>& h_mimo,
     double& out_flatness_db,
+    bool& out_flatness_pass,
     double& out_avg_pwr) noexcept {
-    double h_pow_min = 1.0e30;
-    double h_pow_max = 0.0;
+    const bool is_he_eht = (std == WifiStandard::Dot11ax || std == WifiStandard::Dot11be);
+    const int inner_max_k = lookup_inner_flatness_max_k(is_he_eht, bw);
+
     double h_pow_sum = 0.0;
+    double inner_sum = 0.0;
+    std::size_t inner_cnt = 0;
     for (int k : layout.active_indices) {
         const std::size_t b = sc_to_fft_bin(k, n_fft_data);
         double p = 0.0;
         for (std::size_t r = 0; r < n_rx; ++r) {
             for (std::size_t s = 0; s < n_sts; ++s) p += std::norm(h_mimo[b][r][s]);
         }
-        h_pow_min = std::min(h_pow_min, p);
-        h_pow_max = std::max(h_pow_max, p);
         h_pow_sum += p;
+        if (std::abs(k) <= inner_max_k) {
+            inner_sum += p;
+            ++inner_cnt;
+        }
     }
     out_avg_pwr = h_pow_sum / std::max<std::size_t>(1, layout.active_indices.size());
-    out_flatness_db =
-        10.0 * std::log10(std::max(1.0e-12, h_pow_max / std::max(1.0e-12, h_pow_min)));
+    const double p_ref =
+        (!has_partial_ru && inner_cnt > 0) ? (inner_sum / static_cast<double>(inner_cnt))
+                                           : out_avg_pwr;
+
+    const bool tight_2db = (std == WifiStandard::Dot11ag || std == WifiStandard::Dot11n);
+    const double in_hi_db = tight_2db ? 2.0 : 4.0;
+    const double in_lo_db = tight_2db ? -2.0 : -4.0;
+    const double out_hi_db = tight_2db ? 2.0 : 4.0;
+    const double out_lo_db = tight_2db ? -4.0 : -6.0;
+
+    double max_abs_dev_db = 0.0;
+    bool pass = (p_ref > 1.0e-18);
+    for (int k : layout.active_indices) {
+        const std::size_t b = sc_to_fft_bin(k, n_fft_data);
+        double p = 0.0;
+        for (std::size_t r = 0; r < n_rx; ++r) {
+            for (std::size_t s = 0; s < n_sts; ++s) p += std::norm(h_mimo[b][r][s]);
+        }
+        const double dev_db =
+            10.0 * std::log10(std::max(1.0e-15, p / std::max(1.0e-18, p_ref)));
+        max_abs_dev_db = std::max(max_abs_dev_db, std::abs(dev_db));
+        if (has_partial_ru || std::abs(k) <= inner_max_k) {
+            if (dev_db < in_lo_db - 1.0e-6 || dev_db > in_hi_db + 1.0e-6) pass = false;
+        } else {
+            if (dev_db < out_lo_db - 1.0e-6 || dev_db > out_hi_db + 1.0e-6) pass = false;
+        }
+    }
+    out_flatness_db = max_abs_dev_db;
+    out_flatness_pass = pass;
 }
 
 } // namespace
@@ -261,7 +316,8 @@ Result<MimoChannelEstimate> estimate_mimo_channel_and_weights(
     std::size_t n_cp_ltf,
     const std::vector<std::vector<ComplexF>>& rx_corr,
     const std::vector<std::vector<ComplexF>>& h_leg,
-    dsp::IFftBackend& fft) {
+    dsp::IFftBackend& fft,
+    bool has_partial_ru) {
     if (n_rx == 0 || n_rx > 4 || n_sts == 0 || n_sts > 4 || n_sts > n_rx || n_ltf == 0 ||
         rx_corr.size() < n_rx || h_leg.size() < n_rx) {
         return make_error(ErrorCode::InvalidArgument,
@@ -303,8 +359,8 @@ Result<MimoChannelEstimate> estimate_mimo_channel_and_weights(
     }
 
     double h_pow_avg = 0.0;
-    measure_channel_flatness_db(layout, n_rx, n_sts, n_fft_data, est.h_mimo, est.flatness_db,
-                                h_pow_avg);
+    measure_channel_flatness_db(std, bw, has_partial_ru, layout, n_rx, n_sts, n_fft_data,
+                                est.h_mimo, est.flatness_db, est.flatness_pass, h_pow_avg);
     compute_mimo_mmse_weights(layout, n_rx, n_sts, n_fft_data,
                               1.0e-9 * std::max(1.0e-6, h_pow_avg), est.h_mimo, est.eq_w);
     return est;

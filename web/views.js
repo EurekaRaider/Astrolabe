@@ -247,17 +247,19 @@
   }
 
   function renderVsgControlFields(s) {
-    setValIfIdle('in-vsg-f', (s.vsg.center_freq_hz / 1e6).toFixed(3));
-    setValIfIdle('in-vsg-p', s.vsg.power_dbm);
-    setValIfIdle('in-vsg-rep', s.vsg.repeat_count);
-    setValIfIdle('in-vsg-loss', formatLossOverrideInput(s.vsg));
+    if (!state.vsgDirty) {
+      setValIfIdle('in-vsg-f', (s.vsg.center_freq_hz / 1e6).toFixed(3));
+      setValIfIdle('in-vsg-p', s.vsg.power_dbm);
+      setValIfIdle('in-vsg-rep', s.vsg.repeat_count);
+      setValIfIdle('in-vsg-loss', formatLossOverrideInput(s.vsg));
+      if ($('in-vsg-gain')) setValIfIdle('in-vsg-gain', s.vsg.hw_gain_override_db ?? '');
+      setValIfIdle('in-vsg-ch', (s.vsg.channels || [0]).join(','));
+    }
     $('in-vsg-loss').placeholder = `AUTO (${Number(s.vsg.effective_loss_db).toFixed(2)} dB)`;
     if ($('in-vsg-gain')) {
-      setValIfIdle('in-vsg-gain', s.vsg.hw_gain_override_db ?? '');
       const effTxG = s.vsg.effective_tx_gain_db !== undefined ? Number(s.vsg.effective_tx_gain_db).toFixed(2) : '--';
       $('in-vsg-gain').placeholder = `AUTO (${effTxG} dB)`;
     }
-    setValIfIdle('in-vsg-ch', (s.vsg.channels || [0]).join(','));
     $('wf-info-line').textContent = s.loaded_waveform
       ? `${s.loaded_waveform.standard} · SR ${(s.loaded_waveform.sample_rate_hz / 1e6).toFixed(2)} MS/s · PAPR ${s.loaded_waveform.papr_db.toFixed(1)} dB · Eff Loss ${s.vsg.effective_loss_db.toFixed(2)} dB`
       : `Eff TX Loss: ${s.vsg.effective_loss_db.toFixed(2)} dB · Fixture: ${s.effective_fixture}`;

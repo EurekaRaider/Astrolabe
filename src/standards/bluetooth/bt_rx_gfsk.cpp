@@ -68,6 +68,8 @@ namespace {
 struct PreambleRef {
     std::vector<double> sync_ref;
     std::size_t preamble_syms{8};
+    std::size_t payload_hdr_syms{56};
+    std::size_t crc_tail_syms{24};
 };
 
 [[nodiscard]] PreambleRef build_mode_preamble_ref(BtMode mode) {
@@ -75,15 +77,21 @@ struct PreambleRef {
     std::vector<std::uint8_t> ref_bits;
     if (mode == BtMode::Br) {
         pr.preamble_syms = 4;
+        pr.payload_hdr_syms = 126 + 16; // 72 AC + 54 FEC Hdr + up to 2-byte Payload Hdr
+        pr.crc_tail_syms = 16;
         append_bits_lsb(ref_bits, 0xAu, 4);
-        append_bits_lsb(ref_bits, 0x9E8B33C9A55A6B2DuLL, 64);
+        append_bits_lsb(ref_bits, kGiacSyncWord, 64);
     } else if (mode == BtMode::Ble1M || mode == BtMode::Ble2M) {
         pr.preamble_syms = (mode == BtMode::Ble2M) ? 16 : 8;
+        pr.payload_hdr_syms = pr.preamble_syms + 32 + 16;
+        pr.crc_tail_syms = 24;
         append_bits_lsb(ref_bits, 0x55u, 8);
         if (mode == BtMode::Ble2M) append_bits_lsb(ref_bits, 0x55u, 8);
         append_bits_lsb(ref_bits, 0x71764129u, 32);
     } else {
         pr.preamble_syms = 80;
+        pr.payload_hdr_syms = 80 + 296;
+        pr.crc_tail_syms = 0;
         static constexpr std::array<std::uint8_t, 8> kPre8 = {0, 0, 1, 1, 1, 1, 0, 0};
         for (int rep = 0; rep < 10; ++rep) {
             ref_bits.insert(ref_bits.end(), kPre8.begin(), kPre8.end());
@@ -94,12 +102,44 @@ struct PreambleRef {
     return pr;
 }
 
-[[nodiscard]] double estimate_gfsk_icft_hz(BtMode mode,
-                                           std::span<const double> sym_freq_hz,
-                                           std::span<const std::uint8_t> bits,
-                                           double coarse_cfo_hz) {
+struct GfskFrameSync {
+    double icft_hz{0.0};
+    bool framed{false};
+    std::size_t pkt_off{0};
+    std::size_t pay_lo{0};
+    std::size_t pay_hi{0};
+};
+
+[[nodiscard]] double average_interior_preamble_icft(BtMode mode,
+                                                    std::span<const double> sym_freq_hz,
+                                                    std::size_t best_off,
+                                                    std::size_t preamble_syms) noexcept {
+    // Exclude edge symbol k=0 (filter ramp / asymmetrical left ISI):
+    // BR GIAC uses k=1..4 (p1..p3,s0=1,0,1,0); BLE 1M/2M uses interior balanced pairs; Coded uses k=8..71.
+    std::size_t k_lo = 0;
+    std::size_t k_hi = preamble_syms;
+    if (mode == BtMode::Br && best_off + 5 <= sym_freq_hz.size()) {
+        k_lo = 1;
+        k_hi = 5;
+    } else if (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {
+        k_lo = 8;
+        k_hi = 72;
+    } else if (preamble_syms >= 8) {
+        k_lo = 1;
+        k_hi = preamble_syms - 1;
+    }
+    double sum_f = 0.0;
+    for (std::size_t k = k_lo; k < k_hi; ++k) sum_f += sym_freq_hz[best_off + k];
+    return sum_f / static_cast<double>(k_hi - k_lo);
+}
+
+[[nodiscard]] GfskFrameSync estimate_gfsk_icft_and_payload(BtMode mode,
+                                                           std::span<const double> sym_freq_hz,
+                                                           std::span<const std::uint8_t> bits,
+                                                           double coarse_cfo_hz) {
     const auto pr = build_mode_preamble_ref(mode);
     const std::size_t n_syms = sym_freq_hz.size();
+    GfskFrameSync fs{coarse_cfo_hz, false, 0, 0, n_syms};
     if (n_syms >= pr.sync_ref.size()) {
         const std::size_t max_off = std::min<std::size_t>(16, n_syms - pr.sync_ref.size());
         std::size_t best_off = 0;
@@ -119,9 +159,17 @@ struct PreambleRef {
             }
         }
         if (best_corr >= 0.65 && best_off + pr.preamble_syms <= n_syms) {
-            double sum_f = 0.0;
-            for (std::size_t k = 0; k < pr.preamble_syms; ++k) sum_f += sym_freq_hz[best_off + k];
-            return sum_f / static_cast<double>(pr.preamble_syms);
+            fs.icft_hz = average_interior_preamble_icft(mode, sym_freq_hz, best_off, pr.preamble_syms);
+            fs.framed = true;
+            fs.pkt_off = best_off;
+            // For Classic BR DH1 (<= 27B -> <= 126 + 8 + 216 + 16 = 366 syms), payload header is 8 bits.
+            const std::size_t hdr_syms =
+                (mode == BtMode::Br && (n_syms - best_off) <= 400) ? (126 + 8) : pr.payload_hdr_syms;
+            if (best_off + hdr_syms + pr.crc_tail_syms + 16 <= n_syms) {
+                fs.pay_lo = best_off + hdr_syms;
+                fs.pay_hi = n_syms - pr.crc_tail_syms;
+            }
+            return fs;
         }
     }
 
@@ -134,9 +182,9 @@ struct PreambleRef {
             ones += bits[k];
             sum_f += sym_freq_hz[k];
         }
-        if (ones * 2 == pre_syms) return sum_f / static_cast<double>(pre_syms);
+        if (ones * 2 == pre_syms) fs.icft_hz = sum_f / static_cast<double>(pre_syms);
     }
-    return coarse_cfo_hz;
+    return fs;
 }
 
 } // namespace
@@ -173,17 +221,32 @@ Result<MeasurementResult> analyze_bt_gfsk(BtMode mode,
         bits[k] = (fk_hz >= coarse_cfo_hz) ? 1u : 0u;
     }
 
-    const double icft_hz = estimate_gfsk_icft_hz(mode, sym_freq_hz, bits, coarse_cfo_hz);
-    const auto dev = compute_gfsk_deviation_metrics(mode, sym_freq_hz, bits, icft_hz);
-    const auto drift =
-        compute_gfsk_drift_metrics(mode, sym_freq_hz, bits, sps, sym_rate_hz, dev.delta_f1_avg_hz);
+    const auto fsync = estimate_gfsk_icft_and_payload(mode, sym_freq_hz, bits, coarse_cfo_hz);
+    const auto pay_freq =
+        std::span<const double>(sym_freq_hz).subspan(fsync.pay_lo, fsync.pay_hi - fsync.pay_lo);
+    const auto pay_bits =
+        std::span<const std::uint8_t>(bits).subspan(fsync.pay_lo, fsync.pay_hi - fsync.pay_lo);
+    const auto dev = compute_gfsk_deviation_metrics(mode, pay_freq, pay_bits, fsync.icft_hz);
+
+    // Bluetooth LE RF-PHY.TS §4.5.5 / §4.5.6 anchors f_0 on Preamble (icft_hz) and sweeps f_1..f_k
+    // across the PDU payload; Classic BR RF.TS §4.5.6 sweeps active packet symbols after access code.
+    const std::size_t drift_lo =
+        fsync.framed ? ((mode == BtMode::Br) ? std::min(fsync.pkt_off + 72, n_syms) : fsync.pay_lo)
+                     : 0;
+    const std::size_t drift_hi =
+        (fsync.framed && mode != BtMode::Br) ? std::max(drift_lo, std::min(fsync.pay_hi, n_syms))
+                                             : n_syms;
+    const auto drift = compute_gfsk_drift_metrics(
+        mode, std::span<const double>(sym_freq_hz).subspan(drift_lo, drift_hi - drift_lo),
+        std::span<const std::uint8_t>(bits).subspan(drift_lo, drift_hi - drift_lo), sps,
+        sym_rate_hz, dev.delta_f1_avg_hz, fsync.icft_hz, fsync.framed);
 
     int decoded_coding_scheme = 0;
     if (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {
-        if (auto ci = decode_ble_coded_ci(sym_freq_hz, icft_hz)) decoded_coding_scheme = *ci;
+        if (auto ci = decode_ble_coded_ci(sym_freq_hz, fsync.icft_hz)) decoded_coding_scheme = *ci;
     }
-    return build_bt_gfsk_result(mode, cal_ver, avg_power_dbm, peak_power_dbm, spec, icft_hz, dev,
-                                drift, decoded_coding_scheme);
+    return build_bt_gfsk_result(mode, cal_ver, avg_power_dbm, peak_power_dbm, spec, fsync.icft_hz,
+                                dev, drift, decoded_coding_scheme, n_syms);
 }
 
 } // namespace astrolabe::standards::bt_detail

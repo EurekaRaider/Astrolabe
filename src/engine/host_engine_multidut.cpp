@@ -22,170 +22,6 @@ namespace astrolabe {
 
 namespace {
 
-constexpr double kMaxSharedAgcRefSpreadDb = 10.0;
-constexpr double kMaxWidebandSamples = 67108864.0;
-constexpr double kMaxDdcDecimation = 256.0;
-
-struct ScheduleConstraints {
-    bool channels_disjoint{true};
-    bool uniform_fs_hz{true};
-    bool uniform_gain_mode{true};
-    bool single_capture_all{true};
-    bool immediate_trigger_all{true};
-    bool ref_level_compatible{true};
-    bool wide_samples_fit{false};
-};
-
-[[nodiscard]] engine_detail::StationPlan build_station_plan(const StationBinding& st,
-                                                            const VsaConfig& base_cfg) {
-    engine_detail::StationPlan plan;
-    plan.st = st;
-    plan.scfg = st.vsa_override.value_or(base_cfg);
-    plan.scfg.center_freq_hz = st.center_freq_hz;
-    plan.scfg.channels = st.channels;
-    if (!st.fixture_id.empty()) plan.scfg.fixture_id = st.fixture_id;
-    plan.merged_params = st.inst_default_params;
-    for (const auto& [k, v] : st.params) {
-        const std::string ku = to_upper(trim_view(k));
-        std::erase_if(plan.merged_params,
-                      [&](const auto& kv) { return to_upper(trim_view(kv.first)) == ku; });
-        plan.merged_params[k] = v;
-    }
-    engine_detail::apply_fixture_override_from_params(plan.merged_params, plan.scfg.fixture_id);
-    return plan;
-}
-
-void accumulate_station_metrics(const engine_detail::StationPlan& plan,
-                                std::size_t idx,
-                                double& first_fs_hz,
-                                double& max_cap_time_s,
-                                std::vector<bool>& used_ch,
-                                engine_detail::ParallelSchedulePlan& sp,
-                                ScheduleConstraints& flags) {
-    const double st_fs_hz = std::max(1e3, plan.scfg.sample_rate_hz);
-    if (idx == 0) {
-        first_fs_hz = st_fs_hz;
-        sp.min_ref_level_dbm = plan.scfg.ref_level_dbm;
-        sp.max_ref_level_dbm = plan.scfg.ref_level_dbm;
-        sp.shared_gain_override_db = plan.scfg.hw_gain_override_db;
-    } else {
-        if (std::abs(st_fs_hz - first_fs_hz) > 1.0) flags.uniform_fs_hz = false;
-        sp.min_ref_level_dbm = std::min(sp.min_ref_level_dbm, plan.scfg.ref_level_dbm);
-        sp.max_ref_level_dbm = std::max(sp.max_ref_level_dbm, plan.scfg.ref_level_dbm);
-        const bool gain_mismatch =
-            plan.scfg.hw_gain_override_db.has_value() != sp.shared_gain_override_db.has_value() ||
-            (sp.shared_gain_override_db &&
-             std::abs(*plan.scfg.hw_gain_override_db - *sp.shared_gain_override_db) > 1e-3);
-        if (gain_mismatch) flags.uniform_gain_mode = false;
-    }
-    if (plan.scfg.capture_count != 1) flags.single_capture_all = false;
-    if (plan.scfg.trigger_source != TriggerSource::Immediate) flags.immediate_trigger_all = false;
-
-    sp.fs_st_hz = std::max(sp.fs_st_hz, st_fs_hz);
-    sp.bw_st_hz = std::max(sp.bw_st_hz, std::max(1e3, plan.scfg.bandwidth_hz));
-    max_cap_time_s = std::max(max_cap_time_s, plan.scfg.capture_time_s);
-    sp.min_freq_hz = std::min(sp.min_freq_hz, plan.st.center_freq_hz);
-    sp.max_freq_hz = std::max(sp.max_freq_hz, plan.st.center_freq_hz);
-    for (std::size_t ch : plan.st.channels) {
-        if (ch >= used_ch.size() || used_ch[ch]) {
-            flags.channels_disjoint = false;
-        } else {
-            used_ch[ch] = true;
-            sp.all_channels.push_back(ch);
-        }
-    }
-}
-
-[[nodiscard]] std::string format_arbitration_note(const engine_detail::ParallelSchedulePlan& sp,
-                                                  const ScheduleConstraints& flags,
-                                                  const HardwareCapabilities& caps,
-                                                  double lo_span_hz) {
-    using engine_detail::fmt_db;
-    if (sp.can_parallel) return "Parallel Multi-DUT capture (shared LO window OK)";
-    if (!caps.supports_multi_dut) return "Serialized (hardware does not support Multi-DUT)";
-    if (sp.plans.size() <= 1) return "Single station execution";
-    if (!flags.channels_disjoint) return "Serialized (overlapping or invalid physical RF channels)";
-    if (!flags.uniform_fs_hz) return "Serialized (stations have heterogeneous sample rates)";
-    if (!flags.uniform_gain_mode) return "Serialized (stations have heterogeneous manual VSA:GAIN settings)";
-    if (!flags.ref_level_compatible) {
-        return "Serialized (station VSA:REFL spread " +
-               fmt_db(sp.max_ref_level_dbm - sp.min_ref_level_dbm) +
-               " dB exceeds 10.00 dB shared-AGC limit)";
-    }
-    if (!flags.single_capture_all) return "Serialized (parallel capture requires VSA:CAPT:COUN == 1)";
-    if (!flags.immediate_trigger_all) return "Serialized (parallel capture requires IMMEDIATE trigger)";
-    if (!flags.wide_samples_fit) return "Serialized (wideband capture exceeds 64M sample or 1.0 s limit)";
-    if (!std::isfinite(lo_span_hz) || lo_span_hz > caps.usable_flat_bw_hz) {
-        return "Serialized (LO span " + fmt_db(lo_span_hz / 1e6) +
-               " MHz exceeds shared analog LO window " + fmt_db(caps.usable_flat_bw_hz / 1e6) + " MHz)";
-    }
-    if ((lo_span_hz + sp.bw_st_hz) > caps.max_instantaneous_bw_hz) {
-        return "Serialized (combined RF span " + fmt_db((lo_span_hz + sp.bw_st_hz) / 1e6) +
-               " MHz exceeds instantaneous BW " + fmt_db(caps.max_instantaneous_bw_hz / 1e6) + " MHz)";
-    }
-    if (sp.wide_fs_hz > caps.max_sample_rate_hz) {
-        return "Serialized (wideband sample rate " + fmt_db(sp.wide_fs_hz / 1e6) +
-               " MS/s exceeds hardware max " + fmt_db(caps.max_sample_rate_hz / 1e6) + " MS/s)";
-    }
-    return "Serialized (DDC decimation factor " + fmt_db(sp.decim_f) + " exceeds 256x limit)";
-}
-
-void finalize_schedule_geometry(engine_detail::ParallelSchedulePlan& sp,
-                                ScheduleConstraints& flags,
-                                const HardwareCapabilities& caps,
-                                double max_cap_time_s) {
-    const double lo_span_hz = sp.max_freq_hz - sp.min_freq_hz;
-    if (lo_span_hz <= 1.0) {
-        sp.decim_f = 1.0;
-        sp.wide_fs_hz = sp.fs_st_hz;
-        sp.wide_bw_hz = std::min(caps.max_instantaneous_bw_hz, sp.bw_st_hz);
-    } else {
-        sp.decim_f = std::max(1.0, std::ceil(((lo_span_hz + sp.fs_st_hz) * 1.25) / sp.fs_st_hz));
-        sp.wide_fs_hz = sp.decim_f * sp.fs_st_hz;
-        sp.wide_bw_hz = std::min(caps.max_instantaneous_bw_hz,
-                                 std::max(lo_span_hz + sp.bw_st_hz, sp.wide_fs_hz * 0.8));
-    }
-    sp.wide_cap_time_s = std::max(max_cap_time_s, 64.0 / sp.fs_st_hz);
-    flags.ref_level_compatible =
-        sp.shared_gain_override_db.has_value() ||
-        (std::isfinite(sp.min_ref_level_dbm) && std::isfinite(sp.max_ref_level_dbm) &&
-         (sp.max_ref_level_dbm - sp.min_ref_level_dbm) <= kMaxSharedAgcRefSpreadDb);
-    flags.wide_samples_fit =
-        (sp.wide_cap_time_s <= 1.0) && ((sp.wide_fs_hz * sp.wide_cap_time_s) <= kMaxWidebandSamples);
-    sp.can_parallel =
-        caps.supports_multi_dut && sp.plans.size() > 1 && flags.channels_disjoint &&
-        flags.uniform_fs_hz && flags.uniform_gain_mode && flags.ref_level_compatible &&
-        flags.single_capture_all && flags.immediate_trigger_all && flags.wide_samples_fit &&
-        std::isfinite(lo_span_hz) && (sp.decim_f <= kMaxDdcDecimation) &&
-        (lo_span_hz <= caps.usable_flat_bw_hz) && (sp.wide_fs_hz <= caps.max_sample_rate_hz) &&
-        ((lo_span_hz + sp.bw_st_hz) <= caps.max_instantaneous_bw_hz);
-    sp.arbitration_note = format_arbitration_note(sp, flags, caps, lo_span_hz);
-}
-
-[[nodiscard]] engine_detail::ParallelSchedulePlan build_schedule_plan(
-    const std::vector<StationBinding>& list,
-    const VsaConfig& base_cfg,
-    const HardwareCapabilities& caps) {
-    engine_detail::ParallelSchedulePlan sp;
-    sp.plans.reserve(list.size());
-    sp.min_freq_hz = list.front().center_freq_hz;
-    sp.max_freq_hz = list.front().center_freq_hz;
-    sp.min_ref_level_dbm = base_cfg.ref_level_dbm;
-    sp.max_ref_level_dbm = base_cfg.ref_level_dbm;
-
-    ScheduleConstraints flags;
-    double first_fs_hz = 0.0;
-    double max_cap_time_s = 0.0;
-    std::vector<bool> used_ch(caps.num_rx_channels, false);
-    for (std::size_t idx = 0; idx < list.size(); ++idx) {
-        auto plan = build_station_plan(list[idx], base_cfg);
-        accumulate_station_metrics(plan, idx, first_fs_hz, max_cap_time_s, used_ch, sp, flags);
-        sp.plans.push_back(std::move(plan));
-    }
-    finalize_schedule_geometry(sp, flags, caps, max_cap_time_s);
-    return sp;
-}
-
 [[nodiscard]] Result<std::shared_ptr<IStandardModule>> validate_station_plan(
     const StandardRegistry& standards,
     const IRfDevice& device,
@@ -325,10 +161,34 @@ Result<void> HostEngine::bind_station(const std::string& station_name,
     }
     std::lock_guard<std::mutex> lock(state_mu_);
     const std::string key = to_upper(trimmed_name);
+    if (stations_.find(key) == stations_.end() && stations_.size() >= kMaxStations) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Maximum bound Multi-DUT station count (64) exceeded");
+    }
     auto& st = stations_[key];
     st.name = key;
     st.channels = channels;
     return {};
+}
+
+Result<void> HostEngine::unbind_station(const std::string& station_name) {
+    const std::string key = to_upper(trim_view(station_name));
+    if (key.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "Station name cannot be empty");
+    }
+    std::lock_guard<std::mutex> lock(state_mu_);
+    const auto erased = stations_.erase(key);
+    last_station_results_.erase(key);
+    if (erased == 0) {
+        return make_error(ErrorCode::InvalidArgument, "Station not bound: " + key);
+    }
+    return {};
+}
+
+void HostEngine::clear_stations() {
+    std::lock_guard<std::mutex> lock(state_mu_);
+    stations_.clear();
+    last_station_results_.clear();
 }
 
 Result<void> HostEngine::configure_station(const std::string& station_name,
@@ -405,7 +265,7 @@ HostEngine::run_parallel_wideband_stations(engine_detail::ParallelSchedulePlan& 
                 return make_error(ErrorCode::InvalidArgument, "Decimated station burst has fewer than 64 samples");
             }
             auto st_burst = engine_detail::extract_station_burst_ddc(
-                *ctx, ddc_slab_pool_, plan, mid_freq_hz, wide_fs_hz, fs_st_hz, decim);
+                *ctx, *device_, ddc_slab_pool_, plan, mid_freq_hz, wide_fs_hz, fs_st_hz, decim);
             const auto sig = mod->signal_characteristics(plan.scfg, plan.merged_params);
             if (auto p2 = engine_detail::check_post_capture_dynamic_range(
                     device_->capabilities(), plan.scfg, sig, st_burst);
@@ -435,7 +295,8 @@ Result<MultiDutRunReport> HostEngine::run_parallel_stations() {
     if (list.empty()) return make_error(ErrorCode::InvalidArgument, "No Multi-DUT stations bound");
 
     const VsaConfig base_cfg = vsa_config();
-    auto sched = build_schedule_plan(list, base_cfg, device_->capabilities());
+    auto sched = engine_detail::build_multi_dut_schedule_plan(
+        list, base_cfg, device_->capabilities(), standards_);
 
     MultiDutRunReport report;
     report.executed_in_parallel = sched.can_parallel;
@@ -449,7 +310,11 @@ Result<MultiDutRunReport> HostEngine::run_parallel_stations() {
     {
         std::lock_guard<std::mutex> lock(state_mu_);
         for (const auto& [st_name, st_res] : report.station_results) {
-            last_results_[st_name] = std::make_shared<const MeasurementResult>(st_res);
+            if (last_station_results_.find(st_name) == last_station_results_.end() &&
+                last_station_results_.size() >= kMaxStations) {
+                last_station_results_.erase(last_station_results_.begin());
+            }
+            last_station_results_[st_name] = std::make_shared<const MeasurementResult>(st_res);
         }
     }
     return report;

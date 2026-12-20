@@ -67,6 +67,7 @@ bool check_mpdu_fcs(std::span<const std::uint8_t> mpdu) noexcept {
 bool verify_ampdu_subframes(std::span<const std::uint8_t> psdu) noexcept {
     std::size_t pos = 0;
     std::size_t verified_mpdus = 0;
+    bool saw_eof = false;
     while (pos + 4 <= psdu.size()) {
         if (psdu[pos + 3] != 0x4Eu) break;
         const auto hdr16 = static_cast<std::uint16_t>(
@@ -75,21 +76,31 @@ bool verify_ampdu_subframes(std::span<const std::uint8_t> psdu) noexcept {
         for (std::size_t i = 0; i < 16; ++i) {
             hdr_bits[i] = static_cast<std::uint8_t>((hdr16 >> i) & 1u);
         }
-        if (psdu[pos + 2] != reverse_crc8_bits(compute_sig_crc8(hdr_bits))) break;
+        if (psdu[pos + 2] != reverse_crc8_bits(compute_sig_crc8(hdr_bits))) return false;
         const bool eof_flag = ((hdr16 & 1u) != 0);
         const std::size_t mpdu_len =
             static_cast<std::size_t>(((hdr16 >> 4) & 0xFFFu) | (((hdr16 >> 2) & 0x3u) << 12));
         if (mpdu_len == 0) {
+            if (eof_flag) saw_eof = true;
             pos += 4;
             continue;
         }
         if (mpdu_len < 5 || pos + 4 + mpdu_len > psdu.size()) return false;
         if (!check_mpdu_fcs(psdu.subspan(pos + 4, mpdu_len))) return false;
         ++verified_mpdus;
-        if (eof_flag) break;
         pos += 4 + ((mpdu_len + 3u) & ~std::size_t(3u));
+        if (eof_flag) {
+            saw_eof = true;
+            break;
+        }
     }
-    return verified_mpdus > 0;
+    if (verified_mpdus == 0) return false;
+    if (!saw_eof) {
+        for (std::size_t i = pos; i < psdu.size(); ++i) {
+            if (psdu[i] != 0u) return false;
+        }
+    }
+    return true;
 }
 
 std::vector<std::uint8_t> decode_ofdm_ldpc_payload(std::span<const std::uint8_t> rx_coded_bits,

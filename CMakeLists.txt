@@ -22,59 +22,9 @@ option(ASTROLABE_ENABLE_TSAN "Enable ThreadSanitizer (-fsanitize=thread) for rac
 option(ASTROLABE_ENABLE_ASAN "Enable AddressSanitizer + UBSan (-fsanitize=address,undefined)" OFF)
 option(ASTROLABE_ENABLE_COVERAGE "Enable LLVM source-based code coverage (-fprofile-instr-generate -fcoverage-mapping)" OFF)
 
-if(ASTROLABE_ENABLE_TSAN AND ASTROLABE_ENABLE_ASAN)
-    message(FATAL_ERROR "ASTROLABE_ENABLE_TSAN and ASTROLABE_ENABLE_ASAN are mutually exclusive")
-endif()
-
 find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
-
-add_library(astrolabe_compile_options INTERFACE)
-if(MSVC)
-    target_compile_options(astrolabe_compile_options INTERFACE
-        /W4 /permissive- /Zc:__cplusplus /utf-8
-        $<$<CONFIG:Release>:/O2>
-    )
-    if(ASTROLABE_ENABLE_NATIVE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        target_compile_options(astrolabe_compile_options INTERFACE /arch:AVX2)
-    endif()
-else()
-    target_compile_options(astrolabe_compile_options INTERFACE
-        -Wall -Wextra -Wpedantic
-        $<$<CONFIG:Release>:-O3>
-    )
-    if(ASTROLABE_ENABLE_TSAN)
-        target_compile_options(astrolabe_compile_options INTERFACE
-            -fsanitize=thread -g -fno-omit-frame-pointer
-        )
-        target_link_options(astrolabe_compile_options INTERFACE
-            -fsanitize=thread
-        )
-    endif()
-    if(ASTROLABE_ENABLE_ASAN)
-        target_compile_options(astrolabe_compile_options INTERFACE
-            -fsanitize=address,undefined -g -fno-omit-frame-pointer
-        )
-        target_link_options(astrolabe_compile_options INTERFACE
-            -fsanitize=address,undefined
-        )
-    endif()
-    if(ASTROLABE_ENABLE_COVERAGE)
-        target_compile_options(astrolabe_compile_options INTERFACE
-            -fprofile-instr-generate -fcoverage-mapping
-        )
-        target_link_options(astrolabe_compile_options INTERFACE
-            -fprofile-instr-generate
-        )
-    endif()
-    if(ASTROLABE_ENABLE_NATIVE_SIMD AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        include(CheckCXXCompilerFlag)
-        check_cxx_compiler_flag("-mavx2" ASTROLABE_COMPILER_SUPPORTS_AVX2)
-        if(ASTROLABE_COMPILER_SUPPORTS_AVX2)
-            target_compile_options(astrolabe_compile_options INTERFACE -mavx2 -mfma)
-        endif()
-    endif()
-endif()
+include(cmake/AstrolabeCompilerOptions.cmake)
 
 # ---------------------------------------------------------------------------
 # Strict Acyclic Dependency DAG:
@@ -126,6 +76,7 @@ target_link_libraries(astrolabe_dsp PUBLIC
     astrolabe_core
 )
 
+set(ASTROLABE_FFTW3_ENABLED FALSE)
 if(ASTROLABE_ENABLE_FFTW3)
     find_path(FFTW3_INCLUDE_DIR
         NAMES fftw3.h
@@ -137,9 +88,10 @@ if(ASTROLABE_ENABLE_FFTW3)
     )
     if(FFTW3_INCLUDE_DIR AND FFTW3F_LIBRARY)
         message(STATUS "Astrolabe FFT backend: FFTW3 single-precision (${FFTW3F_LIBRARY})")
+        set(ASTROLABE_FFTW3_ENABLED TRUE)
         target_include_directories(astrolabe_dsp PRIVATE ${FFTW3_INCLUDE_DIR})
         target_link_libraries(astrolabe_dsp PRIVATE ${FFTW3F_LIBRARY})
-        target_compile_definitions(astrolabe_dsp PUBLIC ASTROLABE_HAS_FFTW3=1)
+        target_compile_definitions(astrolabe_dsp PRIVATE ASTROLABE_HAS_FFTW3=1)
     else()
         message(STATUS "Astrolabe: libfftw3f not found; falling back to platform FFT backend")
     endif()
@@ -171,6 +123,7 @@ target_link_libraries(astrolabe_cal PRIVATE
 # 5. astrolabe_waveform — Native SigMF v1.2 + raw interleaved IQ binary codec
 add_library(astrolabe_waveform STATIC
     src/waveform/sigmf.cpp
+    src/waveform/sigmf_io.cpp
     src/waveform/sigmf_json.cpp
 )
 target_link_libraries(astrolabe_waveform PUBLIC
@@ -187,6 +140,7 @@ add_library(astrolabe_engine STATIC
     src/engine/host_engine_vsa.cpp
     src/engine/host_engine_vsa_spectrum.cpp
     src/engine/host_engine_vsg.cpp
+    src/engine/host_engine_multidut_plan.cpp
     src/engine/host_engine_multidut.cpp
     src/engine/host_engine_multidut_ddc.cpp
 )
@@ -210,7 +164,8 @@ add_library(astrolabe_scpi STATIC
     src/scpi/scpi_cal_vsg_commands.cpp
     src/scpi/scpi_vsa_commands.cpp
     src/scpi/scpi_vsg_commands.cpp
-    src/scpi/scpi_std_fetch_commands.cpp
+    src/scpi/scpi_std_commands.cpp
+    src/scpi/scpi_fetch_commands.cpp
     src/scpi/socket_io.cpp
     src/scpi/socket_listener.cpp
     src/scpi/tcp_scpi_server.cpp
@@ -236,6 +191,11 @@ add_custom_command(
     DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWebAssets.cmake
         ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/partials/view_overview.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/partials/view_results.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/partials/view_control.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/partials/view_calibration.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web/partials/view_diagnostics.html
         ${CMAKE_CURRENT_SOURCE_DIR}/web/base.css
         ${CMAKE_CURRENT_SOURCE_DIR}/web/app.css
         ${CMAKE_CURRENT_SOURCE_DIR}/web/i18n.js
@@ -253,7 +213,8 @@ add_custom_command(
 
 add_library(astrolabe_web STATIC
     src/web/http_protocol.cpp
-    src/web/json_codec.cpp
+    src/web/json_parser.cpp
+    src/web/json_writer.cpp
     src/web/trace_encoder.cpp
     src/web/web_api.cpp
     src/web/web_api_serializers.cpp
@@ -277,6 +238,8 @@ target_link_libraries(astrolabe_web PRIVATE
 
 # 8. Pure Standard Modules — Depend ONLY on astrolabe_core + astrolabe_dsp + astrolabe_plugin
 add_library(astrolabe_std_gprf STATIC
+    src/standards/gprf/gprf_rx.cpp
+    src/standards/gprf/gprf_tx.cpp
     src/standards/gprf/gprf_module.cpp
 )
 target_link_libraries(astrolabe_std_gprf PUBLIC
@@ -336,16 +299,19 @@ target_link_libraries(astrolabe_std_wifi PUBLIC
 )
 
 add_library(astrolabe_std_3gpp_common STATIC
+    src/standards/3gpp/param_merge.cpp
     src/standards/3gpp/sequences.cpp
     src/standards/3gpp/crc_and_rm.cpp
     src/standards/3gpp/modulation_llr.cpp
     src/standards/3gpp/ofdm_grid.cpp
-    src/standards/3gpp/slot_sync.cpp
+    src/standards/3gpp/slot_sync_cp.cpp
+    src/standards/3gpp/slot_sync_dmrs.cpp
     src/standards/3gpp/annex_f_evm_dc.cpp
     src/standards/3gpp/annex_f_evm.cpp
     src/standards/3gpp/rf_spectrum_time.cpp
     src/standards/3gpp/rf_inband_and_time_mask.cpp
     src/standards/3gpp/ca_combiner.cpp
+    src/standards/3gpp/phy_common.cpp
 )
 target_link_libraries(astrolabe_std_3gpp_common PUBLIC
     astrolabe_core
@@ -356,10 +322,13 @@ add_library(astrolabe_std_lte STATIC
     src/standards/lte/lte_tables.cpp
     src/standards/lte/lte_config.cpp
     src/standards/lte/lte_fec_tbcc.cpp
+    src/standards/lte/lte_turbo_tables.cpp
     src/standards/lte/lte_fec_turbo.cpp
     src/standards/lte/lte_ul_pusch.cpp
-    src/standards/lte/lte_ul_pucch.cpp
-    src/standards/lte/lte_ul_prach_srs.cpp
+    src/standards/lte/lte_ul_pucch_f12.cpp
+    src/standards/lte/lte_ul_pucch_f345.cpp
+    src/standards/lte/lte_ul_prach.cpp
+    src/standards/lte/lte_ul_srs.cpp
     src/standards/lte/lte_dl_tx.cpp
     src/standards/lte/lte_module.cpp
 )
@@ -379,7 +348,8 @@ add_library(astrolabe_std_nr STATIC
     src/standards/nr/nr_ul_pusch.cpp
     src/standards/nr/nr_ul_pucch_f01.cpp
     src/standards/nr/nr_ul_pucch.cpp
-    src/standards/nr/nr_ul_prach_srs.cpp
+    src/standards/nr/nr_ul_prach.cpp
+    src/standards/nr/nr_ul_srs.cpp
     src/standards/nr/nr_dl_tx.cpp
     src/standards/nr/nr_module.cpp
 )
@@ -391,16 +361,26 @@ target_link_libraries(astrolabe_std_nr PUBLIC
 )
 
 # 9. Hardware + Hardware-Specific Calibration Backends (HAL)
+add_library(astrolabe_hal_common STATIC
+    src/hal/common/linear_cal_table.cpp
+    src/hal/common/linear_cal_codec.cpp
+    src/hal/common/hal_common.cpp
+)
+target_link_libraries(astrolabe_hal_common PUBLIC
+    astrolabe_core
+    astrolabe_dsp
+)
+
 add_library(astrolabe_hal_virtual STATIC
     src/hal/virtual/virtual_calibrator.cpp
+    src/hal/virtual/virtual_rf_impairments.cpp
     src/hal/virtual/virtual_rf_device.cpp
     src/hal/virtual/virtual_rf_loopback_dsp.cpp
     src/hal/virtual/virtual_rf_synth.cpp
     src/hal/virtual/virtual_rf_tx.cpp
 )
 target_link_libraries(astrolabe_hal_virtual PUBLIC
-    astrolabe_core
-    astrolabe_dsp
+    astrolabe_hal_common
 )
 
 if(ASTROLABE_ENABLE_UHD)
@@ -414,8 +394,7 @@ if(ASTROLABE_ENABLE_UHD)
         ${UHD_INCLUDE_DIRS}
     )
     target_link_libraries(astrolabe_hal_uhd PUBLIC
-        astrolabe_core
-        astrolabe_dsp
+        astrolabe_hal_common
     )
     target_link_libraries(astrolabe_hal_uhd PRIVATE ${UHD_LIBRARIES})
     target_compile_definitions(astrolabe_hal_uhd PUBLIC ASTROLABE_UHD_ENABLED=1)
@@ -453,20 +432,13 @@ target_link_libraries(astrolabe-wavegen PRIVATE
 
 # Standalone external C-ABI plugin sample (Zigbee 802.15.4 O-QPSK) — ZERO C++ runtime deps!
 add_library(astrolabe_plugin_zigbee SHARED
+    plugins/sample_zigbee/zigbee_dsp.c
     plugins/sample_zigbee/zigbee_plugin.c
 )
 target_include_directories(astrolabe_plugin_zigbee PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-if(MSVC)
-    target_compile_options(astrolabe_plugin_zigbee PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(astrolabe_plugin_zigbee PRIVATE -Wall -Wextra -Wpedantic)
-    if(ASTROLABE_ENABLE_COVERAGE)
-        target_compile_options(astrolabe_plugin_zigbee PRIVATE -fprofile-instr-generate -fcoverage-mapping)
-        target_link_options(astrolabe_plugin_zigbee PRIVATE -fprofile-instr-generate)
-    endif()
-endif()
+astrolabe_apply_c_plugin_options(astrolabe_plugin_zigbee)
 if(UNIX AND NOT APPLE)
     target_link_libraries(astrolabe_plugin_zigbee PRIVATE m)
 endif()
@@ -480,253 +452,7 @@ set_target_properties(astrolabe_plugin_zigbee PROPERTIES
 
 # 11. Automated Tests (CTest + GoogleTest)
 if(ASTROLABE_BUILD_TESTS)
-    enable_testing()
-    include(cmake/AstrolabeGTest.cmake)
-
-    add_executable(test_core_dsp_cal
-        tests/unit/test_core_dsp_cal.cpp
-    )
-    target_link_libraries(test_core_dsp_cal PRIVATE
-        astrolabe_scpi
-        GTest::gtest_main
-    )
-    add_test(NAME unit_core_dsp_cal COMMAND test_core_dsp_cal)
-
-    add_executable(test_3gpp_common
-        tests/unit/test_3gpp_common.cpp
-    )
-    target_link_libraries(test_3gpp_common PRIVATE
-        astrolabe_std_3gpp_common
-        astrolabe_plugin
-        GTest::gtest_main
-    )
-    add_test(NAME unit_3gpp_common_and_dsp COMMAND test_3gpp_common)
-
-    add_executable(test_std_nr
-        tests/unit/test_std_nr.cpp
-    )
-    target_include_directories(test_std_nr PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/nr
-    )
-    target_link_libraries(test_std_nr PRIVATE
-        astrolabe_std_nr
-        GTest::gtest_main
-    )
-    add_test(NAME unit_std_nr COMMAND test_std_nr)
-
-    add_executable(test_std_lte
-        tests/unit/test_std_lte.cpp
-    )
-    target_include_directories(test_std_lte PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/lte
-    )
-    target_link_libraries(test_std_lte PRIVATE
-        astrolabe_std_lte
-        GTest::gtest_main
-    )
-    add_test(NAME unit_std_lte COMMAND test_std_lte)
-
-    add_executable(test_std_wifi
-        tests/unit/test_std_wifi.cpp
-    )
-    target_include_directories(test_std_wifi PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/wifi
-    )
-    target_link_libraries(test_std_wifi PRIVATE
-        astrolabe_std_wifi
-        GTest::gtest_main
-    )
-    add_test(NAME unit_std_wifi COMMAND test_std_wifi)
-
-    add_executable(test_std_bt_gprf
-        tests/unit/test_std_bt_gprf.cpp
-    )
-    target_include_directories(test_std_bt_gprf PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/bluetooth
-    )
-    target_link_libraries(test_std_bt_gprf PRIVATE
-        astrolabe_std_bt
-        astrolabe_std_gprf
-        GTest::gtest_main
-    )
-    add_test(NAME unit_std_bt_gprf COMMAND test_std_bt_gprf)
-
-    add_executable(test_engine_gmock
-        tests/unit/test_engine_gmock.cpp
-    )
-    target_link_libraries(test_engine_gmock PRIVATE
-        astrolabe_engine
-        astrolabe_std_gprf
-        GTest::gmock_main
-    )
-    add_test(NAME unit_engine_gmock COMMAND test_engine_gmock)
-
-    add_executable(test_scpi_hislip
-        tests/unit/test_scpi_hislip.cpp
-    )
-    target_link_libraries(test_scpi_hislip PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_std_lte
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME unit_scpi_hislip COMMAND test_scpi_hislip)
-
-    add_executable(test_waveform_plugin_cal
-        tests/unit/test_waveform_plugin_cal.cpp
-    )
-    target_link_libraries(test_waveform_plugin_cal PRIVATE
-        astrolabe_waveform
-        astrolabe_plugin
-        astrolabe_cal
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    target_compile_definitions(test_waveform_plugin_cal PRIVATE
-        ASTROLABE_PLUGINS_DIR="$<TARGET_FILE_DIR:astrolabe_plugin_zigbee>"
-    )
-    add_dependencies(test_waveform_plugin_cal astrolabe_plugin_zigbee)
-    add_test(NAME unit_waveform_plugin_cal COMMAND test_waveform_plugin_cal)
-
-    add_executable(test_web_codecs
-        tests/unit/test_web_codecs.cpp
-    )
-    target_include_directories(test_web_codecs PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/web
-    )
-    target_link_libraries(test_web_codecs PRIVATE
-        astrolabe_web
-        astrolabe_std_gprf
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME unit_web_codecs COMMAND test_web_codecs)
-
-    add_executable(test_gprf_and_hotcal
-        tests/loopback/test_gprf_and_hotcal.cpp
-    )
-    target_link_libraries(test_gprf_and_hotcal PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME loopback_gprf_and_hotcal COMMAND test_gprf_and_hotcal)
-
-    add_executable(test_bt_and_sigmf
-        tests/loopback/test_bt_and_sigmf.cpp
-    )
-    target_link_libraries(test_bt_and_sigmf PRIVATE
-        astrolabe_scpi
-        astrolabe_std_bt
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME loopback_bt_and_sigmf COMMAND test_bt_and_sigmf)
-
-    add_executable(test_wifi_mimo_and_mask
-        tests/loopback/test_wifi_mimo_and_mask.cpp
-    )
-    target_link_libraries(test_wifi_mimo_and_mask PRIVATE
-        astrolabe_scpi
-        astrolabe_std_wifi
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME loopback_wifi_mimo_and_mask COMMAND test_wifi_mimo_and_mask)
-
-    add_executable(test_lte_loopback
-        tests/loopback/test_lte_loopback.cpp
-    )
-    target_link_libraries(test_lte_loopback PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_std_lte
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME loopback_lte_ul_dl_ca COMMAND test_lte_loopback)
-
-    add_executable(test_nr5g_loopback
-        tests/loopback/test_nr5g_loopback.cpp
-    )
-    target_link_libraries(test_nr5g_loopback PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_std_nr
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME loopback_nr5g_fr1_ca COMMAND test_nr5g_loopback)
-
-    add_executable(test_phase4_wifi7_multidut_plugin
-        tests/loopback/test_phase4_wifi7_multidut_plugin.cpp
-    )
-    target_link_libraries(test_phase4_wifi7_multidut_plugin PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_std_wifi
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    target_compile_definitions(test_phase4_wifi7_multidut_plugin PRIVATE
-        ASTROLABE_PLUGINS_DIR="$<TARGET_FILE_DIR:astrolabe_plugin_zigbee>"
-    )
-    add_dependencies(test_phase4_wifi7_multidut_plugin astrolabe_plugin_zigbee)
-    add_test(NAME loopback_phase4_wifi7_multidut_plugin COMMAND test_phase4_wifi7_multidut_plugin)
-
-    add_executable(test_concurrency_and_vsg_race
-        tests/unit/test_concurrency_and_vsg_race.cpp
-    )
-    target_link_libraries(test_concurrency_and_vsg_race PRIVATE
-        astrolabe_scpi
-        astrolabe_std_gprf
-        astrolabe_std_bt
-        astrolabe_std_wifi
-        astrolabe_std_lte
-        astrolabe_std_nr
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME unit_concurrency_and_vsg_race COMMAND test_concurrency_and_vsg_race)
-
-    add_executable(test_web_server
-        tests/unit/test_web_server.cpp
-    )
-    target_link_libraries(test_web_server PRIVATE
-        astrolabe_web
-        astrolabe_std_gprf
-        astrolabe_std_bt
-        astrolabe_std_wifi
-        astrolabe_std_lte
-        astrolabe_std_nr
-        astrolabe_hal_virtual
-        GTest::gtest_main
-    )
-    add_test(NAME unit_web_server COMMAND test_web_server)
-
-    find_package(Python3 COMPONENTS Interpreter QUIET)
-    if(Python3_Interpreter_FOUND)
-        add_test(
-            NAME e2e_scpi_tcp
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_scpi_tcp.py
-                $<TARGET_FILE:astrolabe-host>
-                $<TARGET_FILE:astrolabe-wavegen>
-                $<TARGET_FILE_DIR:astrolabe_plugin_zigbee>
-        )
-        set_tests_properties(e2e_scpi_tcp PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
-
-        add_test(
-            NAME e2e_web_console
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_web_console.py
-                $<TARGET_FILE:astrolabe-host>
-                $<TARGET_FILE_DIR:astrolabe_plugin_zigbee>
-        )
-        set_tests_properties(e2e_web_console PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
-    endif()
+    include(cmake/AstrolabeTests.cmake)
 endif()
 
 # 12. Cross-Platform CPack Installers

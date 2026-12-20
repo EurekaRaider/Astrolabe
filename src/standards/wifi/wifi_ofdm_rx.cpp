@@ -62,6 +62,27 @@ struct RxDemodAccum {
     return {};
 }
 
+void accumulate_qam_evm_point(WifiModulation mod,
+                              ComplexF z,
+                              std::size_t s,
+                              RxDemodAccum& acc) noexcept {
+    // IEEE Std 802.11 Eq. (17-29) / (27-122): normalize RMS & Peak EVM to P_0 = 1.0!
+    const ComplexF ideal = slice_qam_symbol(mod, z);
+    const double err2 = static_cast<double>(std::norm(z - ideal));
+    acc.stream_err_sq[s] += err2;
+    acc.stream_pts[s] += 1;
+    acc.total_err_sq += err2;
+    acc.peak_evm = std::max(acc.peak_evm, std::sqrt(err2));
+
+    const ComplexF prod = z * std::conj(ideal);
+    const double perr_deg =
+        std::abs(std::atan2(static_cast<double>(prod.imag()), static_cast<double>(prod.real()))) *
+        (180.0 / std::numbers::pi);
+    acc.phase_err_sq_sum += perr_deg * perr_deg;
+    acc.phase_err_peak_deg = std::max(acc.phase_err_peak_deg, perr_deg);
+    ++acc.total_const_pts;
+}
+
 void demap_and_accumulate_symbol_data(
     const DetectedPpduFormat& fmt,
     const OfdmLayout& layout,
@@ -75,38 +96,42 @@ void demap_and_accumulate_symbol_data(
     std::array<std::vector<std::uint8_t>, 4>& sym_stream_bits,
     RxDemodAccum& acc) {
     const std::size_t n_sd = layout.data_indices.size();
+    if (n_sd == 0) return;
+    std::array<std::complex<double>, 4> cur_ph{};
+    std::array<std::complex<double>, 4> step1{};
+    std::array<std::complex<double>, 4> step2{};
+    const int k0 = layout.data_indices[0];
+    for (std::size_t s = 0; s < fmt.n_sts; ++s) {
+        const double ph0 = -(cpe_rad[s] + sco_rad[s] * static_cast<double>(k0));
+        cur_ph[s] = {std::cos(ph0), std::sin(ph0)};
+        step1[s] = {std::cos(-sco_rad[s]), std::sin(-sco_rad[s])};
+        step2[s] = step1[s] * step1[s];
+    }
+
+    int prev_k = k0;
     for (std::size_t d = 0; d < n_sd; ++d) {
         const int k = layout.data_indices[d];
+        const int dk = k - prev_k;
+        prev_k = k;
         const auto eq_d = equalize_subcarrier(k, n_fft_data, n_rx, fmt.n_sts, eq_w, y_sym);
         const std::size_t bpos = d * mcs_spec.bits_per_sc;
         for (std::size_t s = 0; s < fmt.n_sts; ++s) {
-            const double ph_corr_rad = -(cpe_rad[s] + sco_rad[s] * static_cast<double>(k));
-            const ComplexF z = eq_d[s] * ComplexF(static_cast<float>(std::cos(ph_corr_rad)),
-                                                  static_cast<float>(std::sin(ph_corr_rad)));
-            if (acc.constellation_trace.size() < 1024 && s == 0) {
-                acc.constellation_trace.push_back(z);
+            if (d > 0) {
+                if (dk == 1) cur_ph[s] *= step1[s];
+                else if (dk == 2) cur_ph[s] *= step2[s];
+                else {
+                    const double ph = -(cpe_rad[s] + sco_rad[s] * static_cast<double>(k));
+                    cur_ph[s] = {std::cos(ph), std::sin(ph)};
+                }
             }
+            const ComplexF z = eq_d[s] * ComplexF(static_cast<float>(cur_ph[s].real()),
+                                                  static_cast<float>(cur_ph[s].imag()));
+            if (acc.constellation_trace.size() < 1024 && s == 0) acc.constellation_trace.push_back(z);
             const std::uint32_t grp = demap_qam_bits(mcs_spec.mod, z);
             for (std::size_t b = 0; b < mcs_spec.bits_per_sc; ++b) {
                 sym_stream_bits[s][bpos + b] = static_cast<std::uint8_t>((grp >> b) & 1u);
             }
-
-            // IEEE Std 802.11 Eq. (17-29) / (27-122): normalize RMS & Peak EVM to P_0 = 1.0!
-            const ComplexF ideal = slice_qam_symbol(mcs_spec.mod, z);
-            const double err2 = static_cast<double>(std::norm(z - ideal));
-            acc.stream_err_sq[s] += err2;
-            acc.stream_pts[s] += 1;
-            acc.total_err_sq += err2;
-            acc.peak_evm = std::max(acc.peak_evm, std::sqrt(err2));
-
-            const ComplexF prod = z * std::conj(ideal);
-            const double perr_deg =
-                std::abs(std::atan2(static_cast<double>(prod.imag()),
-                                    static_cast<double>(prod.real()))) *
-                (180.0 / std::numbers::pi);
-            acc.phase_err_sq_sum += perr_deg * perr_deg;
-            acc.phase_err_peak_deg = std::max(acc.phase_err_peak_deg, perr_deg);
-            ++acc.total_const_pts;
+            accumulate_qam_evm_point(mcs_spec.mod, z, s, acc);
         }
     }
 }
@@ -118,22 +143,30 @@ void deinterleave_and_deparse_symbol(
     std::size_t n_bpsc,
     const std::array<std::vector<std::uint8_t>, 4>& sym_stream_bits,
     std::array<std::vector<std::uint8_t>, 4>& deintl_streams,
+    std::array<std::vector<std::uint8_t>, 4>& seg_streams,
     std::span<std::uint8_t> out_sym) {
+    const bool is_vht = (fmt.std == WifiStandard::Dot11ac);
+    const bool multi_seg = (n_sd == 3920) || (n_sd == 1960) || (is_vht && n_sd == 468);
+    const auto* src_streams = &sym_stream_bits;
     if (!fmt.ldpc) {
         for (std::size_t s = 0; s < fmt.n_sts; ++s) {
             bcc_deinterleave_symbol_into(sym_stream_bits[s], n_sd, n_bpsc, s, deintl_streams[s]);
         }
-        stream_deparse_symbol(deintl_streams, fmt.n_sts, n_sd, n_bpsc, out_sym);
-        return;
-    }
-    if (is_he_eht) {
+        src_streams = &deintl_streams;
+    } else if (is_he_eht || is_vht) {
         for (std::size_t s = 0; s < fmt.n_sts; ++s) {
-            ldpc_tone_map_symbol_into(sym_stream_bits[s], n_sd, n_bpsc, true, deintl_streams[s]);
+            ldpc_tone_map_symbol_into(sym_stream_bits[s], n_sd, n_bpsc, true, deintl_streams[s],
+                                      is_vht);
         }
-        stream_deparse_symbol(deintl_streams, fmt.n_sts, n_sd, n_bpsc, out_sym);
-        return;
+        src_streams = &deintl_streams;
     }
-    stream_deparse_symbol(sym_stream_bits, fmt.n_sts, n_sd, n_bpsc, out_sym);
+    if (multi_seg) {
+        for (std::size_t s = 0; s < fmt.n_sts; ++s) {
+            segment_deparse_stream_bits((*src_streams)[s], n_sd, n_bpsc, seg_streams[s], is_vht);
+        }
+        src_streams = &seg_streams;
+    }
+    stream_deparse_symbol(*src_streams, fmt.n_sts, n_sd, n_bpsc, out_sym);
 }
 
 [[nodiscard]] Result<void> demodulate_all_data_symbols(
@@ -167,9 +200,11 @@ void deinterleave_and_deparse_symbol(
     rx_coded_bits.assign(geom.num_data_syms * bits_per_sym, 0);
     std::array<std::vector<std::uint8_t>, 4> sym_stream_bits;
     std::array<std::vector<std::uint8_t>, 4> deintl_streams;
+    std::array<std::vector<std::uint8_t>, 4> seg_streams;
     for (std::size_t s = 0; s < fmt.n_sts; ++s) {
         sym_stream_bits[s].resize(stream_sym_bits, 0);
         deintl_streams[s].resize(stream_sym_bits, 0);
+        seg_streams[s].resize(stream_sym_bits, 0);
     }
     acc.sco_slopes_rad.reserve(geom.num_data_syms);
     acc.constellation_trace.reserve(1024);
@@ -195,6 +230,7 @@ void deinterleave_and_deparse_symbol(
                                          cpe_rad, sco_rad, sym_stream_bits, acc);
         deinterleave_and_deparse_symbol(
             fmt, geom.is_he_eht, n_sd, mcs_spec.bits_per_sc, sym_stream_bits, deintl_streams,
+            seg_streams,
             std::span<std::uint8_t>(rx_coded_bits.data() + l * bits_per_sym, bits_per_sym));
     }
     return {};
@@ -241,90 +277,21 @@ void build_ofdm_spectrum_and_mask(const CalibratedIqBurst& burst,
         burst.meta.center_freq_hz, out_mask.reference_peak_dbm, fmt.std, fmt.bw);
 }
 
-[[nodiscard]] MeasurementResult build_ofdm_measurement_result(
-    const CalibratedIqBurst& burst,
-    const SyncAndLsigState& sync,
-    const DetectedPpduFormat& fmt,
-    const OfdmLayout& layout,
-    const McsSpec& mcs_spec,
-    const RxSymbolGeometry& geom,
-    const RxDemodAccum& acc,
-    double flatness_db,
-    bool can_check_payload,
-    bool payload_crc_ok,
-    dsp::IFftBackend& fft) {
-    const double fs_hz = burst.meta.sample_rate_hz;
-    const std::size_t n_rx = burst.meta.num_channels;
-    const std::size_t n_sd = layout.data_indices.size();
-
-    const double total_ref_sq = static_cast<double>(acc.total_const_pts);
-    const double evm_rms = std::sqrt(acc.total_err_sq / std::max(1.0, total_ref_sq));
-    const double phase_rms_deg =
-        std::sqrt(acc.phase_err_sq_sum / std::max<std::size_t>(1, acc.total_const_pts));
-    const bool metrics_finite = std::isfinite(evm_rms) && std::isfinite(acc.peak_evm) &&
-                                std::isfinite(phase_rms_deg) && std::isfinite(sync.total_cfo_hz) &&
-                                std::isfinite(flatness_db);
-    const double evm_rms_db = metrics_finite ? (20.0 * std::log10(std::max(1.0e-8, evm_rms))) : 0.0;
-    const double evm_rms_pct = metrics_finite ? (evm_rms * 100.0) : 0.0;
-    const double evm_peak_db =
-        metrics_finite ? (20.0 * std::log10(std::max(1.0e-8, acc.peak_evm))) : 0.0;
-    const double clk_err_ppm = estimate_clock_error_ppm(
-        acc.sco_slopes_rad, geom.sym_len_data, fs_hz, layout.subcarrier_spacing_hz);
-    const double avg_tone_pwr =
-        acc.active_power_acc / std::max<std::size_t>(1, n_rx * geom.num_data_syms * n_sd);
-    const double lo_leakage_db = 10.0 * std::log10(std::max(
-        1.0e-12, (acc.dc_power_acc / std::max<std::size_t>(1, n_rx * geom.num_data_syms)) /
-                     std::max(1.0e-12, avg_tone_pwr)));
-
-    SpectrumTrace trace;
-    SpectralMaskEval mask_eval;
-    build_ofdm_spectrum_and_mask(burst, sync, fmt, fft, trace, mask_eval);
-
-    MeasurementResult res;
-    res.standard = "WIFI_" + wifi_standard_to_string(fmt.std);
-    res.pass = metrics_finite && fmt.sig_crc_ok && (!can_check_payload || payload_crc_ok) &&
-               (evm_rms_db <= ieee_evm_limit_db(mcs_spec)) && mask_eval.pass;
-    res.calibration_version = burst.meta.calibration_version;
-    res.spectrum = std::move(trace);
-    res.constellation = acc.constellation_trace;
-    res.metrics = {
-        MetricEntry{"POWER_RMS", sync.avg_rx_rms_dbm, "dBm"},
-        MetricEntry{"POWER_PEAK", sync.peak_rx_dbm, "dBm"},
-        MetricEntry{"EVM_RMS_DB", evm_rms_db, "dB"},
-        MetricEntry{"EVM_RMS_PCT", evm_rms_pct, "%"},
-        MetricEntry{"EVM_PEAK_DB", evm_peak_db, "dB"},
-        MetricEntry{"FREQ_ERROR", sync.total_cfo_hz, "Hz"},
-        MetricEntry{"CLK_ERROR_PPM", clk_err_ppm, "ppm"},
-        MetricEntry{"PHASE_ERROR_RMS", metrics_finite ? phase_rms_deg : 0.0, "deg"},
-        MetricEntry{"PHASE_ERROR_PEAK", metrics_finite ? acc.phase_err_peak_deg : 0.0, "deg"},
-        MetricEntry{"MASK_PASS", mask_eval.pass ? 1.0 : 0.0, ""},
-        MetricEntry{"MASK_MARGIN", mask_eval.worst_margin_db, "dB"},
-        MetricEntry{"SPECTRAL_FLATNESS", metrics_finite ? flatness_db : 0.0, "dB"},
-        MetricEntry{"LO_LEAKAGE", metrics_finite ? lo_leakage_db : 0.0, "dB"},
-        MetricEntry{"DETECTED_BW_MHZ", static_cast<double>(static_cast<int>(fmt.bw)), "MHz"},
-        MetricEntry{"DETECTED_MCS", static_cast<double>(fmt.mcs), ""},
-        MetricEntry{"DETECTED_NSS", static_cast<double>(fmt.n_sts), ""},
-        MetricEntry{"SIG_CRC_PASS", fmt.sig_crc_ok ? 1.0 : 0.0, ""},
-        MetricEntry{"PAYLOAD_CRC_PASS", payload_crc_ok ? 1.0 : 0.0, ""},
-    };
-    for (std::size_t s = 0; s < fmt.n_sts; ++s) {
+void append_stream_evm_metrics(const RxDemodAccum& acc,
+                               std::size_t n_sts,
+                               std::vector<MetricEntry>& metrics) {
+    for (std::size_t s = 0; s < n_sts; ++s) {
         const double raw_s_evm = std::sqrt(
             acc.stream_err_sq[s] / static_cast<double>(std::max<std::size_t>(1, acc.stream_pts[s])));
         const double s_evm_db =
             std::isfinite(raw_s_evm) ? (20.0 * std::log10(std::max(1.0e-6, raw_s_evm))) : 0.0;
-        res.metrics.push_back(
-            MetricEntry{"EVM_STREAM" + std::to_string(s) + "_DB", s_evm_db, "dB"});
+        metrics.push_back(MetricEntry{"EVM_STREAM" + std::to_string(s) + "_DB", s_evm_db, "dB"});
     }
-    return res;
 }
 
-} // namespace
-
-Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
-                                                const ParameterMap& params,
-                                                dsp::IFftBackend& fft) {
+[[nodiscard]] Result<std::size_t> validate_ofdm_rx_srate_and_fft(const CalibratedIqBurst& burst,
+                                                                 const ParameterMap& params) {
     if (auto pv = validate_rx_optional_params(params); !pv) return std::unexpected(pv.error());
-
     const std::size_t n_rx = burst.meta.num_channels;
     const double fs_hz = burst.meta.sample_rate_hz;
     if (n_rx == 0 || n_rx > 4 || !std::isfinite(fs_hz) || fs_hz < 20.0e6 || fs_hz > 640.0e6) {
@@ -339,30 +306,135 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
             ErrorCode::InvalidArgument,
             "OFDM sample rate must yield an exact power-of-2 FFT size >= 64 (20/40/80/160/320 MSps)");
     }
+    return n_fft;
+}
 
+[[nodiscard]] MeasurementResult build_ofdm_measurement_result(
+    const CalibratedIqBurst& burst,
+    const SyncAndLsigState& sync,
+    const DetectedPpduFormat& fmt,
+    const OfdmLayout& layout,
+    const McsSpec& mcs_spec,
+    const RxSymbolGeometry& geom,
+    const RxDemodAccum& acc,
+    double flatness_db,
+    bool flatness_pass,
+    bool can_check_payload,
+    bool payload_crc_ok,
+    dsp::IFftBackend& fft) {
+    const double fs_hz = burst.meta.sample_rate_hz;
+    const std::size_t n_rx = burst.meta.num_channels;
+    const std::size_t n_sd = layout.data_indices.size();
+
+    const double evm_rms = std::sqrt(acc.total_err_sq / std::max(1.0, static_cast<double>(acc.total_const_pts)));
+    const double phase_rms_deg =
+        std::sqrt(acc.phase_err_sq_sum / std::max<std::size_t>(1, acc.total_const_pts));
+    const bool fin = std::isfinite(evm_rms) && std::isfinite(acc.peak_evm) &&
+                     std::isfinite(phase_rms_deg) && std::isfinite(sync.total_cfo_hz) &&
+                     std::isfinite(flatness_db);
+    const double evm_rms_db = fin ? (20.0 * std::log10(std::max(1.0e-8, evm_rms))) : 0.0;
+    const double evm_peak_db = fin ? (20.0 * std::log10(std::max(1.0e-8, acc.peak_evm))) : 0.0;
+    const double clk_err_ppm = estimate_clock_error_ppm(
+        acc.sco_slopes_rad, geom.sym_len_data, fs_hz, layout.subcarrier_spacing_hz);
+    const double avg_tone_pwr =
+        acc.active_power_acc / std::max<std::size_t>(1, n_rx * geom.num_data_syms * n_sd);
+    const double total_active_pwr =
+        static_cast<double>(std::max<std::size_t>(1, layout.active_indices.size())) * avg_tone_pwr;
+    const double lo_leakage_db = 10.0 * std::log10(std::max(
+        1.0e-12, (acc.dc_power_acc / std::max<std::size_t>(1, n_rx * geom.num_data_syms)) /
+                     std::max(1.0e-12, total_active_pwr)));
+
+    SpectrumTrace trace;
+    SpectralMaskEval mask_eval;
+    build_ofdm_spectrum_and_mask(burst, sync, fmt, fft, trace, mask_eval);
+
+    MeasurementResult res;
+    res.standard = "WIFI_" + wifi_standard_to_string(fmt.std);
+    res.pass = fin && fmt.sig_crc_ok && (!can_check_payload || payload_crc_ok) &&
+               (evm_rms_db <= ieee_evm_limit_db(mcs_spec)) && flatness_pass && mask_eval.pass;
+    res.calibration_version = burst.meta.calibration_version;
+    res.spectrum = std::move(trace);
+    res.constellation = acc.constellation_trace;
+    res.metrics = {
+        {"POWER_RMS", sync.avg_rx_rms_dbm, "dBm"}, {"POWER_PEAK", sync.peak_rx_dbm, "dBm"},
+        {"EVM_RMS_DB", evm_rms_db, "dB"}, {"EVM_RMS_PCT", fin ? (evm_rms * 100.0) : 0.0, "%"},
+        {"EVM_PEAK_DB", evm_peak_db, "dB"}, {"FREQ_ERROR", sync.total_cfo_hz, "Hz"},
+        {"CLK_ERROR_PPM", clk_err_ppm, "ppm"}, {"PHASE_ERROR_RMS", fin ? phase_rms_deg : 0.0, "deg"},
+        {"PHASE_ERROR_PEAK", fin ? acc.phase_err_peak_deg : 0.0, "deg"},
+        {"MASK_PASS", mask_eval.pass ? 1.0 : 0.0, ""}, {"MASK_MARGIN", mask_eval.worst_margin_db, "dB"},
+        {"SPECTRAL_FLATNESS", fin ? flatness_db : 0.0, "dB"},
+        {"LO_LEAKAGE", fin ? lo_leakage_db : 0.0, "dB"},
+        {"DETECTED_BW_MHZ", static_cast<double>(static_cast<int>(fmt.bw)), "MHz"},
+        {"DETECTED_MCS", static_cast<double>(fmt.mcs), ""},
+        {"DETECTED_NSS", static_cast<double>(fmt.n_sts), ""},
+        {"SIG_CRC_PASS", fmt.sig_crc_ok ? 1.0 : 0.0, ""},
+        {"PAYLOAD_CRC_PASS", payload_crc_ok ? 1.0 : 0.0, ""},
+    };
+    append_stream_evm_metrics(acc, fmt.n_sts, res.metrics);
+    return res;
+}
+
+[[nodiscard]] bool evaluate_ofdm_payload_crc(std::span<const std::uint8_t> rx_coded_bits,
+                                             const DetectedPpduFormat& fmt,
+                                             const McsSpec& mcs_spec,
+                                             const RxSymbolGeometry& geom,
+                                             std::size_t n_sd,
+                                             bool can_check_payload) {
+    if (!can_check_payload) return false;
+    bool ok = verify_ofdm_payload_fcs(
+        rx_coded_bits, mcs_spec.rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_spec.bits_per_sc,
+        fmt.n_sts, geom.num_data_syms, fmt.ldpc_extra_sym, fmt.pre_fec_factor,
+        geom.is_he_eht && !fmt.is_he_tb);
+    if (!ok && fmt.is_he_tb && fmt.ldpc && geom.num_data_syms > 1) {
+        ok = verify_ofdm_payload_fcs(
+            rx_coded_bits, mcs_spec.rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_spec.bits_per_sc,
+            fmt.n_sts, geom.num_data_syms, /*ldpc_extra_sym=*/true, fmt.pre_fec_factor, false);
+    }
+    return ok;
+}
+
+[[nodiscard]] Result<void> sync_and_detect_ofdm_ppdu(const CalibratedIqBurst& burst,
+                                                     const ParameterMap& params,
+                                                     std::size_t n_fft,
+                                                     dsp::IFftBackend& fft,
+                                                     SyncAndLsigState& out_sync,
+                                                     DetectedPpduFormat& out_fmt) {
     bool lock_bw = false;
-    auto bw_hint_res = resolve_rx_bw_hint(burst, params, fs_hz, lock_bw);
+    auto bw_hint_res = resolve_rx_bw_hint(burst, params, burst.meta.sample_rate_hz, lock_bw);
     if (!bw_hint_res) return std::unexpected(bw_hint_res.error());
     auto sync_res = synchronize_and_estimate_legacy_channel(
         burst, n_fft, static_cast<int>(*bw_hint_res) / 20, fft, lock_bw);
     if (!sync_res) return std::unexpected(sync_res.error());
-    auto sync = std::move(*sync_res);
+    out_sync = std::move(*sync_res);
 
-    auto det_bw_res = parse_wifi_bandwidth(sync.detected_n_sb * 20);
+    auto det_bw_res = parse_wifi_bandwidth(out_sync.detected_n_sb * 20);
     auto fmt_res = detect_and_decode_sig_headers(
-        sync, params, det_bw_res ? *det_bw_res : *bw_hint_res, n_fft, fft);
+        out_sync, params, det_bw_res ? *det_bw_res : *bw_hint_res, n_fft, fft);
     if (!fmt_res) return std::unexpected(fmt_res.error());
-    const DetectedPpduFormat fmt = *fmt_res;
-    if (fmt.std != WifiStandard::Dot11ag && fmt.xltf_start == 0) {
+    out_fmt = *fmt_res;
+    if ((out_fmt.std != WifiStandard::Dot11ag && out_fmt.xltf_start == 0) ||
+        out_fmt.n_sts > burst.meta.num_channels) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Failed to decode HT/VHT/HE/EHT SIG preamble for " +
-                              wifi_standard_to_string(fmt.std));
+                          "Invalid or unsupported Wi-Fi preamble / spatial stream count");
     }
-    if (fmt.n_sts > n_rx) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "Received MIMO packet has more spatial streams (" +
-                              std::to_string(fmt.n_sts) + ") than RX antennas (" +
-                              std::to_string(n_rx) + ")");
+    return {};
+}
+
+} // namespace
+
+Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
+                                                const ParameterMap& params,
+                                                dsp::IFftBackend& fft) {
+    auto n_fft_res = validate_ofdm_rx_srate_and_fft(burst, params);
+    if (!n_fft_res) return std::unexpected(n_fft_res.error());
+    const std::size_t n_fft = *n_fft_res;
+    const std::size_t n_rx = burst.meta.num_channels;
+    const double fs_hz = burst.meta.sample_rate_hz;
+
+    SyncAndLsigState sync;
+    DetectedPpduFormat fmt;
+    if (auto sd = sync_and_detect_ofdm_ppdu(burst, params, n_fft, fft, sync, fmt); !sd) {
+        return std::unexpected(sd.error());
     }
 
     auto layout_res = get_ofdm_layout(fmt.std, fmt.bw, fmt.ru_tones, fmt.ru_idx);
@@ -378,7 +450,8 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
 
     auto ch_est = estimate_mimo_channel_and_weights(
         fmt.std, fmt.bw, *layout_res, n_rx, fmt.n_sts, geom_res->n_ltf, fmt.ltf_mult,
-        fmt.xltf_start, geom_res->n_fft_data, geom_res->n_cp_ltf, sync.rx_corr, sync.h_leg, fft);
+        fmt.xltf_start, geom_res->n_fft_data, geom_res->n_cp_ltf, sync.rx_corr, sync.h_leg, fft,
+        fmt.ru_tones > 0);
     if (!ch_est) return std::unexpected(ch_est.error());
 
     std::vector<std::uint8_t> rx_coded_bits;
@@ -392,23 +465,11 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
     const bool can_check_payload =
         (fmt.std == WifiStandard::Dot11ac || fmt.std == WifiStandard::Dot11ax ||
          fmt.std == WifiStandard::Dot11be || fmt.psdu_bytes >= 5);
-    bool payload_crc_ok = false;
-    const std::size_t n_sd = layout_res->data_indices.size();
-    if (can_check_payload) {
-        payload_crc_ok = verify_ofdm_payload_fcs(
-            rx_coded_bits, mcs_res->rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_res->bits_per_sc,
-            fmt.n_sts, geom_res->num_data_syms, fmt.ldpc_extra_sym, fmt.pre_fec_factor,
-            geom_res->is_he_eht && !fmt.is_he_tb);
-        if (!payload_crc_ok && fmt.is_he_tb && fmt.ldpc && geom_res->num_data_syms > 1) {
-            payload_crc_ok = verify_ofdm_payload_fcs(
-                rx_coded_bits, mcs_res->rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_res->bits_per_sc,
-                fmt.n_sts, geom_res->num_data_syms, /*ldpc_extra_sym=*/true, fmt.pre_fec_factor,
-                false);
-        }
-    }
+    const bool payload_crc_ok = evaluate_ofdm_payload_crc(
+        rx_coded_bits, fmt, *mcs_res, *geom_res, layout_res->data_indices.size(), can_check_payload);
     return build_ofdm_measurement_result(burst, sync, fmt, *layout_res, *mcs_res, *geom_res, acc,
-                                         ch_est->flatness_db, can_check_payload, payload_crc_ok,
-                                         fft);
+                                         ch_est->flatness_db, ch_est->flatness_pass,
+                                         can_check_payload, payload_crc_ok, fft);
 }
 
 } // namespace astrolabe::standards::wifi

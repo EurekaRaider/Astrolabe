@@ -443,5 +443,35 @@ TEST(HostEngineGMockTest, RfBurstLateTriggerUnder64SamplesReturnsTriggerTimeout)
     EXPECT_EQ(res.error().code, ErrorCode::TriggerTimeout);
 }
 
+TEST(HostEngineGMockTest, StitchedSpectrumHonorsFixtureLossReferencePlaneAndSampleRateCoercion) {
+    auto dev_uptr = std::make_unique<NiceMock<MockRfDevice>>();
+    auto* dev = dev_uptr.get();
+    auto store = std::make_shared<NiceMock<MockCalibrationStore>>();
+
+    EXPECT_CALL(*dev, capture_calibrated_burst(_))
+        .WillRepeatedly(Invoke([](const VsaConfig& seg_cfg) -> Result<CalibratedIqBurst> {
+            // Coerce requested sample rate down to 40 MS/s and simulate +25 dB DUT fixture loss:
+            // DUT-plane mean power = +5 dBm, connector-plane mean power = -20 dBm << 0 dBm ADC FS!
+            auto b = make_tone_burst(8192, 5.0);
+            b.meta.center_freq_hz = seg_cfg.center_freq_hz;
+            b.meta.sample_rate_hz = 40.0e6;
+            b.meta.is_saturated = true;
+            b.meta.adc_full_scale_dbm = 0.0;
+            b.meta.applied_fixture_loss_db = 25.0;
+            b.meta.channel_fixture_loss_db = {25.0};
+            return b;
+        }));
+
+    HostEngine engine(std::move(dev_uptr), store, 1);
+    VsaConfig cfg = engine.vsa_config();
+    cfg.center_freq_hz = 2.44e9;
+    cfg.stitch_mode = StitchMode::Auto;
+    cfg.mask_auto_gain = false;
+    const auto trace = engine.capture_stitched_spectrum_with_config(cfg, 2.44e9, 70e6, 200e3, 25.0);
+    ASSERT_TRUE(trace.has_value()) << trace.error().message;
+    EXPECT_FALSE(trace->power_dbm.empty());
+    EXPECT_GE(trace->stitched_segments, 2u);
+}
+
 } // namespace
 } // namespace astrolabe::test

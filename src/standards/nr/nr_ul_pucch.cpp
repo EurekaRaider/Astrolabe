@@ -10,6 +10,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <string>
 #include <utility>
@@ -22,13 +23,27 @@ namespace {
 constexpr std::array<std::size_t, 4> kPucchF34DmrsL{{1, 5, 8, 12}};
 constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 11, 13}};
 
+// 3GPP TS 38.211 Table 6.4.1.3.3.1-1 Format 4 DMRS cyclic shift offset m_0 from OCC index n.
+[[nodiscard]] constexpr std::size_t pucch_f4_dmrs_m0(const NrResolvedConfig& cfg) noexcept {
+    if (cfg.pucch_format != 4) return 0;
+    if (cfg.pucch_occ_len == 4) {
+        constexpr std::array<std::size_t, 4> kM0Sf4{{0, 6, 3, 9}};
+        return kM0Sf4[cfg.pucch_occ_idx % 4u];
+    }
+    return ((cfg.pucch_occ_idx % 2u) == 0u) ? 0u : 6u;
+}
+
 [[nodiscard]] Result<std::vector<threegpp::DmrsSymbolPilot>> build_pucch_f34_dmrs(
     const NrResolvedConfig& cfg, std::size_t m_sc) {
-    const auto alphas_rad = compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx);
+    const auto alphas_rad =
+        compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
+    const double m0_rad =
+        (2.0 * std::numbers::pi * static_cast<double>(pucch_f4_dmrs_m0(cfg))) / 12.0;
     std::vector<threegpp::DmrsSymbolPilot> pilots;
     pilots.reserve(kPucchF34DmrsL.size());
     for (std::size_t l : kPucchF34DmrsL) {
-        auto seq = threegpp::generate_low_papr_sequence(m_sc, cfg.cell_id % 30, 0, alphas_rad[l]);
+        auto seq = threegpp::generate_low_papr_sequence(
+            m_sc, cfg.cell_id % 30, 0, alphas_rad[l] + m0_rad);
         if (!seq) return std::unexpected(seq.error());
         pilots.push_back(threegpp::DmrsSymbolPilot{l, 0, 1, std::move(*seq)});
     }
@@ -61,10 +76,13 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
         threegpp::ModScheme::Qpsk);
     if (!qpsk) return std::unexpected(qpsk.error());
 
+    const std::size_t slot_in_frame = cfg.slot_idx % nr_slots_per_frame(cfg.grid.mu);
+    const std::size_t rb0 = sc_start / 12;
     std::size_t d_idx = 0;
     for (std::size_t l : {12u, 13u}) {
-        const auto dmrs_q = threegpp::generate_gold_qpsk(
-            0x2200u + cfg.cell_id + 17u * static_cast<std::uint32_t>(l), 4 * n_rb);
+        // 3GPP TS 38.211 §6.4.1.3.2.1 PUCCH Format 2 DMRS Gold c_init indexed from CRB0.
+        const auto dmrs_q = threegpp::generate_gold_qpsk_slice(
+            nr_dmrs_gold_c_init(slot_in_frame, l, cfg.cell_id, 0), 4 * rb0, 4 * n_rb);
         auto row = grid.symbol_row(l);
         std::size_t p_idx = 0;
         for (std::size_t k = 0; k < m_sc; ++k) {
@@ -123,20 +141,23 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
     std::span<const std::uint8_t> expected_uci, std::size_t sc_start, std::size_t m_sc,
     dsp::IFftBackend& fft) {
     const std::size_t n_rb = m_sc / 12;
+    const std::size_t rb0 = sc_start / 12;
+    const std::size_t slot_in_frame = cfg.slot_idx % nr_slots_per_frame(cfg.grid.mu);
+    const std::size_t slot_in_sf = nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu);
     std::vector<threegpp::DmrsSymbolPilot> pilots;
     for (std::size_t l : {12u, 13u}) {
         pilots.push_back(threegpp::DmrsSymbolPilot{
             l, 1, 3,
-            threegpp::generate_gold_qpsk(
-                0x2200u + cfg.cell_id + 17u * static_cast<std::uint32_t>(l), 4 * n_rb)});
+            threegpp::generate_gold_qpsk_slice(
+                nr_dmrs_gold_c_init(slot_in_frame, l, cfg.cell_id, 0), 4 * rb0, 4 * n_rb)});
     }
     auto sync =
-        threegpp::acquire_slot_sync(iq, grid_spec, cfg.slot_idx, sc_start, m_sc, pilots, fft);
+        threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, m_sc, pilots, fft);
     if (!sync) return std::unexpected(sync.error());
 
     std::vector<bool> mask(m_sc, true);
     for (std::size_t k = 1; k < m_sc; k += 3) mask[k] = false;
-    threegpp::AnnexFEvmConfig evm_cfg{cfg.slot_idx, sc_start, m_sc, threegpp::ModScheme::Qpsk,
+    threegpp::AnnexFEvmConfig evm_cfg{slot_in_sf, sc_start, m_sc, threegpp::ModScheme::Qpsk,
                                       false, false, std::move(pilots), {12, 13}, {mask, mask}};
     auto evm = threegpp::evaluate_slot_annex_f(grid_spec, sync->cfo_corrected_slot, evm_cfg, fft);
     if (!evm) return std::unexpected(evm.error());
@@ -145,47 +166,28 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
                               evm->post_eq_noise_var);
 }
 
-[[nodiscard]] std::vector<ComplexF> despread_pucch_f4_symbols(std::span<const ComplexF> eq_syms,
-    std::size_t m_sc, std::size_t sf, std::size_t occ_idx) {
-    const auto occ_w = pucch_f4_occ_weights(sf, occ_idx);
-    const std::size_t block_len = m_sc / sf, num_ofdm = eq_syms.size() / m_sc;
-    const float inv_sf = 1.0f / static_cast<float>(sf);
-    std::vector<ComplexF> despread;
-    despread.reserve(num_ofdm * block_len);
-    for (std::size_t idx = 0; idx < num_ofdm; ++idx) {
-        const ComplexF* blk = eq_syms.data() + idx * m_sc;
-        for (std::size_t r = 0; r < block_len; ++r) {
-            ComplexF acc{0.0f, 0.0f};
-            for (std::size_t m = 0; m < sf; ++m) acc += blk[m * block_len + r] * std::conj(occ_w[m]);
-            despread.push_back(acc * inv_sf);
-        }
-    }
-    return despread;
-}
-
 [[nodiscard]] Result<NrPucchRxEval> rx_nr_pucch_f34(std::span<const ComplexF> iq,
     const threegpp::SlotGridSpec& grid_spec, const NrResolvedConfig& cfg,
     std::span<const std::uint8_t> expected_uci, std::size_t sc_start, std::size_t m_sc,
     dsp::IFftBackend& fft) {
     auto pilots = build_pucch_f34_dmrs(cfg, m_sc);
     if (!pilots) return std::unexpected(pilots.error());
+    const std::size_t slot_in_sf = nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu);
     auto sync =
-        threegpp::acquire_slot_sync(iq, grid_spec, cfg.slot_idx, sc_start, m_sc, *pilots, fft);
+        threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, m_sc, *pilots, fft);
     if (!sync) return std::unexpected(sync.error());
-
-    threegpp::AnnexFEvmConfig evm_cfg{cfg.slot_idx, sc_start, m_sc, threegpp::ModScheme::Qpsk,
-                                      true, false, std::move(*pilots),
-                                      {kPucchF34DataL.begin(), kPucchF34DataL.end()}, {}};
-    auto evm = threegpp::evaluate_slot_annex_f(grid_spec, sync->cfo_corrected_slot, evm_cfg, fft);
-    if (!evm) return std::unexpected(evm.error());
 
     const bool is_f4 = (cfg.pucch_format == 4);
     const std::size_t sf = is_f4 ? ((cfg.pucch_occ_len == 4) ? 4u : 2u) : 1u;
-    std::vector<ComplexF> demod_syms =
-        is_f4 ? despread_pucch_f4_symbols(evm->equalized_data_symbols, m_sc, sf, cfg.pucch_occ_idx)
-              : std::move(evm->equalized_data_symbols);
+    threegpp::AnnexFEvmConfig evm_cfg{
+        slot_in_sf, sc_start, m_sc, threegpp::ModScheme::Qpsk, true, false, std::move(*pilots),
+        {kPucchF34DataL.begin(), kPucchF34DataL.end()}, {}, false, sf,
+        is_f4 ? pucch_f4_occ_weights(sf, cfg.pucch_occ_idx) : std::array<ComplexF, 4>{}};
+    auto evm = threegpp::evaluate_slot_annex_f(grid_spec, sync->cfo_corrected_slot, evm_cfg, fft);
+    if (!evm) return std::unexpected(evm.error());
+    auto demod_syms = std::move(evm->equalized_data_symbols);
     return make_pucch_rx_eval(cfg, expected_uci, *sync, *evm, std::move(demod_syms),
-                              evm->post_eq_noise_var / static_cast<float>(sf));
+                              evm->post_eq_noise_var);
 }
 
 struct NrPucchFormatOps {
@@ -218,9 +220,12 @@ constexpr std::array<NrPucchFormatOps, 5> kNrPucchOps{{
     if (!spec_tr) return std::unexpected(spec_tr.error());
 
     const double evm_db = 20.0 * std::log10(std::max(1e-5, rx_ev.evm_pct / 100.0));
+    const bool ferr_ok = threegpp::check_3gpp_freq_error_pass(
+        cfg.freq_err_limit_ppm, meta.center_freq_hz, rx_ev.ferr_hz);
     MeasurementResult res;
     res.standard = "NR5G_PUCCH_F" + std::to_string(cfg.pucch_format);
-    res.pass = rx_ev.uci_ok && (rx_ev.evm_pct <= cfg.evm_limit_pct.value_or(17.5));
+    res.pass = rx_ev.uci_ok && std::isfinite(rx_ev.evm_pct) &&
+               (rx_ev.evm_pct <= cfg.evm_limit_pct.value_or(17.5)) && ferr_ok;
     res.center_freq_hz = meta.center_freq_hz;
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;
@@ -258,7 +263,8 @@ Result<IdealBasebandWaveform> generate_nr_pucch(const NrResolvedConfig& cfg, dsp
     if (auto r = kNrPucchOps[fmt_idx].tx(cfg, uci_info, sc_start, m_sc, grid, fft); !r) {
         return std::unexpected(r.error());
     }
-    auto slot_iq = threegpp::modulate_slot_grid(grid_spec, grid, cfg.slot_idx, fft);
+    auto slot_iq = threegpp::modulate_slot_grid(
+        grid_spec, grid, nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu), fft);
     if (!slot_iq) return std::unexpected(slot_iq.error());
 
     IdealBasebandWaveform wf;

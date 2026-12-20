@@ -1,4 +1,5 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
@@ -313,10 +314,10 @@ bool ScpiRouter::handle_cal_iqdc(InstContext& ctx, const ScpiCommand& cmd, bool 
     if (cmd.args.size() < 4) {
         push_error(ctx, -109,
                    std::string(label) +
-                       " requires <dc_i>,<dc_q>,<phase_rad>,<gain_imbal>[,<channel>]");
+                       " requires <dc_i>,<dc_q>,<phase_rad>,<gain_imbal>[,<channel>[,<freq_hz>]]");
         return true;
     }
-    if (cmd.args.size() > 5) {
+    if (cmd.args.size() > 6) {
         push_error(ctx, -108, std::string("Too many arguments for ") + label);
         return true;
     }
@@ -328,14 +329,30 @@ bool ScpiRouter::handle_cal_iqdc(InstContext& ctx, const ScpiCommand& cmd, bool 
         push_error(ctx, -104, std::string("Invalid numeric argument for ") + label);
         return true;
     }
-    const auto& ch_list = is_tx ? get_vsg_config(ctx).channels : get_vsa_config(ctx).channels;
+    const auto vsa_cfg = get_vsa_config(ctx);
+    const auto vsg_cfg = get_vsg_config(ctx);
+    const auto& ch_list = is_tx ? vsg_cfg.channels : vsa_cfg.channels;
     std::size_t ch = ch_list.empty() ? 0 : ch_list[0];
-    if (cmd.args.size() == 5 && !resolve_cal_channel_arg(ctx, cmd.args[4], is_tx, label, ch)) {
+    if (cmd.args.size() >= 5 && !resolve_cal_channel_arg(ctx, cmd.args[4], is_tx, label, ch)) {
         return true;
+    }
+    double freq_hz = is_tx ? vsg_cfg.center_freq_hz : vsa_cfg.center_freq_hz;
+    if (cmd.args.size() == 6) {
+        const auto parsed_freq = parse_double(cmd.args[5]);
+        if (!parsed_freq) {
+            push_error(ctx, -104, std::string("Invalid freq_hz argument for ") + label);
+            return true;
+        }
+        if (*parsed_freq < 0.0) {
+            push_error(ctx, -222, std::string("freq_hz must be >= 0 for ") + label);
+            return true;
+        }
+        freq_hz = *parsed_freq;
     }
     CalibrationPoint pt;
     pt.type = is_tx ? CalEntryType::TxIqDc : CalEntryType::RxIqDc;
     pt.channel = ch;
+    pt.freq_hz = freq_hz;
     pt.reference_value = *dc_i;
     pt.measured_value = *dc_q;
     pt.extra_a = *phase_rad;

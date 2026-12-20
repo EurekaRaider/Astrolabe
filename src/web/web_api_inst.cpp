@@ -71,6 +71,28 @@ namespace {
                                                        start_hz_ov, stop_hz_ov));
 }
 
+[[nodiscard]] bool parse_optional_standard_key(const JsonValue& body,
+                                               std::string_view default_std,
+                                               std::string& std_out,
+                                               HttpResponse& err_out) {
+    std_out = std::string(default_std);
+    const auto* s = body.find("standard");
+    if (!s || s->is_null()) return true;
+    const auto sv = s->as_string();
+    if (!sv || trim(*sv).empty() || has_nul_byte(*sv)) {
+        err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                           "standard must be a non-empty string");
+        return false;
+    }
+    std_out = to_upper(trim(*sv));
+    return true;
+}
+
+[[nodiscard]] HttpResponse unknown_inst_json(const std::string& inst_id) {
+    return HttpResponse::error_json(404, "Not Found", "UNKNOWN_INST",
+                                    "Unknown INST context: " + inst_id);
+}
+
 [[nodiscard]] HttpResponse handle_inst_trace_route(scpi::ScpiRouter& router,
                                                    const std::string& inst_id,
                                                    const HttpRequest& req,
@@ -81,6 +103,9 @@ namespace {
     bool has_history_query = false;
     const auto res =
         resolve_requested_measurement(router, inst_id, std_key, req, has_history_query);
+    if (!(inst_id == "ALL" && has_history_query) && !router.has_inst(inst_id)) {
+        return unknown_inst_json(inst_id);
+    }
 
     if (kind == "spectrum.bin") {
         return handle_spectrum_trace_bin(router, inst_id, std_key, req, res, has_history_query);
@@ -195,6 +220,7 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
 [[nodiscard]] HttpResponse handle_inst_history_get(scpi::ScpiRouter& router,
                                                    const std::string& inst_id,
                                                    const HttpRequest& req) {
+    if (inst_id != "ALL" && !router.has_inst(inst_id)) return unknown_inst_json(inst_id);
     std::size_t limit = 30;
     if (auto lq = req.query_param("limit")) {
         if (auto p = parse_size(*lq)) limit = std::clamp<std::size_t>(*p, 1, 64);
@@ -229,6 +255,9 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
     bool has_history_query = false;
     const auto res =
         resolve_requested_measurement(router, inst_id, std_key, req, has_history_query);
+    if (!(inst_id == "ALL" && has_history_query) && !router.has_inst(inst_id)) {
+        return unknown_inst_json(inst_id);
+    }
 
     JsonWriter jw;
     jw.begin_object();
@@ -275,9 +304,8 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
                                                   const JsonValue& body) {
     if (action == "play") {
         std::string std_key;
-        if (const auto* s = body.find("standard")) {
-            if (auto sv = s->as_string()) std_key = *sv;
-        }
+        HttpResponse arg_err;
+        if (!parse_optional_standard_key(body, "", std_key, arg_err)) return arg_err;
         auto r = router.start_inst_vsg(inst_id, std_key, extract_param_map(body.find("params")));
         if (!r) return map_engine_error(r.error());
         JsonWriter jw;
@@ -315,10 +343,9 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
                                                               const std::string& sub,
                                                               const JsonValue& body) {
     if (sub == "measure") {
-        std::string std_key = "GPRF";
-        if (const auto* s = body.find("standard")) {
-            if (auto sv = s->as_string(); sv && !sv->empty()) std_key = to_upper(*sv);
-        }
+        std::string std_key;
+        HttpResponse arg_err;
+        if (!parse_optional_standard_key(body, "GPRF", std_key, arg_err)) return arg_err;
         auto res = router.initiate_inst_measurement(
             inst_id, std_key, extract_param_map(body.find("params")));
         if (!res) return map_engine_error(res.error());
@@ -331,13 +358,11 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
         return HttpResponse::json(200, "OK", jw.take());
     }
     if (sub == "mask-stitch") {
-        std::string std_key = "WIFI";
-        if (const auto* s = body.find("standard")) {
-            if (auto sv = s->as_string(); sv && !sv->empty()) std_key = to_upper(*sv);
-        }
+        std::string std_key;
+        HttpResponse arg_err;
+        if (!parse_optional_standard_key(body, "WIFI", std_key, arg_err)) return arg_err;
         double span_hz = 80e6;
         double rbw_hz = 100e3;
-        HttpResponse arg_err;
         if (!parse_span_and_rbw_hz(body, span_hz, rbw_hz, arg_err)) return arg_err;
         auto res = router.run_inst_stitched_mask(
             inst_id, std_key, span_hz, rbw_hz, extract_param_map(body.find("params")));
@@ -402,10 +427,13 @@ HttpResponse handle_inst_api_routes(scpi::ScpiRouter& router,
     }
     if ((req.method == "PUT" || req.method == "PATCH") && segs.size() == 5 &&
         sub == "standard-params") {
-        std::string std_key = "WIFI";
-        if (const auto* s = body->find("standard")) {
-            if (auto sv = s->as_string(); sv && !sv->empty()) std_key = to_upper(*sv);
+        if (const auto* s = body->find("standard"); !s || s->is_null()) {
+            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                            "standard must be a non-empty string");
         }
+        std::string std_key;
+        HttpResponse arg_err;
+        if (!parse_optional_standard_key(*body, "", std_key, arg_err)) return arg_err;
         auto r = router.set_inst_standard_params(
             inst_id, std_key, extract_param_map(body->find("params")), req.method == "PUT");
         return r ? ok_json() : map_engine_error(r.error());

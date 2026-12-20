@@ -31,31 +31,56 @@ namespace {
     return cfg.dual_dmrs ? std::vector<std::size_t>{l0, 11} : std::vector<std::size_t>{l0};
 }
 
+[[nodiscard]] std::vector<std::size_t> build_dmrs_type2_rel_scs(std::size_t rb_num) {
+    // 3GPP TS 38.211 Table 6.4.1.1.3-2 CDM group 0 REs: k' in {0, 1} at delta=0 => {0, 1, 6, 7}.
+    std::vector<std::size_t> rel;
+    rel.reserve(4 * rb_num);
+    for (std::size_t rb = 0; rb < rb_num; ++rb) {
+        const std::size_t base = 12 * rb;
+        rel.push_back(base + 0);
+        rel.push_back(base + 1);
+        rel.push_back(base + 6);
+        rel.push_back(base + 7);
+    }
+    return rel;
+}
+
 [[nodiscard]] Result<std::vector<threegpp::DmrsSymbolPilot>> build_nr_pusch_dmrs(
     const NrResolvedConfig& cfg,
     std::size_t slot_idx,
-    bool apply_cp_ofdm_boost) {
-    const std::size_t m_sc = 12 * cfg.rb_num;
+    bool apply_dmrs_boost) {
     const auto dmrs_syms = pusch_dmrs_symbol_positions(cfg);
+    const std::size_t slot_in_frame = slot_idx % nr_slots_per_frame(cfg.grid.mu);
     std::vector<threegpp::DmrsSymbolPilot> out;
     out.reserve(dmrs_syms.size());
 
     for (std::size_t l : dmrs_syms) {
         if (cfg.transform_precoding) {
-            const double alpha_rad = (l >= 7) ? (std::numbers::pi / 3.0) : 0.0;
+            // 3GPP TS 38.211 §6.4.1.1.1.2 & Table 6.4.1.1.3-1: TP-PUSCH DMRS uses Type 1 Comb-2
+            // (M_ZC = 6 * N_RB, base group u = N_ID^cell mod 30, alpha = 0, sqrt(2) power boost).
             auto seq = threegpp::generate_low_papr_sequence(
-                m_sc, (cfg.cell_id + slot_idx) % 30, 0, alpha_rad);
+                6 * cfg.rb_num, cfg.cell_id % 30, 0, 0.0);
             if (!seq) return std::unexpected(seq.error());
-            out.push_back(threegpp::DmrsSymbolPilot{l, 0, 1, std::move(*seq)});
+            if (apply_dmrs_boost) {
+                for (auto& s : *seq) s *= 1.41421356f;
+            }
+            out.push_back(threegpp::DmrsSymbolPilot{l, 0, 2, std::move(*seq)});
             continue;
         }
-        const std::uint32_t c_init =
-            ((1u << 17u) * static_cast<std::uint32_t>(14 * slot_idx + l + 1) *
-                 static_cast<std::uint32_t>(2 * cfg.cell_id + 1) +
-             static_cast<std::uint32_t>(2 * cfg.cell_id)) &
-            0x7FFFFFFFu;
-        auto qpsk = threegpp::generate_gold_qpsk(c_init, m_sc / 2);
-        if (apply_cp_ofdm_boost) {
+        const std::uint32_t c_init = nr_dmrs_gold_c_init(slot_in_frame, l, cfg.cell_id, 0);
+        if (cfg.dmrs_config_type == 2) {
+            auto qpsk = threegpp::generate_gold_qpsk_slice(
+                c_init, 4 * cfg.rb_start, 4 * cfg.rb_num);
+            if (apply_dmrs_boost) {
+                for (auto& s : qpsk) s *= 1.73205081f; // sqrt(3) for 1 CDM group without data
+            }
+            out.push_back(threegpp::DmrsSymbolPilot{
+                l, 0, 1, std::move(qpsk), build_dmrs_type2_rel_scs(cfg.rb_num)});
+            continue;
+        }
+        // Configuration Type 1 Comb-2 indexed from CRB0 (6 DMRS REs per PRB).
+        auto qpsk = threegpp::generate_gold_qpsk_slice(c_init, 6 * cfg.rb_start, 6 * cfg.rb_num);
+        if (apply_dmrs_boost) {
             for (auto& s : qpsk) s *= 1.41421356f;
         }
         out.push_back(threegpp::DmrsSymbolPilot{l, 0, 2, std::move(qpsk)});
@@ -87,9 +112,10 @@ namespace {
     const double nom_rate = static_cast<double>(cfg.tbs_bits) /
                             static_cast<double>(std::max<std::size_t>(1, ulsch_syms * qm));
 
-    const auto tb_bits =
-        threegpp::generate_gold_bits(0x5000u + static_cast<std::uint32_t>(slot_idx), cfg.tbs_bits);
-    auto coded_ulsch = nr_ldpc_encode_tb(tb_bits, ulsch_syms * qm, nom_rate, 0);
+    const std::size_t slot_in_frame = slot_idx % nr_slots_per_frame(cfg.grid.mu);
+    const auto tb_bits = threegpp::generate_gold_bits(
+        0x5000u + static_cast<std::uint32_t>(slot_in_frame), cfg.tbs_bits);
+    auto coded_ulsch = nr_ldpc_encode_tb(tb_bits, ulsch_syms * qm, nom_rate, 0, qm);
     if (!coded_ulsch) return std::unexpected(coded_ulsch.error());
 
     std::vector<std::uint8_t> mux_bits;
@@ -124,7 +150,7 @@ namespace {
     for (const auto& p : *dmrs) {
         auto row = grid.symbol_row(p.symbol_idx);
         for (std::size_t m = 0; m < p.ref_symbols.size(); ++m) {
-            row[sc_start + p.sc_offset + m * p.sc_stride] = p.ref_symbols[m];
+            row[sc_start + p.rel_sc_at(m)] = p.ref_symbols[m];
         }
     }
 
@@ -143,7 +169,8 @@ namespace {
         }
         off += m_sc;
     }
-    return threegpp::modulate_slot_grid(grid_spec, grid, slot_idx, fft);
+    return threegpp::modulate_slot_grid(
+        grid_spec, grid, nr_slot_in_subframe(slot_idx, cfg.grid.mu), fft);
 }
 
 void decode_nr_pusch_bits(const threegpp::AnnexFEvmResult& evm,
@@ -175,12 +202,13 @@ void decode_nr_pusch_bits(const threegpp::AnnexFEvmResult& evm,
         std::span<const float>(descr.data() + uci_bit_len, descr.size() - uci_bit_len);
     const double nom_rate = static_cast<double>(cfg.tbs_bits) /
                             static_cast<double>(std::max<std::size_t>(1, ulsch_span.size()));
-    auto ldec = nr_ldpc_decode_tb(ulsch_span, cfg.tbs_bits, nom_rate, 0, 12);
+    auto ldec = nr_ldpc_decode_tb(ulsch_span, cfg.tbs_bits, nom_rate, 0, 12, qm);
     crc_ok = ldec.has_value() && ldec->crc_pass;
 }
 
 struct NrPuschLockedSync {
     std::size_t slot_idx{0};
+    std::size_t slot_in_subframe{0};
     std::vector<threegpp::DmrsSymbolPilot> dmrs;
     threegpp::SlotSyncResult sync;
 };
@@ -194,26 +222,31 @@ struct NrPuschLockedSync {
     dsp::IFftBackend& fft) {
     constexpr double kEarlyLockCorrThreshold = 0.70;
     const std::size_t max_cands = std::max<std::size_t>(1, cfg.num_slots);
-    std::optional<NrPuschLockedSync> best;
-    Error last_err{ErrorCode::InternalError, "NR PUSCH slot synchronization failed"};
+    const std::size_t slots_per_frame = nr_slots_per_frame(cfg.grid.mu);
+    std::vector<std::vector<threegpp::DmrsSymbolPilot>> dmrs_sets;
+    std::vector<threegpp::SlotSyncCandidate> cands;
+    dmrs_sets.reserve(max_cands);
+    cands.reserve(max_cands);
 
     for (std::size_t s = 0; s < max_cands; ++s) {
-        const std::size_t cand_slot = cfg.slot_idx + s;
+        const std::size_t cand_slot = (cfg.slot_idx + s) % slots_per_frame;
         auto dmrs = build_nr_pusch_dmrs(cfg, cand_slot, true);
         if (!dmrs) return std::unexpected(dmrs.error());
-        auto sync =
-            threegpp::acquire_slot_sync(iq, grid_spec, cand_slot, sc_start, sc_count, *dmrs, fft);
-        if (!sync) {
-            last_err = sync.error();
-            continue;
-        }
-        if (!best || sync->correlation_metric > best->sync.correlation_metric) {
-            best = NrPuschLockedSync{cand_slot, std::move(*dmrs), std::move(*sync)};
-        }
-        if (best->sync.correlation_metric >= kEarlyLockCorrThreshold) break;
+        dmrs_sets.push_back(std::move(*dmrs));
     }
-    if (!best) return std::unexpected(last_err);
-    return std::move(*best);
+    for (std::size_t s = 0; s < max_cands; ++s) {
+        const std::size_t cand_slot = (cfg.slot_idx + s) % slots_per_frame;
+        cands.push_back(threegpp::SlotSyncCandidate{
+            s, nr_slot_in_subframe(cand_slot, cfg.grid.mu), dmrs_sets[s]});
+    }
+    auto res = threegpp::acquire_multi_slot_sync(
+        iq, grid_spec, sc_start, sc_count, cands, kEarlyLockCorrThreshold, fft);
+    if (!res) return std::unexpected(res.error());
+    const std::size_t win = res->best_slot_idx;
+    const std::size_t win_slot = (cfg.slot_idx + win) % slots_per_frame;
+    return NrPuschLockedSync{
+        win_slot, nr_slot_in_subframe(win_slot, cfg.grid.mu),
+        std::move(dmrs_sets[win]), std::move(res->sync)};
 }
 
 struct NrPuschRfSummary {
@@ -251,23 +284,22 @@ struct NrPuschRfSummary {
         rf.sem.pass = false;
         rf.sem.worst_margin_db = -999.0;
     }
-    rf.inband = threegpp::evaluate_inband_emissions(evm.center_raw_grid, cfg.rb_start, cfg.rb_num);
+    const double evm_lim_pct = cfg.evm_limit_pct.value_or(nr_normative_evm_limit_pct(cfg.mod));
+    rf.inband = threegpp::evaluate_inband_emissions(
+        evm.center_raw_grid, cfg.rb_start, cfg.rb_num, cfg.mod, evm_lim_pct, false, {},
+        rf.p_rms_dbm);
     if (cfg.duplex == NrDuplex::Tdd) {
         rf.tdd_mask = threegpp::evaluate_tdd_on_off_mask(spec_iq, spec_fs_hz, -50.0);
     }
 
-    const double evm_lim_pct = cfg.evm_limit_pct.value_or(nr_normative_evm_limit_pct(cfg.mod));
     rf.aclr_lim_dbc = cfg.aclr_limit_dbc.value_or(
         cfg.power_class == NrPowerClass::Pc2_26dBm ? -31.0 : -30.0);
-    const bool aclr_pass = !rf.aclr.available || (rf.aclr.worst_adj_dbc <= rf.aclr_lim_dbc);
-    const bool ferr_pass =
-        !cfg.freq_err_limit_ppm.has_value() || !(meta.center_freq_hz > 0.0) ||
-        (std::isfinite(sync.freq_error_hz) &&
-         std::abs(sync.freq_error_hz) <=
-             meta.center_freq_hz * (*cfg.freq_err_limit_ppm) * 1e-6 + 15.0);
+    const bool aclr_pass = threegpp::check_3gpp_aclr_pass(rf.aclr, rf.aclr_lim_dbc, -33.0, -36.0);
+    const bool ferr_pass = threegpp::check_3gpp_freq_error_pass(
+        cfg.freq_err_limit_ppm, meta.center_freq_hz, sync.freq_error_hz);
     const bool oob_pass = cfg.skip_single_cc_oob || (rf.sem.pass && aclr_pass);
     const bool tdd_pass = (cfg.duplex == NrDuplex::Fdd) || rf.tdd_mask.pass;
-    rf.rf_pass = std::isfinite(evm.evm_annex_f_rms_pct) && std::isfinite(sync.freq_error_hz) &&
+    rf.rf_pass = std::isfinite(evm.evm_annex_f_rms_pct) &&
                  (evm.evm_annex_f_rms_pct <= evm_lim_pct) && oob_pass && rf.inband.pass &&
                  tdd_pass && ferr_pass;
     return rf;
@@ -315,6 +347,8 @@ struct NrPuschRfSummary {
         MetricEntry{"ACP_ADJ2", rf.aclr.adj_upper_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_LOWER_DBC", rf.aclr.utra1_lower_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_UPPER_DBC", rf.aclr.utra1_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_LOWER_DBC", rf.aclr.utra2_lower_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_UPPER_DBC", rf.aclr.utra2_upper_dbc, "dBc"},
         MetricEntry{"MASK_PASS", rf.sem.pass ? 1.0 : 0.0, ""},
         MetricEntry{"MASK_MARGIN", rf.sem.worst_margin_db, "dB"},
         MetricEntry{"OFF_POWER_DBM", rf.tdd_mask.off_power_dbm, "dBm"},
@@ -388,7 +422,7 @@ Result<MeasurementResult> analyze_nr_pusch_native(std::span<const ComplexF> iq,
     if (!locked) return std::unexpected(locked.error());
 
     threegpp::AnnexFEvmConfig evm_cfg;
-    evm_cfg.slot_in_subframe = locked->slot_idx;
+    evm_cfg.slot_in_subframe = locked->slot_in_subframe;
     evm_cfg.alloc_sc_start = sc_start;
     evm_cfg.alloc_sc_count = sc_count;
     evm_cfg.mod_scheme = cfg.mod;

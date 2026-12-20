@@ -37,7 +37,18 @@ struct EdrSyncLock {
     const std::size_t lo = (nominal_sync0 > 6 * sps) ? (nominal_sync0 - 6 * sps) : 0;
     const std::size_t hi = std::min(nominal_sync0 + 6 * sps, mf.size() - sync_span - 1);
 
+    double max_e_diff = 1e-24;
+    for (std::size_t idx = lo; idx <= hi; ++idx) {
+        double e_diff = 0.0;
+        for (std::size_t m = 0; m < 10; ++m) {
+            const ComplexF d = mf[idx + (m + 1) * sps] * std::conj(mf[idx + m * sps]);
+            e_diff += static_cast<double>(std::norm(d));
+        }
+        max_e_diff = std::max(max_e_diff, e_diff);
+    }
+
     EdrSyncLock best{nominal_sync0, -1.0};
+    double best_score = -1.0;
     for (std::size_t idx = lo; idx <= hi; ++idx) {
         std::complex<double> corr{0.0, 0.0};
         double e_diff = 0.0;
@@ -46,9 +57,11 @@ struct EdrSyncLock {
             corr += std::complex<double>(d.real(), d.imag()) * std::conj(sync_diff[m]);
             e_diff += static_cast<double>(std::norm(d));
         }
-        const double metric = std::abs(corr) / std::sqrt(std::max(1e-24, 10.0 * e_diff));
-        if (metric > best.sync_metric) {
-            best.sync_metric = metric;
+        const double coh = std::abs(corr) / std::sqrt(std::max(1e-24, 10.0 * e_diff));
+        const double score = coh * std::sqrt(e_diff / max_e_diff);
+        if (score > best_score) {
+            best_score = score;
+            best.sync_metric = coh;
             best.sync0_sample = idx;
         }
     }
@@ -65,8 +78,8 @@ struct EdrBlockEval {
     std::span<const ComplexF> blk_syms,
     ComplexF prev_ref_sym,
     bool is_edr2,
-    std::vector<double>& ideal_steps_rad,
-    std::vector<std::complex<double>>& a_ideal) {
+    std::span<double> ideal_steps_rad,
+    std::span<std::complex<double>> a_ideal) noexcept {
     const std::size_t m_len = blk_syms.size();
     auto snap_fn = [is_edr2](double rad) noexcept {
         return is_edr2 ? snap_edr2_dphase_rad(rad) : snap_edr3_dphase_rad(rad);
@@ -81,8 +94,6 @@ struct EdrBlockEval {
     }
     const double dphi_init_rad = coarse_err_sum / static_cast<double>(m_len);
 
-    ideal_steps_rad.resize(m_len);
-    a_ideal.resize(m_len);
     std::complex<double> a_cur{1.0, 0.0};
     for (std::size_t k = 0; k < m_len; ++k) {
         const ComplexF prev = (k == 0) ? prev_ref_sym : blk_syms[k - 1];
@@ -110,24 +121,24 @@ void refine_edr_block_cfo_and_c0(std::span<const ComplexF> blk_syms,
     }
     for (int iter = 0; iter < 3; ++iter) {
         c0_out = {0.0, 0.0};
+        const std::complex<double> step(std::cos(-dphi_rad), std::sin(-dphi_rad));
+        std::complex<double> rot{1.0, 0.0};
         for (std::size_t k = 0; k < m_len; ++k) {
-            const double ang_rad = -dphi_rad * static_cast<double>(k);
             const std::complex<double> yk(blk_syms[k].real(), blk_syms[k].imag());
-            c0_out +=
-                yk * std::conj(a_ideal[k]) * std::complex<double>(std::cos(ang_rad), std::sin(ang_rad));
+            c0_out += yk * std::conj(a_ideal[k]) * rot;
+            rot *= step;
         }
         c0_out /= static_cast<double>(m_len);
         const double c0_mag = std::abs(c0_out);
         if (c0_mag <= 1e-12 || k_var <= 1e-12) break;
         const std::complex<double> unit_c0_conj = std::conj(c0_out) / c0_mag;
         double slope_num = 0.0;
+        rot = {1.0, 0.0};
         for (std::size_t k = 0; k < m_len; ++k) {
-            const double ang_rad = -dphi_rad * static_cast<double>(k);
             const std::complex<double> yk(blk_syms[k].real(), blk_syms[k].imag());
-            const std::complex<double> u =
-                yk * std::conj(a_ideal[k]) *
-                std::complex<double>(std::cos(ang_rad), std::sin(ang_rad)) * unit_c0_conj;
+            const std::complex<double> u = yk * std::conj(a_ideal[k]) * rot * unit_c0_conj;
             slope_num += (static_cast<double>(k) - k_mean) * std::atan2(u.imag(), u.real());
+            rot *= step;
         }
         dphi_rad += slope_num / k_var;
     }
@@ -142,8 +153,10 @@ void refine_edr_block_cfo_and_c0(std::span<const ComplexF> blk_syms,
     std::vector<double>& devms_out,
     std::vector<ComplexF>& diff_const_out) {
     const std::size_t m_len = blk_syms.size();
-    std::vector<double> ideal_steps_rad;
-    std::vector<std::complex<double>> a_ideal;
+    std::array<double, 50> ideal_steps_buf{};
+    std::array<std::complex<double>, 50> a_ideal_buf{};
+    const std::span<double> ideal_steps_rad(ideal_steps_buf.data(), m_len);
+    const std::span<std::complex<double>> a_ideal(a_ideal_buf.data(), m_len);
     double dphi_rad =
         reconstruct_edr_block_ideal(blk_syms, prev_ref_sym, is_edr2, ideal_steps_rad, a_ideal);
     std::complex<double> c0{1.0, 0.0};
@@ -153,16 +166,19 @@ void refine_edr_block_cfo_and_c0(std::span<const ComplexF> blk_syms,
     out.omega_0_hz = dphi_rad * sym_rate_hz / (2.0 * std::numbers::pi);
     if (std::abs(c0) <= 1e-12) return out;
 
+    const std::complex<double> inv_c0 = 1.0 / c0;
+    const std::complex<double> step(std::cos(-dphi_rad), std::sin(-dphi_rad));
+    std::complex<double> rot{1.0, 0.0};
     double err2_sum = 0.0;
     double peak_err = 0.0;
     for (std::size_t k = 0; k < m_len; ++k) {
-        const double ang_rad = -dphi_rad * static_cast<double>(k);
         const std::complex<double> yk(blk_syms[k].real(), blk_syms[k].imag());
-        const std::complex<double> a_prev = (k == 0) ? std::complex<double>{1.0, 0.0} : a_ideal[k - 1];
-        const std::complex<double> qk =
-            (yk * std::complex<double>(std::cos(ang_rad), std::sin(ang_rad)) / c0) * std::conj(a_prev);
-        const std::complex<double> ideal_pt(std::cos(ideal_steps_rad[k]), std::sin(ideal_steps_rad[k]));
-        const double err = std::abs(qk - ideal_pt);
+        const std::complex<double> rk = yk * rot * inv_c0;
+        rot *= step;
+        const std::complex<double> s_prev_conj =
+            (k == 0) ? std::complex<double>{1.0, 0.0} : std::conj(a_ideal[k - 1]);
+        const std::complex<double> qk = rk * s_prev_conj;
+        const double err = std::abs(rk - a_ideal[k]);
         devms_out.push_back(err);
         diff_const_out.emplace_back(static_cast<float>(qk.real()), static_cast<float>(qk.imag()));
         err2_sum += err * err;
@@ -178,6 +194,7 @@ struct EdrPayloadEval {
     double peak_devm{1e9};
     double p99_devm{1e9};
     double worst_omega_0_hz{0.0};
+    double worst_omega_total_hz{0.0};
     std::vector<ComplexF> constellation;
 };
 
@@ -185,7 +202,8 @@ struct EdrPayloadEval {
                                                          std::size_t sync0_sample,
                                                          std::size_t sps,
                                                          bool is_edr2,
-                                                         double sym_rate_hz) {
+                                                         double sym_rate_hz,
+                                                         double omega_i_hz) {
     EdrPayloadEval res;
     const std::size_t ref_sample = sync0_sample + 10 * sps;
     if (mf.size() <= ref_sample + 8 * sps) return res;
@@ -215,6 +233,10 @@ struct EdrPayloadEval {
         if (std::abs(blk.omega_0_hz) > std::abs(res.worst_omega_0_hz)) {
             res.worst_omega_0_hz = blk.omega_0_hz;
         }
+        const double blk_total_hz = omega_i_hz + blk.omega_0_hz;
+        if (std::abs(blk_total_hz) > std::abs(res.worst_omega_total_hz)) {
+            res.worst_omega_total_hz = blk_total_hz;
+        }
     }
     if (!all_devms.empty()) {
         const std::size_t idx99 = std::min(
@@ -229,16 +251,60 @@ struct EdrPayloadEval {
 }
 
 [[nodiscard]] double estimate_edr_header_omega_i_hz(std::span<const ComplexF> gfsk_mid,
-                                                    double fs_hz) noexcept {
-    if (gfsk_mid.size() < 2) return 0.0;
-    double sum_hz = 0.0;
+                                                    std::size_t sps,
+                                                    double fs_hz) {
+    if (gfsk_mid.size() < 2 * sps || sps < 2) return 0.0;
+    std::vector<double> f_inst_hz(gfsk_mid.size() - 1);
     const double freq_scale_hz = fs_hz / (2.0 * std::numbers::pi);
+    double mean_raw_hz = 0.0;
     for (std::size_t n = 1; n < gfsk_mid.size(); ++n) {
         const ComplexF prod = gfsk_mid[n] * std::conj(gfsk_mid[n - 1]);
-        sum_hz += freq_scale_hz * std::atan2(static_cast<double>(prod.imag()),
-                                             static_cast<double>(prod.real()));
+        f_inst_hz[n - 1] = freq_scale_hz *
+                           std::atan2(static_cast<double>(prod.imag()),
+                                      static_cast<double>(prod.real()));
+        mean_raw_hz += f_inst_hz[n - 1];
     }
-    return sum_hz / static_cast<double>(gfsk_mid.size() - 1);
+    mean_raw_hz /= static_cast<double>(f_inst_hz.size());
+
+    // Use the midpoint of 10th/90th frequency percentiles so whitened header bit imbalance
+    // cannot bias symbol timing or BPSK bit slicing.
+    std::vector<double> sorted_f = f_inst_hz;
+    const std::size_t idx_lo = sorted_f.size() / 10;
+    const std::size_t idx_hi = sorted_f.size() - 1 - idx_lo;
+    std::nth_element(sorted_f.begin(), sorted_f.begin() + static_cast<std::ptrdiff_t>(idx_lo),
+                     sorted_f.end());
+    const double f_p10_hz = sorted_f[idx_lo];
+    std::nth_element(sorted_f.begin(), sorted_f.begin() + static_cast<std::ptrdiff_t>(idx_hi),
+                     sorted_f.end());
+    const double center_est_hz = 0.5 * (f_p10_hz + sorted_f[idx_hi]);
+
+    std::size_t best_ph = 0;
+    double best_eye = -1.0;
+    for (std::size_t ph = 0; ph < sps; ++ph) {
+        double eye = 0.0;
+        std::size_t cnt = 0;
+        for (std::size_t i = ph; i < f_inst_hz.size(); i += sps) {
+            eye += std::abs(f_inst_hz[i] - center_est_hz);
+            ++cnt;
+        }
+        if (cnt > 0 && eye / static_cast<double>(cnt) > best_eye) {
+            best_eye = eye / static_cast<double>(cnt);
+            best_ph = ph;
+        }
+    }
+    const std::size_t n_syms = (f_inst_hz.size() - best_ph) / sps;
+    if (n_syms < 8) return mean_raw_hz;
+    std::vector<double> sym_f(n_syms);
+    std::vector<std::uint8_t> bits(n_syms);
+    for (std::size_t k = 0; k < n_syms; ++k) {
+        sym_f[k] = f_inst_hz[best_ph + k * sps];
+        bits[k] = (sym_f[k] >= center_est_hz) ? 1u : 0u;
+    }
+    const auto res = compute_gfsk_freq_residuals(BtMode::Br, sym_f, bits, sps, 1.0e6, 160.0e3);
+    if (res.size() <= 4) return mean_raw_hz;
+    double sum_res = 0.0;
+    for (std::size_t k = 2; k + 2 < res.size(); ++k) sum_res += res[k];
+    return sum_res / static_cast<double>(res.size() - 4);
 }
 
 [[nodiscard]] MeasurementResult assemble_edr_result(BtMode mode,
@@ -256,7 +322,9 @@ struct EdrPayloadEval {
     const double rms_pct = best.rms_devm * 100.0;
     const double peak_pct = best.peak_devm * 100.0;
     const double p99_pct = best.p99_devm * 100.0;
-    const double omega_total_hz = omega_i_hz + best.worst_omega_0_hz;
+    const double omega_total_hz =
+        (std::abs(best.worst_omega_total_hz) > 0.0) ? best.worst_omega_total_hz
+                                                    : (omega_i_hz + best.worst_omega_0_hz);
     const bool pass = (sync_metric >= 0.60) &&
                       (rms_pct <= (is_edr2 ? 20.0 : 13.0)) &&
                       (peak_pct <= (is_edr2 ? 35.0 : 25.0)) &&
@@ -309,7 +377,7 @@ Result<MeasurementResult> analyze_bt_edr(BtMode mode,
     const auto gfsk_mid = burst_iq.subspan(8 * sps, 108 * sps);
     const double gfsk_power_dbm =
         10.0 * std::log10(std::max(1e-20, dsp::compute_power_stats_mw(gfsk_mid).mean_mw));
-    const double omega_i_hz = estimate_edr_header_omega_i_hz(gfsk_mid, fs_hz);
+    const double omega_i_hz = estimate_edr_header_omega_i_hz(gfsk_mid, sps, fs_hz);
 
     const std::size_t region_start = (hdr_samples > 2 * sps) ? (hdr_samples - 2 * sps) : 0;
     const std::size_t nominal_sync0 = (hdr_samples + guard_samples) - region_start;
@@ -327,12 +395,13 @@ Result<MeasurementResult> analyze_bt_edr(BtMode mode,
         1e-20, dsp::compute_power_stats_mw(burst_iq.subspan(dpsk_pwr_lo, dpsk_pwr_len)).mean_mw));
 
     const bool is_edr2 = (mode == BtMode::Edr2);
+    const int search_half = std::max(1, static_cast<int>(sps / 4));
     EdrPayloadEval best;
-    for (int delta = -1; delta <= 1; ++delta) {
+    for (int delta = -search_half; delta <= search_half; ++delta) {
         const std::int64_t cand = static_cast<std::int64_t>(sync.sync0_sample) + delta;
         if (cand < 0 || static_cast<std::size_t>(cand) >= mf.size()) continue;
-        auto ev =
-            evaluate_edr_payload_blocks(mf, static_cast<std::size_t>(cand), sps, is_edr2, kSymRateHz);
+        auto ev = evaluate_edr_payload_blocks(mf, static_cast<std::size_t>(cand), sps, is_edr2,
+                                              kSymRateHz, omega_i_hz);
         if (ev.rms_devm < best.rms_devm) best = std::move(ev);
     }
     if (best.constellation.empty()) {

@@ -25,7 +25,8 @@ struct NrPucchRxEval {
 
 // Precompute all 14 PUCCH cyclic-shift hopping angles (rad) for one slot in a single Gold pass.
 [[nodiscard]] std::array<double, 14> compute_nr_pucch_hop_alphas_rad(std::uint16_t cell_id,
-                                                                     std::size_t slot_idx);
+                                                                     std::size_t slot_idx,
+                                                                     std::size_t mu = 1);
 
 // 3GPP TS 38.211 §6.3.2.5.1 / §6.3.2.6.1 PUCCH Formats 2/3/4 scrambling c_init.
 [[nodiscard]] constexpr std::uint32_t nr_pucch_scrambling_c_init(
@@ -47,7 +48,8 @@ struct NrPucchRxEval {
     std::size_t slot_idx,
     int pucch_format) noexcept {
     if (pucch_format != 0 && pucch_format != 2) return 0;
-    const auto cps = threegpp::compute_normal_cp_lengths(grid_spec, slot_idx);
+    const auto cps = threegpp::compute_normal_cp_lengths(
+        grid_spec, nr_slot_in_subframe(slot_idx, grid_spec.mu));
     std::size_t off = 0;
     for (std::size_t l = 0; l < 12; ++l) off += cps[l] + grid_spec.n_fft;
     return off;
@@ -62,9 +64,9 @@ struct NrPucchRxEval {
     }};
     constexpr std::array<std::array<ComplexF, 4>, 4> kOcc4{{
         {{ComplexF{1.0f, 0.0f}, ComplexF{1.0f, 0.0f}, ComplexF{1.0f, 0.0f}, ComplexF{1.0f, 0.0f}}},
-        {{ComplexF{1.0f, 0.0f}, ComplexF{0.0f, 1.0f}, ComplexF{-1.0f, 0.0f}, ComplexF{0.0f, -1.0f}}},
-        {{ComplexF{1.0f, 0.0f}, ComplexF{-1.0f, 0.0f}, ComplexF{1.0f, 0.0f}, ComplexF{-1.0f, 0.0f}}},
         {{ComplexF{1.0f, 0.0f}, ComplexF{0.0f, -1.0f}, ComplexF{-1.0f, 0.0f}, ComplexF{0.0f, 1.0f}}},
+        {{ComplexF{1.0f, 0.0f}, ComplexF{-1.0f, 0.0f}, ComplexF{1.0f, 0.0f}, ComplexF{-1.0f, 0.0f}}},
+        {{ComplexF{1.0f, 0.0f}, ComplexF{0.0f, 1.0f}, ComplexF{-1.0f, 0.0f}, ComplexF{0.0f, -1.0f}}},
     }};
     if (sf == 4) return kOcc4[occ_idx % 4u];
     const auto& r = kOcc2[occ_idx % 2u];

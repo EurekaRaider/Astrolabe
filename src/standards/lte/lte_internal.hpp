@@ -4,6 +4,7 @@
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/standards/3gpp/modulation_llr.hpp>
 #include <astrolabe/standards/3gpp/ofdm_grid.hpp>
+#include <astrolabe/standards/3gpp/phy_common.hpp>
 #include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 
 #include <cstddef>
@@ -20,6 +21,10 @@ enum class LteDuplex : std::uint8_t { Fdd, Tdd };
 enum class LteLinkDir : std::uint8_t { Uplink, Downlink };
 enum class LteUlChannel : std::uint8_t { Pusch, Pucch, Prach, Srs };
 enum class LtePowerClass : std::uint8_t { Pc3_23dBm, Pc2_26dBm };
+enum class LtePucchFormat : std::uint8_t { F1, F1A, F1B, F2, F2A, F2B, F3, F4, F5 };
+
+[[nodiscard]] std::string_view lte_pucch_format_name(LtePucchFormat fmt) noexcept;
+[[nodiscard]] Result<LtePucchFormat> parse_lte_pucch_format(std::string_view raw);
 
 struct LteBwSpec {
     double bw_mhz{20.0};
@@ -50,7 +55,9 @@ struct LteResolvedConfig {
     bool half_sc_shift{true};
 
     // PUCCH Format 1 / 1a / 1b / 2 / 2a / 2b / 3 / 4 / 5 parameters
+    LtePucchFormat pucch_fmt{LtePucchFormat::F1A};
     std::string pucch_format{"1A"};
+    std::size_t pucch_occ_idx{0};
     std::size_t uci_bits{4};
     std::uint32_t uci_payload{0b1010u};
     std::optional<std::uint32_t> expected_uci_payload;
@@ -131,6 +138,19 @@ struct LteTurboDecodeOutput {
     std::size_t payload_bits_len,
     std::size_t rv_idx = 0,
     std::size_t max_iters = 6);
+
+// Multi-codeblock TS 36.212 §5.1.2 segmented Turbo codec (outer CRC-24A + per-CB CRC-24B when B > 6144).
+[[nodiscard]] Result<std::vector<std::uint8_t>> lte_turbo_encode_segmented_tb(
+    std::span<const std::uint8_t> payload_bits,
+    std::size_t out_coded_bits,
+    std::size_t rv_idx = 0,
+    std::size_t qm = 1);
+[[nodiscard]] Result<LteTurboDecodeOutput> lte_turbo_decode_segmented_tb(
+    std::span<const float> coded_llrs,
+    std::size_t payload_bits_len,
+    std::size_t rv_idx = 0,
+    std::size_t max_iters = 6,
+    std::size_t qm = 1);
 
 // Channel-specific UL TX/RX & DL TX entry points (table-dispatched in lte_module.cpp).
 [[nodiscard]] Result<IdealBasebandWaveform> generate_lte_pusch(const LteResolvedConfig& cfg,

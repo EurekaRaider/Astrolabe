@@ -1,17 +1,14 @@
-#include <astrolabe/dsp/simd_ops.hpp>
-#include <astrolabe/hal/linear_cal_table.hpp>
+#include <astrolabe/hal/hal_common.hpp>
 #include <astrolabe/hal/virtual/virtual_rf_device.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,104 +76,6 @@ namespace {
     return c;
 }
 
-[[nodiscard]] Result<void> validate_vsa_channels_and_overrides(const HardwareCapabilities& caps,
-                                                               const VsaConfig& cfg) {
-    if (cfg.channels.empty() || cfg.channels.size() > caps.num_rx_channels) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested RX channel count exceeds " + caps.model_name + " channels");
-    }
-    std::vector<bool> seen_ch(caps.num_rx_channels, false);
-    for (std::size_t ch : cfg.channels) {
-        if (ch >= caps.num_rx_channels || seen_ch[ch]) {
-            return make_error(ErrorCode::HardwareCapabilityExceeded,
-                              "Invalid or duplicate RX channel index for " + caps.model_name);
-        }
-        seen_ch[ch] = true;
-    }
-    if (cfg.path_loss_override_db && !std::isfinite(*cfg.path_loss_override_db)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite VSA path_loss_override_db");
-    }
-    for (const auto& ov : cfg.channel_loss_override_db) {
-        if (ov && !std::isfinite(*ov)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "Non-finite VSA channel_loss_override_db");
-        }
-    }
-    if (cfg.hw_gain_override_db) {
-        if (!std::isfinite(*cfg.hw_gain_override_db)) {
-            return make_error(ErrorCode::InvalidArgument, "Non-finite VSA hw_gain_override_db");
-        }
-        if (*cfg.hw_gain_override_db < caps.rx_min_gain_db ||
-            *cfg.hw_gain_override_db > caps.rx_max_gain_db) {
-            return make_error(ErrorCode::HardwareCapabilityExceeded,
-                              "Requested VSA hardware gain outside " + caps.model_name + " range");
-        }
-    }
-    return {};
-}
-
-[[nodiscard]] Error make_rx_ceiling_overload_error(const IRfDevice& dev,
-                                                   double rx_gain_db,
-                                                   double ceil_gain_db,
-                                                   std::size_t phys_ch) {
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(2)
-        << "Signal overdriven (dynamic range overload): requested VSA hardware gain "
-        << rx_gain_db << " dB exceeds calibrated linear ceiling " << ceil_gain_db
-        << " dB on channel " << phys_ch << ". How to fix: raise VSA:REFL to >= "
-        << dev.nominal_rx_ref_level_dbm_for_gain(ceil_gain_db)
-        << " dBm, or lower VSA:GAIN to <= " << ceil_gain_db
-        << " dB, or add external attenuation.";
-    return Error{ErrorCode::DynamicRangeOverload, oss.str()};
-}
-
-[[nodiscard]] Result<double> apply_virtual_rx_channel_cal(
-    const IRfDevice& dev,
-    CalibratedIqBurst& burst,
-    const VsaConfig& cfg,
-    const VirtualCalibrationSnapshot* vcal,
-    std::size_t ch,
-    double rx_gain_db,
-    double dphi_ppm_rad) {
-    const std::size_t phys_ch = ch < cfg.channels.size() ? cfg.channels[ch] : ch;
-    if (vcal) {
-        if (auto ceil_g = vcal->rx_ceiling_index.lookup(cfg.center_freq_hz, phys_ch);
-            ceil_g && rx_gain_db > *ceil_g + 1e-3) {
-            return std::unexpected(
-                make_rx_ceiling_overload_error(dev, rx_gain_db, *ceil_g, phys_ch));
-        }
-    }
-    const double rx_cal_db =
-        vcal ? vcal->lookup_rx_offset_db(cfg.center_freq_hz, rx_gain_db, phys_ch) : 0.0;
-    const double fixture_loss_db =
-        resolve_channel_loss_db(cfg, ch, phys_ch, [&](std::size_t p) noexcept {
-            return vcal ? vcal->lookup_fixture_loss_db(cfg.center_freq_hz, p, RfDirection::Rx,
-                                                       cfg.fixture_id)
-                        : 0.0;
-        });
-    const auto amp_scale =
-        static_cast<float>(std::pow(10.0, (rx_cal_db + fixture_loss_db) / 20.0));
-
-    ComplexF ch_dc = vcal ? vcal->rx_dc_offset : ComplexF{0.0f, 0.0f};
-    const float iq00 = vcal ? vcal->iq_m00 : 1.0f;
-    const float iq01 = vcal ? vcal->iq_m01 : 0.0f;
-    float ch_iq10 = vcal ? vcal->iq_m10 : 0.0f;
-    float ch_iq11 = vcal ? vcal->iq_m11 : 1.0f;
-    if (vcal && !vcal->rx_iq_channels.empty()) {
-        const auto ch_iq = lookup_channel_iq_dc(
-            vcal->rx_iq_channels, vcal->rx_dc_offset, vcal->rx_iq_gain, vcal->rx_iq_phase, phys_ch);
-        ch_dc = ch_iq.dc_offset;
-        compute_iq_compensation_matrix(ch_iq.iq_phase, ch_iq.iq_gain, ch_iq10, ch_iq11);
-    }
-    auto ch_view = burst.channel_mutable_view(ch);
-    dsp::apply_rx_linear_cal_inplace(ch_view, ch_dc, amp_scale * iq00, amp_scale * iq01,
-                                     amp_scale * ch_iq10, amp_scale * ch_iq11);
-    if (std::abs(dphi_ppm_rad) > 0.0) {
-        dsp::frequency_shift_inplace(ch_view, dphi_ppm_rad);
-    }
-    return fixture_loss_db;
-}
-
 } // namespace
 
 HardwareCapabilities VirtualRfDevice::build_capabilities(VirtualUsrpProfile profile,
@@ -226,6 +125,15 @@ double VirtualRfDevice::lookup_port_fixture_loss_db(double freq_hz,
     return guard ? guard->lookup_port_fixture_loss_db(freq_hz, port_id, fixture_id) : 0.0;
 }
 
+double VirtualRfDevice::lookup_rx_cal_offset_db(double freq_hz,
+                                                double gain_db,
+                                                std::size_t channel) const {
+    auto guard = active_cal_.acquire();
+    const auto* vcal =
+        guard ? dynamic_cast<const LinearCalibrationSnapshot*>(guard.get()) : nullptr;
+    return vcal ? vcal->lookup_rx_offset_db(freq_hz, gain_db, channel) : 0.0;
+}
+
 void VirtualRfDevice::set_virtual_dut_tones(std::vector<VirtualRfTone> tones) {
     std::lock_guard<std::mutex> lock(sim_mu_);
     dut_tones_ = std::move(tones);
@@ -265,49 +173,16 @@ std::optional<double> VirtualRfDevice::calibrated_max_rx_gain_db(
     std::size_t channel) const noexcept {
     auto cal_guard = active_cal_.acquire();
     const auto* vcal =
-        cal_guard ? dynamic_cast<const VirtualCalibrationSnapshot*>(cal_guard.get()) : nullptr;
-    if (!vcal) {
-        return std::nullopt;
-    }
-    return vcal->rx_ceiling_index.lookup(freq_hz, channel);
+        cal_guard ? dynamic_cast<const LinearCalibrationSnapshot*>(cal_guard.get()) : nullptr;
+    return vcal ? vcal->rx_ceiling_index.lookup(freq_hz, channel) : std::nullopt;
 }
 
 Result<void> VirtualRfDevice::validate_vsa_config(const VsaConfig& cfg) const {
-    if (!std::isfinite(cfg.center_freq_hz) || !std::isfinite(cfg.bandwidth_hz) ||
-        !std::isfinite(cfg.sample_rate_hz) || !std::isfinite(cfg.ref_level_dbm) ||
-        !std::isfinite(cfg.capture_time_s) || !std::isfinite(cfg.trigger_level_dbm)) {
-        return make_error(ErrorCode::InvalidArgument, "Non-finite VSA numeric parameter");
-    }
-    if (cfg.center_freq_hz < caps_.min_freq_hz || cfg.center_freq_hz > caps_.max_freq_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested center frequency outside " + caps_.model_name + " range");
-    }
-    if (cfg.bandwidth_hz <= 0.0 || cfg.bandwidth_hz > caps_.max_instantaneous_bw_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested single-shot bandwidth exceeds " + caps_.model_name +
-                              " instantaneous limit (" +
-                              std::to_string(caps_.max_instantaneous_bw_hz / 1e6) + " MHz)");
-    }
-    if (cfg.sample_rate_hz <= 0.0 || cfg.sample_rate_hz > caps_.max_sample_rate_hz) {
-        return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested sample rate exceeds " + caps_.model_name + " limit");
-    }
-    if (cfg.capture_time_s <= 0.0 || cfg.capture_time_s > 1.0 ||
-        (cfg.sample_rate_hz * cfg.capture_time_s) > 67108864.0) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "capture_time_s out of range (max 1.0 s / 64M samples per burst)");
-    }
-    if (cfg.trigger_source == TriggerSource::External) {
-        return make_error(ErrorCode::NotSupported,
-                          "Hardware EXTERNAL trigger input is not supported on Virtual USRP");
-    }
-    return validate_vsa_channels_and_overrides(caps_, cfg);
+    return validate_common_vsa_config(caps_, cfg);
 }
 
 Result<CalibratedIqBurst> VirtualRfDevice::capture_raw_uncalibrated_burst(const VsaConfig& cfg) {
-    if (auto v = validate_vsa_config(cfg); !v) {
-        return std::unexpected(v.error());
-    }
+    if (auto v = validate_vsa_config(cfg); !v) return std::unexpected(v.error());
     const double rx_gain_db =
         cfg.hw_gain_override_db ? *cfg.hw_gain_override_db : select_rx_gain_db(cfg.ref_level_dbm);
     return synthesize_raw_burst(cfg, rx_gain_db);
@@ -315,32 +190,26 @@ Result<CalibratedIqBurst> VirtualRfDevice::capture_raw_uncalibrated_burst(const 
 
 Result<CalibratedIqBurst> VirtualRfDevice::capture_calibrated_burst(const VsaConfig& cfg) {
     auto burst_res = capture_raw_uncalibrated_burst(cfg);
-    if (!burst_res) {
-        return std::unexpected(burst_res.error());
-    }
+    if (!burst_res) return std::unexpected(burst_res.error());
     auto burst = std::move(*burst_res);
     const double rx_gain_db = burst.meta.hw_gain_db;
 
     auto cal_guard = active_cal_.acquire();
     const auto* vcal =
-        cal_guard ? dynamic_cast<const VirtualCalibrationSnapshot*>(cal_guard.get()) : nullptr;
+        cal_guard ? dynamic_cast<const LinearCalibrationSnapshot*>(cal_guard.get()) : nullptr;
     const double dphi_ppm_rad =
         (vcal && std::abs(vcal->freq_ppm) > 1e-12)
             ? (2.0 * std::numbers::pi * (cfg.center_freq_hz * vcal->freq_ppm * 1e-6) /
                burst.meta.sample_rate_hz)
             : 0.0;
-    if (vcal) {
-        burst.meta.calibration_version = vcal->version();
-    }
+    if (vcal) burst.meta.calibration_version = vcal->version();
 
     double applied_loss_db = 0.0;
     burst.meta.channel_fixture_loss_db.assign(burst.meta.num_channels, 0.0);
     for (std::size_t ch = 0; ch < burst.meta.num_channels; ++ch) {
-        auto loss_res = apply_virtual_rx_channel_cal(*this, burst, cfg, vcal, ch, rx_gain_db,
-                                                     dphi_ppm_rad);
-        if (!loss_res) {
-            return std::unexpected(loss_res.error());
-        }
+        auto loss_res =
+            apply_hal_rx_channel_cal(*this, burst, cfg, vcal, ch, rx_gain_db, dphi_ppm_rad, 1e-3);
+        if (!loss_res) return std::unexpected(loss_res.error());
         burst.meta.channel_fixture_loss_db[ch] = *loss_res;
         applied_loss_db = (ch == 0) ? *loss_res : std::max(applied_loss_db, *loss_res);
     }

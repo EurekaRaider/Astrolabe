@@ -1,12 +1,13 @@
 #include "scpi_internal.hpp"
+#include "scpi_router_context.hpp"
 
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/scpi/scpi_router.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,12 +33,12 @@ template <typename FieldPtr, typename Val>
     const std::optional<double>& scalar_loss_db,
     const std::vector<std::optional<double>>& chan_loss_db) {
     if (chan_loss_db.empty()) return scalar_loss_db ? fmt_double(*scalar_loss_db, 4) : "AUTO";
-    std::ostringstream oss;
+    std::string out;
     for (std::size_t i = 0; i < chan_loss_db.size(); ++i) {
-        if (i > 0) oss << ',';
-        oss << (chan_loss_db[i] ? fmt_double(*chan_loss_db[i], 4) : "AUTO");
+        if (i > 0) out.push_back(',');
+        out.append(chan_loss_db[i] ? fmt_double(*chan_loss_db[i], 4) : "AUTO");
     }
-    return oss.str();
+    return out;
 }
 
 [[nodiscard]] bool parse_vsa_loss_override_patch(const std::vector<std::string>& args,
@@ -62,6 +63,25 @@ template <typename FieldPtr, typename Val>
     if (args.size() == 1) patch_out.path_loss_override_db = *ch_ov_db[0];
     else patch_out.channel_loss_override_db = std::move(ch_ov_db);
     return true;
+}
+
+[[nodiscard]] std::optional<TriggerSource> lookup_trigger_source(std::string_view raw) {
+    const std::string s = to_upper(trim(raw));
+    constexpr std::array<std::pair<std::string_view, TriggerSource>, 9> kTriggerMap{{
+        {"IMM", TriggerSource::Immediate},
+        {"IMMEDIATE", TriggerSource::Immediate},
+        {"FREE", TriggerSource::Immediate},
+        {"RFB", TriggerSource::RfBurst},
+        {"RFBURST", TriggerSource::RfBurst},
+        {"RF_BURST", TriggerSource::RfBurst},
+        {"BURST", TriggerSource::RfBurst},
+        {"EXT", TriggerSource::External},
+        {"EXTERNAL", TriggerSource::External},
+    }};
+    for (const auto& [tok, src] : kTriggerMap) {
+        if (s == tok) return src;
+    }
+    return std::nullopt;
 }
 
 [[nodiscard]] int parse_spec_stitch_kv_token(std::string_view tok,
@@ -155,42 +175,50 @@ bool ScpiRouter::handle_vsa_basic_rf(InstContext& ctx,
                                      const ScpiCommand& cmd,
                                      std::optional<std::string>& out) {
     const auto& caps = engine_.device().capabilities();
-    auto apply_pos_val = [&](double cur, int prec, const char* miss, double lo, double hi,
-                             const char* rng, std::optional<double> VsaConfigPatch::* field) {
+    const VsaConfig cur_cfg = get_vsa_config(ctx);
+    struct VsaPositiveScalarField {
+        double cur_val;
+        double min_val;
+        double max_val;
+        const char* missing_msg;
+        const char* range_msg;
+        std::optional<double> VsaConfigPatch::* patch_field;
+    };
+
+    const bool is_freq =
+        match_leaf(cmd, 1, "FREQuency") ||
+        (match(cmd, 1, "FREQuency") && match_leaf(cmd, 2, "CENTer"));
+    const bool is_srat = match_leaf(cmd, 1, "SRATe");
+    const bool is_bw = match_leaf(cmd, 1, "BANDwidth") || match_leaf(cmd, 1, "BW");
+    if (is_freq || is_srat || is_bw) {
+        const VsaPositiveScalarField spec =
+            is_freq
+                ? VsaPositiveScalarField{cur_cfg.center_freq_hz, caps.min_freq_hz, caps.max_freq_hz,
+                                         "Missing frequency",
+                                         "VSA:FREQ outside hardware frequency range",
+                                         &VsaConfigPatch::center_freq_hz}
+                : (is_srat
+                       ? VsaPositiveScalarField{cur_cfg.sample_rate_hz, 0.0, caps.max_sample_rate_hz,
+                                                "Missing sample rate",
+                                                "VSA:SRAT outside hardware sample rate range",
+                                                &VsaConfigPatch::sample_rate_hz}
+                       : VsaPositiveScalarField{cur_cfg.bandwidth_hz, 0.0,
+                                                caps.max_instantaneous_bw_hz, "Missing bandwidth",
+                                                "VSA:BW outside hardware instantaneous bandwidth range",
+                                                &VsaConfigPatch::bandwidth_hz});
         if (cmd.is_query) {
-            out = fmt_double(cur, prec);
+            out = fmt_double(spec.cur_val, 2);
             return true;
         }
-        if (cmd.args.empty()) {
-            push_error(ctx, -109, miss);
-        } else if (const auto v = parse_double(cmd.args[0]); !v) {
-            push_error(ctx, -104, v.error().message);
-        } else if (*v <= 0.0 || *v < lo || *v > hi) {
-            push_error(ctx, -222, rng);
-        } else {
-            patch_vsa_config(ctx, make_vsa_patch(field, *v));
-        }
+        if (cmd.args.empty()) push_error(ctx, -109, spec.missing_msg);
+        else if (const auto v = parse_double(cmd.args[0]); !v) push_error(ctx, -104, v.error().message);
+        else if (*v <= 0.0 || *v < spec.min_val || *v > spec.max_val) push_error(ctx, -222, spec.range_msg);
+        else patch_vsa_config(ctx, make_vsa_patch(spec.patch_field, *v));
         return true;
-    };
-    if (match_leaf(cmd, 1, "FREQuency")) {
-        return apply_pos_val(get_vsa_config(ctx).center_freq_hz, 2, "Missing frequency",
-                             caps.min_freq_hz, caps.max_freq_hz,
-                             "VSA:FREQ outside hardware frequency range",
-                             &VsaConfigPatch::center_freq_hz);
     }
-    if (match_leaf(cmd, 1, "SRATe")) {
-        return apply_pos_val(get_vsa_config(ctx).sample_rate_hz, 2, "Missing sample rate", 0.0,
-                             caps.max_sample_rate_hz, "VSA:SRAT outside hardware sample rate range",
-                             &VsaConfigPatch::sample_rate_hz);
-    }
-    if (match_leaf(cmd, 1, "BANDwidth") || match_leaf(cmd, 1, "BW")) {
-        return apply_pos_val(get_vsa_config(ctx).bandwidth_hz, 2, "Missing bandwidth", 0.0,
-                             caps.max_instantaneous_bw_hz,
-                             "VSA:BW outside hardware instantaneous bandwidth range",
-                             &VsaConfigPatch::bandwidth_hz);
-    }
+
     if (!match_leaf(cmd, 1, "REFLevel")) return false;
-    if (cmd.is_query) out = fmt_double(get_vsa_config(ctx).ref_level_dbm, 3);
+    if (cmd.is_query) out = fmt_double(cur_cfg.ref_level_dbm, 3);
     else if (cmd.args.empty()) push_error(ctx, -109, "Missing ref level");
     else if (const auto ref_dbm = parse_double(cmd.args[0]); !ref_dbm) {
         push_error(ctx, -104, ref_dbm.error().message);
@@ -273,12 +301,12 @@ bool ScpiRouter::handle_vsa_channels(InstContext& ctx,
                                      std::optional<std::string>& out) {
     if (cmd.is_query) {
         const auto cfg = get_vsa_config(ctx);
-        std::ostringstream oss;
+        std::string joined;
         for (std::size_t i = 0; i < cfg.channels.size(); ++i) {
-            if (i > 0) oss << ',';
-            oss << cfg.channels[i];
+            if (i > 0) joined.push_back(',');
+            joined.append(std::to_string(cfg.channels[i]));
         }
-        out = oss.str();
+        out = std::move(joined);
         return true;
     }
     if (cmd.args.empty()) {
@@ -310,12 +338,12 @@ bool ScpiRouter::handle_vsa_loss(InstContext& ctx,
     if (match_leaf(cmd, 2, "EFFective") && cmd.is_query) {
         const auto cfg = get_vsa_config(ctx);
         const std::size_t n = std::max<std::size_t>(1, cfg.channels.size());
-        std::ostringstream oss;
+        std::string joined;
         for (std::size_t i = 0; i < n; ++i) {
-            if (i > 0) oss << ',';
-            oss << fmt_double(engine_.effective_vsa_loss_db_for(cfg, i), 4);
+            if (i > 0) joined.push_back(',');
+            joined.append(fmt_double(engine_.effective_vsa_loss_db_for(cfg, i), 4));
         }
-        out = oss.str();
+        out = std::move(joined);
         return true;
     }
     if (!match_leaf(cmd, 1, "LOSS")) return false;
@@ -350,17 +378,11 @@ bool ScpiRouter::handle_vsa_trigger(InstContext& ctx,
             push_error(ctx, -109, "VSA:TRIG:SOUR requires IMMEDIATE|RF_BURST|EXTERNAL");
             return true;
         }
-        const std::string s = to_upper(trim(cmd.args[0]));
-        TriggerSource ts = TriggerSource::Immediate;
-        if (s == "IMM" || s == "IMMEDIATE" || s == "FREE") ts = TriggerSource::Immediate;
-        else if (s == "RFB" || s == "RFBURST" || s == "RF_BURST" || s == "BURST") {
-            ts = TriggerSource::RfBurst;
-        } else if (s == "EXT" || s == "EXTERNAL") ts = TriggerSource::External;
-        else {
-            push_error(ctx, -108, "Unknown trigger source: " + cmd.args[0]);
-            return true;
+        if (const auto ts = lookup_trigger_source(cmd.args[0])) {
+            patch_vsa_config(ctx, make_vsa_patch(&VsaConfigPatch::trigger_source, *ts));
+        } else {
+            push_error(ctx, -224, "Unknown trigger source: " + cmd.args[0]);
         }
-        patch_vsa_config(ctx, make_vsa_patch(&VsaConfigPatch::trigger_source, ts));
         return true;
     }
     if (!match_leaf(cmd, 2, "LEVel")) return false;
@@ -381,7 +403,7 @@ bool ScpiRouter::handle_vsa_mask(InstContext& ctx,
         if (cmd.is_query) out = get_vsa_config(ctx).mask_auto_gain ? "1" : "0";
         else if (cmd.args.empty()) push_error(ctx, -109, "VSA:MASK:AGAI requires ON|OFF|1|0");
         else if (const auto en = detail::parse_scpi_bool(cmd.args[0]); !en) {
-            push_error(ctx, -108, "Invalid boolean for VSA:MASK:AGAI: " + cmd.args[0]);
+            push_error(ctx, -224, "Invalid boolean for VSA:MASK:AGAI: " + cmd.args[0]);
         } else {
             patch_vsa_config(ctx, make_vsa_patch(&VsaConfigPatch::mask_auto_gain, *en));
         }
@@ -397,7 +419,7 @@ bool ScpiRouter::handle_vsa_mask(InstContext& ctx,
         const auto sm = (m == "OFF" || m == "0") ? StitchMode::Off : StitchMode::Auto;
         patch_vsa_config(ctx, make_vsa_patch(&VsaConfigPatch::stitch_mode, sm));
     } else {
-        push_error(ctx, -108, "Invalid stitch mode: " + cmd.args[0]);
+        push_error(ctx, -224, "Invalid stitch mode: " + cmd.args[0]);
     }
     return true;
 }
