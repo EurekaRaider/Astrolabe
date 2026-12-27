@@ -20,6 +20,18 @@ ComplexF polar_midpoint(ComplexF h_lo, ComplexF h_hi) noexcept {
     return unit_phasor(u_sum) * mag;
 }
 
+ComplexF polar_lerp(ComplexF h0, ComplexF h1, double t) noexcept {
+    const float mag = static_cast<float>((1.0 - t) * std::abs(h0) + t * std::abs(h1));
+    const ComplexF u0 = unit_phasor(h0);
+    const ComplexF u1 = unit_phasor(h1);
+    const ComplexF delta = u1 * std::conj(u0);
+    const double ang_rad =
+        std::atan2(static_cast<double>(delta.imag()), static_cast<double>(delta.real())) * t;
+    const ComplexF rot(static_cast<float>(std::cos(ang_rad)),
+                       static_cast<float>(std::sin(ang_rad)));
+    return (u0 * rot) * mag;
+}
+
 ComplexF polar_step_extrapolate(ComplexF h_near, ComplexF h_far, double step_ratio) noexcept {
     const float mag = std::abs(h_near);
     const ComplexF u_near = unit_phasor(h_near);
@@ -92,7 +104,9 @@ void demux_p_matrix_channel(WifiStandard std,
     for (int k : pop_tones) {
         const std::size_t b = sc_to_fft_bin(k, n_fft_data);
         const float ref = ieee_xltf_tone(std, bw, k, ltf_mult);
-        const float inv_ref = (std::abs(ref) > 1.0e-6f) ? (inv_nltf / ref) : inv_nltf;
+        const ComplexF inv_ref =
+            std::conj(ht_vht_subband_gamma(std, bw, k)) *
+            ((std::abs(ref) > 1.0e-6f) ? (inv_nltf / ref) : inv_nltf);
         for (std::size_t r = 0; r < n_rx; ++r) {
             for (std::size_t s = 0; s < n_sts; ++s) {
                 ComplexF acc{0.0f, 0.0f};
@@ -124,7 +138,7 @@ ComplexF interpolate_single_entry(
             return polar_midpoint(h_mimo[b0][r][s], h_mimo[b1][r][s]);
         }
         const double t = static_cast<double>(k - k0) / static_cast<double>(k1 - k0);
-        return polar_step_extrapolate(h_mimo[b0][r][s], h_mimo[b1][r][s], -t);
+        return polar_lerp(h_mimo[b0][r][s], h_mimo[b1][r][s], t);
     }
     if (has_hi) {
         const int k_near = *it;
@@ -153,24 +167,23 @@ ComplexF interpolate_single_entry(
     return ComplexF{0.0f, 0.0f};
 }
 
-void interpolate_sparse_he_eht_ltf(
+void interpolate_missing_ltf_tones(
     const OfdmLayout& layout,
-    std::span<const int> pop_tones,
-    int tone_step,
+    std::span<const int> demux_tones,
     std::size_t n_rx,
     std::size_t n_sts,
     std::size_t n_fft_data,
     std::vector<std::array<std::array<ComplexF, 4>, 4>>& h_mimo) noexcept {
-    if (tone_step <= 1 || pop_tones.empty()) return;
+    if (demux_tones.empty() || demux_tones.size() == layout.active_indices.size()) return;
     for (int k : layout.active_indices) {
-        if ((k % tone_step) == 0) continue;
+        const auto it = std::lower_bound(demux_tones.begin(), demux_tones.end(), k);
+        if (it != demux_tones.end() && *it == k) continue;
         const std::size_t b = sc_to_fft_bin(k, n_fft_data);
-        const auto it = std::lower_bound(pop_tones.begin(), pop_tones.end(), k);
-        const bool has_hi = (it != pop_tones.end()) && same_ltf_segment(k, *it);
-        const bool has_lo = (it != pop_tones.begin()) && same_ltf_segment(*(it - 1), k);
+        const bool has_hi = (it != demux_tones.end()) && same_ltf_segment(k, *it);
+        const bool has_lo = (it != demux_tones.begin()) && same_ltf_segment(*(it - 1), k);
         for (std::size_t r = 0; r < n_rx; ++r) {
             for (std::size_t s = 0; s < n_sts; ++s) {
-                h_mimo[b][r][s] = interpolate_single_entry(k, it, pop_tones, has_lo, has_hi,
+                h_mimo[b][r][s] = interpolate_single_entry(k, it, demux_tones, has_lo, has_hi,
                                                            n_fft_data, r, s, h_mimo);
             }
         }
@@ -220,23 +233,17 @@ void compute_mimo_mmse_weights(const OfdmLayout& layout,
     }
 }
 
-int lookup_inner_flatness_max_k(bool is_he_eht, WifiBandwidth bw) noexcept {
-    struct InnerSpec {
-        WifiBandwidth bw;
-        int legacy_ht_vht_k;
-        int he_eht_k;
-    };
-    static constexpr std::array<InnerSpec, 5> kTable{{
-        {WifiBandwidth::Bw20, 16, 84},
-        {WifiBandwidth::Bw40, 42, 168},
-        {WifiBandwidth::Bw80, 84, 336},
-        {WifiBandwidth::Bw160, 172, 688},
-        {WifiBandwidth::Bw320, 344, 1376},
-    }};
-    for (const auto& r : kTable) {
-        if (r.bw == bw) return is_he_eht ? r.he_eht_k : r.legacy_ht_vht_k;
+bool is_inner_flatness_tone(bool is_he_eht, WifiBandwidth bw, int k) noexcept {
+    // IEEE Std 802.11-2020 §17.3.9.8.2/19.3.18.2/21.3.18.2, 802.11ax §27.3.18.2, 802.11be §36.3.19.2:
+    // 160 MHz & 320 MHz evaluate inner flatness per 80 MHz segment around ±128 (VHT) or ±512/±1536 (HE/EHT).
+    const int ak = std::abs(k);
+    if (bw == WifiBandwidth::Bw20) return ak <= (is_he_eht ? 84 : 16);
+    if (bw == WifiBandwidth::Bw40) return ak <= (is_he_eht ? 168 : 42);
+    if (bw == WifiBandwidth::Bw80) return ak <= (is_he_eht ? 336 : 84);
+    if (bw == WifiBandwidth::Bw160) {
+        return is_he_eht ? (std::abs(ak - 512) <= 336) : (std::abs(ak - 128) <= 84);
     }
-    return is_he_eht ? 84 : 16;
+    return is_he_eht ? (std::abs(ak - 512) <= 336 || std::abs(ak - 1536) <= 336) : (ak <= 344);
 }
 
 void measure_channel_flatness_db(
@@ -252,7 +259,6 @@ void measure_channel_flatness_db(
     bool& out_flatness_pass,
     double& out_avg_pwr) noexcept {
     const bool is_he_eht = (std == WifiStandard::Dot11ax || std == WifiStandard::Dot11be);
-    const int inner_max_k = lookup_inner_flatness_max_k(is_he_eht, bw);
 
     double h_pow_sum = 0.0;
     double inner_sum = 0.0;
@@ -264,7 +270,7 @@ void measure_channel_flatness_db(
             for (std::size_t s = 0; s < n_sts; ++s) p += std::norm(h_mimo[b][r][s]);
         }
         h_pow_sum += p;
-        if (std::abs(k) <= inner_max_k) {
+        if (is_inner_flatness_tone(is_he_eht, bw, k)) {
             inner_sum += p;
             ++inner_cnt;
         }
@@ -274,7 +280,8 @@ void measure_channel_flatness_db(
         (!has_partial_ru && inner_cnt > 0) ? (inner_sum / static_cast<double>(inner_cnt))
                                            : out_avg_pwr;
 
-    const bool tight_2db = (std == WifiStandard::Dot11ag || std == WifiStandard::Dot11n);
+    // IEEE 802.11a/g §17.3.9.8.2 uses ±2 / +2,-4 dB; 11n/ac/ax/be use ±4 / +4,-6 dB.
+    const bool tight_2db = (std == WifiStandard::Dot11ag);
     const double in_hi_db = tight_2db ? 2.0 : 4.0;
     const double in_lo_db = tight_2db ? -2.0 : -4.0;
     const double out_hi_db = tight_2db ? 2.0 : 4.0;
@@ -291,7 +298,7 @@ void measure_channel_flatness_db(
         const double dev_db =
             10.0 * std::log10(std::max(1.0e-15, p / std::max(1.0e-18, p_ref)));
         max_abs_dev_db = std::max(max_abs_dev_db, std::abs(dev_db));
-        if (has_partial_ru || std::abs(k) <= inner_max_k) {
+        if (has_partial_ru || is_inner_flatness_tone(is_he_eht, bw, k)) {
             if (dev_db < in_lo_db - 1.0e-6 || dev_db > in_hi_db + 1.0e-6) pass = false;
         } else {
             if (dev_db < out_lo_db - 1.0e-6 || dev_db > out_hi_db + 1.0e-6) pass = false;
@@ -338,12 +345,21 @@ Result<MimoChannelEstimate> estimate_mimo_channel_and_weights(
     } else {
         const bool is_he_eht = (std == WifiStandard::Dot11ax || std == WifiStandard::Dot11be);
         const int tone_step = is_he_eht ? (ltf_mult == 1 ? 4 : (ltf_mult == 2 ? 2 : 1)) : 1;
-        std::vector<int> pop_tones;
-        pop_tones.reserve(layout.active_indices.size());
+        // IEEE 802.11ac/ax/be MIMO LTF pilots use R = P(0,m) across all streams, so demux data
+        // tones with P(s,m) and interpolate MIMO pilot channels from neighboring data tones.
+        const bool use_r_pilots = (std != WifiStandard::Dot11n && n_sts > 1);
+        std::size_t pop_count = 0;
+        std::vector<int> demux_tones;
+        demux_tones.reserve(layout.active_indices.size());
         for (int k : layout.active_indices) {
-            if ((k % tone_step) == 0) pop_tones.push_back(k);
+            if ((k % tone_step) != 0) continue;
+            ++pop_count;
+            if (!use_r_pilots || !std::binary_search(layout.pilot_indices.begin(),
+                                                     layout.pilot_indices.end(), k)) {
+                demux_tones.push_back(k);
+            }
         }
-        const double pop_norm = static_cast<double>(std::max<std::size_t>(1, pop_tones.size()));
+        const double pop_norm = static_cast<double>(std::max<std::size_t>(1, pop_count));
 
         std::vector<std::vector<std::vector<ComplexF>>> y_ltf(
             n_rx, std::vector<std::vector<ComplexF>>(n_ltf));
@@ -352,10 +368,9 @@ Result<MimoChannelEstimate> estimate_mimo_channel_and_weights(
             !r) {
             return std::unexpected(r.error());
         }
-        demux_p_matrix_channel(std, bw, ltf_mult, pop_tones, n_rx, n_sts, n_ltf, n_fft_data, y_ltf,
-                               est.h_mimo);
-        interpolate_sparse_he_eht_ltf(layout, pop_tones, tone_step, n_rx, n_sts, n_fft_data,
-                                      est.h_mimo);
+        demux_p_matrix_channel(std, bw, ltf_mult, demux_tones, n_rx, n_sts, n_ltf, n_fft_data,
+                               y_ltf, est.h_mimo);
+        interpolate_missing_ltf_tones(layout, demux_tones, n_rx, n_sts, n_fft_data, est.h_mimo);
     }
 
     double h_pow_avg = 0.0;

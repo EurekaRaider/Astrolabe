@@ -5,6 +5,7 @@
 #include "zigbee_dsp.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -39,27 +40,31 @@ static const double kHalfSine8[8] = {
 
 static float* build_antialias_filtered_iq(const float* iq_act, size_t n_act, double fs_hz) {
     if (fs_hz <= 1.05 * ZIGB_GRID_FS_HZ || n_act < 32u) return NULL;
-    double taps[31];
-    const double fc = 0.42 * (ZIGB_GRID_FS_HZ / fs_hz);
+    const double ratio = fs_hz / ZIGB_GRID_FS_HZ;
+    int ntaps = 2 * (int)ceil(4.0 * ratio) + 1;
+    if (ntaps < 31) ntaps = 31;
+    if (ntaps > 255) ntaps = 255;
+    const int half = ntaps / 2;
+    double taps[255];
+    const double fc = 0.42 / ratio;
     double sum = 0.0;
-    for (int k = 0; k < 31; ++k) {
-        const double x = (double)(k - 15);
-        const double sinc = (k == 15) ? (2.0 * fc) : (sin(2.0 * M_PI * fc * x) / (M_PI * x));
-        const double win = 0.42 - 0.50 * cos(2.0 * M_PI * (double)k / 30.0) +
-                           0.08 * cos(4.0 * M_PI * (double)k / 30.0);
-        taps[k] = sinc * win;
+    for (int k = 0; k < ntaps; ++k) {
+        const double x = (double)(k - half);
+        const double sinc = (k == half) ? (2.0 * fc) : (sin(2.0 * M_PI * fc * x) / (M_PI * x));
+        const double w_arg = 2.0 * M_PI * (double)k / (double)(ntaps - 1);
+        taps[k] = sinc * (0.42 - 0.50 * cos(w_arg) + 0.08 * cos(2.0 * w_arg));
         sum += taps[k];
     }
-    for (int k = 0; k < 31; ++k) taps[k] /= (sum > 1.0e-12 ? sum : 1.0);
+    for (int k = 0; k < ntaps; ++k) taps[k] /= (sum > 1.0e-12 ? sum : 1.0);
 
     float* out = (float*)malloc(2u * n_act * sizeof(float));
     if (!out) return NULL;
     for (size_t i = 0; i < n_act; ++i) {
         double ar = 0.0, ai = 0.0;
-        for (int k = 0; k < 31; ++k) {
-            long idx = (long)i + (long)(k - 15);
+        for (int k = 0; k < ntaps; ++k) {
+            ptrdiff_t idx = (ptrdiff_t)i + (ptrdiff_t)(k - half);
             if (idx < 0) idx = 0;
-            if ((size_t)idx >= n_act) idx = (long)(n_act - 1u);
+            if ((size_t)idx >= n_act) idx = (ptrdiff_t)(n_act - 1u);
             ar += taps[k] * (double)iq_act[2u * (size_t)idx];
             ai += taps[k] * (double)iq_act[2u * (size_t)idx + 1u];
         }
@@ -86,7 +91,7 @@ static size_t resample_to_grid(const float* iq_act,
 
     for (size_t g = 0; g < n_grid; ++g) {
         const double pos = start_in + (double)g * step;
-        const long i1 = (long)floor(pos);
+        const ptrdiff_t i1 = (ptrdiff_t)floor(pos);
         const double t = pos - (double)i1;
         const double t2 = t * t;
         const double t3 = t2 * t;
@@ -94,9 +99,9 @@ static size_t resample_to_grid(const float* iq_act,
                               -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2};
         double acc_re = 0.0, acc_im = 0.0;
         for (int k = 0; k < 4; ++k) {
-            long idx = i1 + (long)(k - 1);
+            ptrdiff_t idx = i1 + (ptrdiff_t)(k - 1);
             if (idx < 0) idx = 0;
-            if ((size_t)idx >= n_act) idx = (long)(n_act - 1u);
+            if ((size_t)idx >= n_act) idx = (ptrdiff_t)(n_act - 1u);
             acc_re += ws[k] * (double)iq_act[2u * (size_t)idx];
             acc_im += ws[k] * (double)iq_act[2u * (size_t)idx + 1u];
         }
@@ -245,7 +250,7 @@ static double refine_cfo_and_phase(const double* grid,
     double cfo_hz = init_cfo_hz;
     const size_t mf_lim = n_grid - ZIGB_GRID_2TC + 1u;
     size_t n_syms = 0u;
-    for (size_t b = 0u; b + ZIGB_GRID_SYM <= n_grid && b + 120u + ZIGB_GRID_TC <= mf_lim;
+    for (size_t b = 0u; b + ZIGB_GRID_SYM <= n_grid && b + 120u + ZIGB_GRID_TC < mf_lim;
          b += ZIGB_GRID_SYM) {
         ++n_syms;
     }
@@ -311,6 +316,7 @@ static double find_coarse_sync(const float* iq_src,
                                double rms_amp,
                                double lag1_cfo_hz,
                                size_t n_grid,
+                               size_t cap_grid,
                                double* grid,
                                double* derot,
                                double* mf,
@@ -334,7 +340,8 @@ static double find_coarse_sync(const float* iq_src,
         }
     }
     double best_off = (double)best_idx0, best_f_sc = best_sc;
-    const size_t frac_lim = 8u * ZIGB_GRID_SYM + ZIGB_GRID_2TC;
+    const size_t max_frac_lim = 8u * ZIGB_GRID_SYM + ZIGB_GRID_2TC;
+    const size_t frac_lim = (max_frac_lim < cap_grid) ? max_frac_lim : cap_grid;
     for (int f = -3; f <= 3; ++f) {
         const double cand_off = (double)best_idx0 + 0.125 * (double)f;
         if (cand_off < 0.0) continue;
@@ -392,7 +399,8 @@ int zigbee_analyze_oqpsk_dsss(const float* iq_act,
     if (n_grid >= 2u * ZIGB_GRID_SYM) {
         double coarse_cfo_hz = lag1_cfo_hz, best_frac = 0.0;
         const double pn_corr = find_coarse_sync(iq_src, n_act, fs_hz, rms_amp, lag1_cfo_hz, n_grid,
-                                                grid, derot, mf, &coarse_cfo_hz, &best_frac);
+                                                cap_grid, grid, derot, mf, &coarse_cfo_hz,
+                                                &best_frac);
         const size_t n_aligned =
             resample_to_grid(iq_src, n_act, fs_hz, rms_amp, best_frac, cap_grid, grid);
         if (pn_corr >= 0.55 && n_aligned >= ZIGB_GRID_SYM + ZIGB_GRID_2TC) {

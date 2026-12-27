@@ -147,20 +147,15 @@ void zigbee_analyze_cw_and_mod_var(const float* iq_act,
                                    double* out_evm_pct,
                                    double* out_dth_var) {
     double env_err_sq = 0.0, lag1_re = 0.0, lag1_im = 0.0;
-    double dth_sum = 0.0, dth_sq_sum = 0.0, prev_re = 0.0, prev_im = 0.0;
+    double prev_re = 0.0, prev_im = 0.0;
     for (size_t i = 0; i < n_act; ++i) {
         const double re = (double)iq_act[2u * i] / rms_amp;
         const double im = (double)iq_act[2u * i + 1u] / rms_amp;
         const double dm = sqrt(re * re + im * im) - 1.0;
         env_err_sq += dm * dm;
         if (i > 0u) {
-            const double d_re = re * prev_re + im * prev_im;
-            const double d_im = im * prev_re - re * prev_im;
-            lag1_re += d_re;
-            lag1_im += d_im;
-            const double dth_rad = atan2(d_im, d_re);
-            dth_sum += dth_rad;
-            dth_sq_sum += dth_rad * dth_rad;
+            lag1_re += re * prev_re + im * prev_im;
+            lag1_im += im * prev_re - re * prev_im;
         }
         prev_re = re;
         prev_im = im;
@@ -169,7 +164,28 @@ void zigbee_analyze_cw_and_mod_var(const float* iq_act,
     *out_cfo_hz = (lag1_re == 0.0 && lag1_im == 0.0)
                       ? 0.0
                       : atan2(lag1_im, lag1_re) * (fs_hz / (2.0 * M_PI));
-    const double inv_m = (n_act > 1u) ? (1.0 / (double)(n_act - 1u)) : 0.0;
+
+    // Boxcar-average down to ~8 MSps before measuring phase-step variance so O-QPSK variance stays
+    // ~0.15 rad^2 while high-rate white CW noise averages down by 1/lag instead of amplifying.
+    const size_t raw_lag = (fs_hz > ZIGB_GRID_FS_HZ) ? (size_t)llround(fs_hz / ZIGB_GRID_FS_HZ) : 1u;
+    const size_t lag = (raw_lag > 1u && n_act >= 4u * raw_lag) ? raw_lag : 1u;
+    const size_t n_blk = n_act / lag;
+    double dth_sum = 0.0, dth_sq_sum = 0.0, bp_re = 0.0, bp_im = 0.0;
+    for (size_t b = 0; b < n_blk; ++b) {
+        double sr = 0.0, si = 0.0;
+        for (size_t j = 0; j < lag; ++j) {
+            sr += (double)iq_act[2u * (b * lag + j)];
+            si += (double)iq_act[2u * (b * lag + j) + 1u];
+        }
+        if (b > 0u) {
+            const double dth_rad = atan2(si * bp_re - sr * bp_im, sr * bp_re + si * bp_im);
+            dth_sum += dth_rad;
+            dth_sq_sum += dth_rad * dth_rad;
+        }
+        bp_re = sr;
+        bp_im = si;
+    }
+    const double inv_m = (n_blk > 1u) ? (1.0 / (double)(n_blk - 1u)) : 0.0;
     const double var_rad2 = dth_sq_sum * inv_m - (dth_sum * inv_m) * (dth_sum * inv_m);
     *out_dth_var = (var_rad2 > 0.0) ? var_rad2 : 0.0;
 }
@@ -203,7 +219,7 @@ static int32_t zigbee_analyze(const AstrolabeBurstViewC* burst,
     zigbee_analyze_cw_and_mod_var(iq_act, gate.count, burst->sample_rate_hz, gate.rms_amp,
                                   &freq_err_hz, &evm_pct, &dth_var);
 
-    const int is_modulated = (gate.rms_dbm > -180.0 && dth_var > 1.0e-3) ? 1 : 0;
+    const int is_modulated = (gate.rms_dbm > -180.0 && dth_var > 1.0e-2) ? 1 : 0;
     int dsss_valid = 0;
     if (is_modulated) {
         if (burst->sample_rate_hz >= 2.0e6 &&

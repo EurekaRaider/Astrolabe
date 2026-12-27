@@ -43,8 +43,19 @@ void append_bits_msb(std::vector<std::uint8_t>& dst, std::uint32_t v, std::size_
     }
 }
 
+constexpr std::uint8_t reverse7(std::uint8_t v) noexcept {
+    std::uint8_t r = 0;
+    for (int i = 0; i < 7; ++i) {
+        r = static_cast<std::uint8_t>((r << 1) | ((v >> i) & 1u));
+    }
+    return r;
+}
+
 void scramble_11b_bits(std::vector<std::uint8_t>& bits, std::uint8_t seed) noexcept {
-    std::uint8_t reg = (seed & 0x7Fu) ? static_cast<std::uint8_t>(seed & 0x7Fu) : 0x6Cu;
+    // IEEE Std 802.11-2020 §16.2.4 Fig 16-7 specifies initial seed in [Z1..Z7] MSB-first order
+    // (0x6C Long, 0x1B Short); our shift register stores Z1 at bit 0 and Z7 at bit 6.
+    const std::uint8_t s7 = (seed & 0x7Fu) ? static_cast<std::uint8_t>(seed & 0x7Fu) : 0x6Cu;
+    std::uint8_t reg = reverse7(s7);
     for (auto& b : bits) {
         const auto out = static_cast<std::uint8_t>((b ^ (reg >> 3) ^ (reg >> 6)) & 1u);
         reg = static_cast<std::uint8_t>(((reg << 1) | out) & 0x7Fu);

@@ -280,4 +280,190 @@ TEST(BluetoothAndGprfBatchBRegressions, Vol2PartGCrcBleF0DriftEdrOmegaI0AndGprfM
     EXPECT_FALSE(gprf_gen->generate({{"srate", "10e6"}, {"tones", "12"}, {"spacing_hz", "1e6"}, {"offset2_hz", "0"}}).has_value());
 }
 
+std::uint8_t decode_classic_pkt_type_from_iq(const IdealBasebandWaveform& wf) {
+    auto bit_at = [&](std::size_t sym) -> int {
+        const ComplexF prod = wf.samples[sym * 8 + 4] * std::conj(wf.samples[sym * 8 + 3]);
+        return (std::atan2(prod.imag(), prod.real()) >= 0.0f) ? 1 : 0;
+    };
+    std::uint8_t code = 0;
+    for (std::size_t bit = 0; bit < 4; ++bit) {
+        const std::size_t base = 72 + 3 * (3 + bit);
+        const int maj = (bit_at(base) + bit_at(base + 1) + bit_at(base + 2) >= 2) ? 1 : 0;
+        code = static_cast<std::uint8_t>(code | (maj << bit));
+    }
+    return code;
+}
+
+TEST(GprfUnitTest, ShortGated32SamplePulseAndTxModeAliases) {
+    auto gprf = create_gprf_module();
+    auto demod = gprf->create_demodulator();
+
+    // 1. 32-sample gated RF pulse inside a 256-sample 10 MSps capture succeeds via lag-1 fallback.
+    CalibratedIqBurst pulse;
+    pulse.meta = {.center_freq_hz = 5.0e9, .sample_rate_hz = 10.0e6, .num_channels = 1, .samples_per_channel = 256};
+    pulse.samples.assign(256, ComplexF{0.0f, 0.0f});
+    const float amp = std::pow(10.0f, -10.0f / 20.0f);
+    for (std::size_t n = 100; n < 132; ++n) {
+        const double ph = 2.0 * std::numbers::pi * 250.0e3 * static_cast<double>(n) / 10.0e6;
+        pulse.samples[n] = ComplexF(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph))) * amp;
+    }
+    const auto r_short = demod->analyze(pulse, {{"mode", "GATED"}, {"gate_dbm", "-25.0"}});
+    ASSERT_TRUE(r_short.has_value());
+    EXPECT_TRUE(r_short->pass);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r_short, "POWER_RMS"), -10.0, 0.05);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r_short, "GATED_POWER_RMS"), -10.0, 0.05);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r_short, "FREQ_ERROR"), 250.0e3, 100.0);
+
+    // 2. All TX continuous/tone modes are accepted by GprfDemodulator.
+    CalibratedIqBurst cw_b;
+    cw_b.meta = {.center_freq_hz = 5.0e9, .sample_rate_hz = 10.0e6, .num_channels = 1, .samples_per_channel = 256};
+    cw_b.samples.assign(256, ComplexF{amp, 0.0f});
+    for (const char* m : {"SINGLE", "SINGLE_TONE", "DUAL", "TWO_TONE", "MULTI", "MULTITONE"}) {
+        const auto r = demod->analyze(cw_b, {{"mode", m}});
+        ASSERT_TRUE(r.has_value()) << m;
+        EXPECT_TRUE(r->pass) << m;
+    }
+}
+
+TEST(BluetoothUnitTest, Slice4CodedDriftInPacketLimitS8FloorAndFourBitF2) {
+    using namespace bt_detail;
+    auto bt = create_bluetooth_module();
+    auto gen = bt->create_waveform_generator();
+    auto demod = bt->create_demodulator();
+
+    // 1. LE Coded S=2 linear drift (+75 Hz/us) passes |f0 - f3| <= 19.2 kHz (previously failed
+    //    across 296 us FEC Block 1), while +26 kHz preamble step between f0 and f3 fails.
+    auto wf_s2 = gen->generate({{"mode", "BLE_CODED_S2"}, {"len", "8"}, {"srate", "8e6"}, {"idle_us", "0"}});
+    ASSERT_TRUE(wf_s2.has_value());
+    auto b_lin = make_single_burst(*wf_s2, -10.0, 0.0);
+    double ph = 0.0;
+    for (std::size_t n = 0; n < b_lin.samples.size(); ++n) {
+        const double f_hz = 75.0 * (static_cast<double>(n) / 8.0);
+        ph += 2.0 * std::numbers::pi * f_hz / 8.0e6;
+        b_lin.samples[n] *= ComplexF(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)));
+    }
+    auto r_lin = demod->analyze(b_lin, {{"mode", "BLE_CODED_S2"}});
+    ASSERT_TRUE(r_lin.has_value());
+    EXPECT_TRUE(r_lin->pass);
+
+    auto b_step = make_single_burst(*wf_s2, -10.0, 0.0);
+    for (std::size_t n = 48 * 8; n < b_step.samples.size(); ++n) {
+        const double p = 2.0 * std::numbers::pi * 26.0e3 * static_cast<double>(n - 48 * 8) / 8.0e6;
+        b_step.samples[n] *= ComplexF(static_cast<float>(std::cos(p)), static_cast<float>(std::sin(p)));
+    }
+    auto r_step = demod->analyze(b_step, {{"mode", "BLE_CODED_S2"}});
+    ASSERT_TRUE(r_step.has_value());
+    EXPECT_FALSE(r_step->pass);
+
+    // 2. BLE 1M in-packet |f_n| > 150 kHz fails even when |icft| = 135 kHz & |drift| = 25 kHz pass.
+    auto wf_ble = gen->generate({{"mode", "BLE1M"}, {"len", "37"}, {"srate", "8e6"}, {"idle_us", "0"}});
+    ASSERT_TRUE(wf_ble.has_value());
+    auto b_abs = make_single_burst(*wf_ble, -10.0, 135.0e3);
+    ph = 0.0;
+    for (std::size_t n = 40 * 8; n < b_abs.samples.size(); ++n) {
+        const double frac = static_cast<double>(n - 40 * 8) / static_cast<double>(b_abs.samples.size() - 40 * 8);
+        ph += 2.0 * std::numbers::pi * (25.0e3 * frac) / 8.0e6;
+        b_abs.samples[n] *= ComplexF(static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)));
+    }
+    auto r_abs = demod->analyze(b_abs, {{"mode", "BLE1M"}});
+    ASSERT_TRUE(r_abs.has_value());
+    EXPECT_FALSE(r_abs->pass);
+}
+
+TEST(BluetoothUnitTest, Slice4CodedS8FloorAndFourBitF2Metrics) {
+    using namespace bt_detail;
+    // 1. BLE Coded S=8 185 kHz 99.9% floor: 1 depressed 8-sym block out of 20 fails.
+    std::vector<std::uint8_t> s8_bits;
+    std::vector<double> s8_freq;
+    for (int blk = 0; blk < 20; ++blk) {
+        const double dev_hz = (blk == 5) ? 160.0e3 : 250.0e3;
+        for (int j = 0; j < 8; ++j) {
+            s8_bits.push_back(j < 4 ? 1u : 0u);
+            s8_freq.push_back(j < 4 ? dev_hz : -dev_hz);
+        }
+    }
+    const auto s8_dev = compute_gfsk_deviation_metrics(BtMode::BleCodedS8, s8_freq, s8_bits, 0.0);
+    EXPECT_NEAR(s8_dev.f2_pass_pct, 95.0, 0.1);
+    const auto s8_res = build_bt_gfsk_result(BtMode::BleCodedS8, 1, -10.0, -9.5, {}, 0.0, s8_dev, {}, 8);
+    EXPECT_FALSE(s8_res.pass);
+
+    // 2. 4-bit alternating context ignores isolated 3-bit 00100 spike & enforces 99.9% threshold.
+    std::vector<std::uint8_t> f2_bits(220, 0u);
+    std::vector<double> f2_freq(220, -240.0e3);
+    f2_bits[4] = 1u;
+    f2_freq[4] = 150.0e3; // Isolated 3-bit 00100 spike below 185 kHz
+    for (std::size_t k = 12; k < 216; ++k) {
+        f2_bits[k] = static_cast<std::uint8_t>(k & 1u);
+        f2_freq[k] = f2_bits[k] ? 225.0e3 : -225.0e3;
+    }
+    const auto ok_dev = compute_gfsk_deviation_metrics(BtMode::Ble1M, f2_freq, f2_bits, 0.0);
+    EXPECT_DOUBLE_EQ(ok_dev.f2_pass_pct, 100.0);
+    EXPECT_TRUE(build_bt_gfsk_result(BtMode::Ble1M, 1, -10.0, -9.5, {}, 0.0, ok_dev, {}, 0).pass);
+    f2_freq[100] = -150.0e3; // Drop 1 valid 4-bit symbol out of ~200 -> ~99.5% < 99.9%
+    const auto fail_dev = compute_gfsk_deviation_metrics(BtMode::Ble1M, f2_freq, f2_bits, 0.0);
+    EXPECT_GT(fail_dev.f2_pass_pct, 99.0);
+    EXPECT_LT(fail_dev.f2_pass_pct, 99.9);
+    EXPECT_FALSE(build_bt_gfsk_result(BtMode::Ble1M, 1, -10.0, -9.5, {}, 0.0, fail_dev, {}, 0).pass);
+}
+
+TEST(BluetoothUnitTest, Slice4AliasesLimitsShortEdrAndAcpHeaderLpf) {
+    auto bt = create_bluetooth_module();
+    auto gen = bt->create_waveform_generator();
+    auto demod = bt->create_demodulator();
+
+    // 1. Mode aliases & Classic max payload limits + exact packet type codes in GFSK header.
+    EXPECT_EQ(*parse_bt_mode("DH3"), BtMode::Br);
+    for (const char* a : {"2DH3", "2-DH1", "2-DH3", "2-DH5"}) EXPECT_EQ(*parse_bt_mode(a), BtMode::Edr2);
+    for (const char* a : {"3DH3", "3-DH1", "3-DH3", "3-DH5"}) EXPECT_EQ(*parse_bt_mode(a), BtMode::Edr3);
+    EXPECT_TRUE(gen->generate({{"mode", "BR"}, {"len", "339"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"mode", "BR"}, {"len", "340"}}).has_value());
+    EXPECT_TRUE(gen->generate({{"mode", "EDR2"}, {"len", "679"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"mode", "EDR2"}, {"len", "680"}}).has_value());
+    EXPECT_TRUE(gen->generate({{"mode", "EDR3"}, {"len", "1021"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"mode", "EDR3"}, {"len", "1022"}}).has_value());
+
+    struct TypeCheck { const char* mode; const char* len; std::uint8_t code; };
+    for (const auto& tc : std::array<TypeCheck, 9>{{
+             {"BR", "27", 0x04u}, {"BR", "100", 0x0Bu}, {"BR", "300", 0x0Fu},
+             {"EDR2", "54", 0x04u}, {"EDR2", "200", 0x0Au}, {"EDR2", "500", 0x0Eu},
+             {"EDR3", "83", 0x08u}, {"EDR3", "200", 0x0Bu}, {"EDR3", "600", 0x0Fu}}}) {
+        auto wf = gen->generate({{"mode", tc.mode}, {"len", tc.len}, {"srate", "8e6"}, {"idle_us", "0"}});
+        ASSERT_TRUE(wf.has_value());
+        EXPECT_EQ(decode_classic_pkt_type_from_iq(*wf), tc.code) << tc.mode << " len=" << tc.len;
+    }
+
+    // 2. Short len=1..3 3-DH1 waveforms pass RX cleanly.
+    for (const char* len_s : {"1", "2", "3"}) {
+        auto wf = gen->generate({{"mode", "3-DH1"}, {"len", len_s}, {"srate", "8e6"}, {"idle_us", "0"}});
+        ASSERT_TRUE(wf.has_value());
+        auto r = demod->analyze(make_single_burst(*wf, -10.0, 1200.0), {{"mode", "3-DH1"}});
+        ASSERT_TRUE(r.has_value()) << "len=" << len_s;
+        EXPECT_TRUE(r->pass) << "len=" << len_s;
+    }
+
+    // 3. EDR |M-N|=1 (-26 dBc) ACP rejects -18 dBc spur at +1.25 MHz; header LPF rejects +3.2 MHz spur.
+    auto wf_e2 = gen->generate({{"mode", "EDR2"}, {"len", "60"}, {"srate", "8e6"}, {"idle_us", "0"}});
+    ASSERT_TRUE(wf_e2.has_value());
+    auto b_adj = make_single_burst(*wf_e2, -10.0, 0.0);
+    const float spur_125 = std::pow(10.0f, -28.0f / 20.0f);
+    for (std::size_t n = 0; n < b_adj.samples.size(); ++n) {
+        const double p = 2.0 * std::numbers::pi * 1.25e6 * static_cast<double>(n) / 8.0e6;
+        b_adj.samples[n] += ComplexF(static_cast<float>(std::cos(p)), static_cast<float>(std::sin(p))) * spur_125;
+    }
+    auto r_adj = demod->analyze(b_adj, {{"mode", "EDR2"}});
+    ASSERT_TRUE(r_adj.has_value());
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r_adj, "POWER_AVG") - ASTROLABE_EXPECT_METRIC(r_adj, "ACP_ADJ0"), 26.0);
+    EXPECT_FALSE(r_adj->pass);
+
+    auto b_oob = make_single_burst(*wf_e2, -10.0, 5000.0);
+    const float spur_oob = std::pow(10.0f, -16.0f / 20.0f);
+    for (std::size_t n = 0; n < b_oob.samples.size(); ++n) {
+        const double p = 2.0 * std::numbers::pi * 3.2e6 * static_cast<double>(n) / 8.0e6;
+        b_oob.samples[n] += ComplexF(static_cast<float>(std::cos(p)), static_cast<float>(std::sin(p))) * spur_oob;
+    }
+    auto r_oob = demod->analyze(b_oob, {{"mode", "EDR2"}});
+    ASSERT_TRUE(r_oob.has_value());
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r_oob, "OMEGA_I"), 5000.0, 1500.0);
+}
+
 } // namespace

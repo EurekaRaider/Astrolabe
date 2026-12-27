@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -18,7 +19,7 @@ namespace {
 constexpr unsigned kBccTapG0 = 0x6Du;
 constexpr unsigned kBccTapG1 = 0x4Fu;
 constexpr int kViterbiStates = 64;
-constexpr int kViterbiInf = 1000000;
+constexpr int kViterbiInf = std::numeric_limits<int>::max() / 4;
 
 std::size_t select_bcc_ncol(std::size_t n_sd) noexcept {
     // IEEE 802.11-2020 Table 19-7 / Table 21-15 & IEEE 802.11ax-2021 Table 27-32
@@ -159,6 +160,14 @@ std::vector<std::uint8_t> viterbi_decode_soft_pairs(std::span<const std::int8_t>
         viterbi_step_64(soft_pairs[2 * t], soft_pairs[2 * t + 1], prev_metric, next_metric,
                         prev_state[t], dec_bit[t]);
         prev_metric = next_metric;
+        if ((t & 255u) == 255u) {
+            const int min_m = *std::min_element(prev_metric.begin(), prev_metric.end());
+            if (min_m > 0 && min_m < kViterbiInf) {
+                for (int& m : prev_metric) {
+                    if (m < kViterbiInf) m -= min_m;
+                }
+            }
+        }
     }
 
     auto best_it = std::min_element(prev_metric.begin(), prev_metric.end());

@@ -211,10 +211,7 @@ std::uint8_t compute_bt_hec8(std::span<const std::uint8_t> hdr10_bits,
                              std::uint8_t uap) noexcept {
     // Bluetooth Core v5.4 Vol 2 Part B §7.1.1 Fig 7.1: g(D) = D^8 + D^7 + D^5 + D^2 + D + 1
     // initialized with UAP (bit 0..7 loaded LSB-to-MSB into LFSR positions 0..7).
-    std::uint8_t lfsr = 0;
-    for (std::uint8_t i = 0; i < 8; ++i) {
-        lfsr = static_cast<std::uint8_t>(lfsr | (((uap >> i) & 1u) << (7u - i)));
-    }
+    std::uint8_t lfsr = uap;
     for (std::uint8_t raw_b : hdr10_bits) {
         const auto fb = static_cast<std::uint8_t>(((lfsr >> 7u) ^ (raw_b & 1u)) & 1u);
         lfsr = static_cast<std::uint8_t>(lfsr << 1u);

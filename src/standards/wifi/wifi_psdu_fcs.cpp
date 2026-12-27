@@ -207,11 +207,14 @@ std::vector<std::uint8_t> build_ampdu_psdu(std::span<const std::uint8_t> payload
         for (int b = 0; b < 4; ++b) {
             apep.push_back(static_cast<std::uint8_t>((fcs >> (8 * b)) & 0xFFu));
         }
-        if (!is_last || apep.size() < min_ampdu_bytes) {
+        if (!is_last || !single_mpdu || apep.size() < min_ampdu_bytes) {
             const std::size_t pad = (4 - (mpdu_len % 4)) % 4;
             apep.insert(apep.end(), pad, 0u);
         }
         offset += chunk_len;
+    }
+    if (!single_mpdu && apep.size() >= min_ampdu_bytes) {
+        push_ampdu_delimiter(apep, true, 0);
     }
     while (apep.size() < min_ampdu_bytes) {
         push_ampdu_delimiter(apep, true, 0);

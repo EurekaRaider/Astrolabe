@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <numbers>
+#include <random>
 #include <vector>
 
 namespace {
@@ -87,9 +88,9 @@ TEST(Phase4Wifi7MultiDutPluginTest, Wifi6HeAndWifi7Eht320Mhz4096Qam) {
 
 TEST(Phase4Wifi7MultiDutPluginTest, Wifi7Mimo2x2And960MhzStitchedMask) {
     namespace fs = std::filesystem;
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_wifi7_mimo");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_wifi7_mimo");
+    const auto& tmp = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp, ec);
     fs::create_directories(tmp, ec);
 
     astrolabe::hal::VirtualHwImpairments imp;
@@ -132,7 +133,6 @@ TEST(Phase4Wifi7MultiDutPluginTest, Wifi7Mimo2x2And960MhzStitchedMask) {
     EXPECT_EQ(scpi.execute_line("VSA:MASK:AGAI?"), std::optional<std::string>{"1"});
     EXPECT_EQ(scpi.execute_line("WIFI:MASK:STIT? 320,960")->rfind("3,1,", 0), 0u);
     (void)scpi.execute_line("VSG:PLAY:STAT OFF");
-    fs::remove_all(tmp, ec);
 }
 
 void verify_per_inst_ddc_and_hetero_gain(const std::shared_ptr<astrolabe::SqliteCalibrationStore>& store,
@@ -168,10 +168,8 @@ void verify_per_inst_ddc_and_hetero_gain(const std::shared_ptr<astrolabe::Sqlite
 }
 
 TEST(Phase4Wifi7MultiDutPluginTest, MultiDutParallelAndLoArbitration) {
-    namespace fs = std::filesystem;
-    const auto db = astrolabe::test::unique_temp_path("astrolabe_multidut.db");
-    std::error_code ec;
-    fs::remove(db, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_multidut.db");
+    const auto& db = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = 0.0;
@@ -207,7 +205,6 @@ TEST(Phase4Wifi7MultiDutPluginTest, MultiDutParallelAndLoArbitration) {
     EXPECT_EQ(scpi.execute_line("ROUT:INST:PAR:RUN?")->rfind("0,4,", 0), 0u);
 
     verify_per_inst_ddc_and_hetero_gain(store, imp);
-    fs::remove(db, ec);
 }
 
 TEST(Phase4Wifi7MultiDutPluginTest, IeeeLdpc12MatricesAndToneMapper) {
@@ -262,17 +259,31 @@ TEST(Phase4Wifi7MultiDutPluginTest, HeTbWideRusAndLtfTiming) {
         for (int pk : l26->pilot_indices) EXPECT_EQ(pk % 2, 0);
     }
 
+    // IEEE 802.11ax Table 27-18: HE-SU forbids 4x+0.8 us without DCM+STBC; HE-MU Table 27-20 allows it!
+    EXPECT_FALSE(gen->generate({{"std", "11ax"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "0.8"}, {"ltf", "4"}, {"len", "512"}, {"idle_us", "0"}}).has_value());
     const auto wf_1x = gen->generate({{"std", "11ax"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "0.8"}, {"ltf", "1"}, {"len", "512"}, {"idle_us", "0"}});
-    const auto wf_4x = gen->generate({{"std", "11ax"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "0.8"}, {"ltf", "4"}, {"len", "512"}, {"idle_us", "0"}});
-    ASSERT_TRUE(wf_1x && wf_4x && wf_4x->packet_samples == wf_1x->packet_samples + 192);
+    const auto wf_2x = gen->generate({{"std", "11ax"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "0.8"}, {"ltf", "2"}, {"len", "512"}, {"idle_us", "0"}});
+    const auto wf_4x_su = gen->generate({{"std", "11ax"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "3.2"}, {"ltf", "4"}, {"len", "512"}, {"idle_us", "0"}});
+    const auto wf_4x_mu = gen->generate({{"std", "11ax"}, {"ppdu", "mu"}, {"bw", "20"}, {"mcs", "7"}, {"gi", "0.8"}, {"ltf", "4"}, {"len", "512"}, {"idle_us", "0"}});
+    ASSERT_TRUE(wf_1x && wf_2x && wf_4x_su && wf_4x_mu && wf_2x->packet_samples == wf_1x->packet_samples + 64);
     EXPECT_TRUE(demod->analyze(apply_siso(*wf_1x, -10.0, 2100.0, 5.18e9), {{"mode", "auto"}})->pass);
-    EXPECT_TRUE(demod->analyze(apply_siso(*wf_4x, -10.0, -2100.0, 5.18e9), {{"mode", "auto"}})->pass);
+    EXPECT_TRUE(demod->analyze(apply_siso(*wf_2x, -10.0, -1800.0, 5.18e9), {{"mode", "auto"}})->pass);
+    EXPECT_TRUE(demod->analyze(apply_siso(*wf_4x_su, -10.0, -2100.0, 5.18e9), {{"mode", "auto"}})->pass);
+    EXPECT_TRUE(demod->analyze(apply_siso(*wf_4x_mu, -10.0, 1400.0, 5.18e9), {{"mode", "auto"}})->pass);
 
+    // EHT 320 MHz 2x996 (1992-tone) partial RU layout, IEEE 802.11be center-26 rejection, & EHT OFDMA round-trip
+    const auto l1992 = get_ofdm_layout(WifiStandard::Dot11be, WifiBandwidth::Bw320, 1992, 1);
+    ASSERT_TRUE(l1992 && l1992->active_indices.size() == 1992 && l1992->pilot_indices.size() == 32);
+    EXPECT_FALSE(gen->generate({{"std", "11be"}, {"bw", "80"}, {"mcs", "9"}, {"ru", "26"}, {"ru_idx", "18"}, {"len", "256"}}).has_value());
     for (const auto& p : std::vector<astrolabe::ParameterMap>{
              {{"std", "11ax"}, {"bw", "80"}, {"mcs", "9"}, {"ru", "242"}, {"ru_idx", "2"}, {"len", "1024"}},
+             {{"std", "11ax"}, {"bw", "80"}, {"mcs", "7"}, {"ru", "52"}, {"ru_idx", "7"}, {"len", "256"}},
+             {{"std", "11ax"}, {"bw", "80"}, {"mcs", "7"}, {"ru", "106"}, {"ru_idx", "5"}, {"len", "512"}},
              {{"std", "11ax"}, {"bw", "80"}, {"mcs", "7"}, {"ru", "26"}, {"ru_idx", "18"}, {"len", "256"}},
-             {{"std", "11be"}, {"bw", "80"}, {"mcs", "9"}, {"ru", "26"}, {"ru_idx", "18"}, {"len", "256"}},
-             {{"std", "11be"}, {"bw", "160"}, {"mcs", "11"}, {"ru", "484"}, {"ru_idx", "3"}, {"len", "2048"}}}) {
+             {{"std", "11be"}, {"bw", "80"}, {"mcs", "9"}, {"ru", "106"}, {"ru_idx", "3"}, {"len", "512"}},
+             {{"std", "11be"}, {"bw", "80"}, {"mcs", "9"}, {"ru", "26"}, {"ru_idx", "17"}, {"len", "256"}},
+             {{"std", "11be"}, {"bw", "160"}, {"mcs", "11"}, {"ru", "484"}, {"ru_idx", "3"}, {"len", "2048"}},
+             {{"std", "11be"}, {"bw", "320"}, {"mcs", "9"}, {"ru", "1992"}, {"ru_idx", "1"}, {"len", "2048"}}}) {
         const auto wf = gen->generate(p);
         ASSERT_TRUE(wf.has_value());
         const auto r = demod->analyze(apply_siso(*wf, -10.0, 3800.0, 6.105e9), {{"mode", "auto"}});
@@ -282,9 +293,11 @@ TEST(Phase4Wifi7MultiDutPluginTest, HeTbWideRusAndLtfTiming) {
 
 TEST(Phase4Wifi7MultiDutPluginTest, ExternalCAbiZigbeePlugin) {
     namespace fs = std::filesystem;
-    const auto db = astrolabe::test::unique_temp_path("astrolabe_zigbee_plugin.db");
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_zigbee_plugin.db");
+    const astrolabe::test::ScopedTempPath bad_pdir_guard("astrolabe_bad_plugin_dir");
+    const auto& db = db_guard.path();
+    const auto& bad_pdir = bad_pdir_guard.path();
     std::error_code ec;
-    fs::remove(db, ec);
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = 0.0;
@@ -314,8 +327,6 @@ TEST(Phase4Wifi7MultiDutPluginTest, ExternalCAbiZigbeePlugin) {
     (void)scpi.execute_line("ZIGB:INIT require_mod=1");
     EXPECT_EQ(scpi.execute_line("FETC:ZIGB:PASS?"), std::optional<std::string>{"0"});
 
-    const auto bad_pdir = astrolabe::test::unique_temp_path("astrolabe_bad_plugin_dir");
-    fs::remove_all(bad_pdir, ec);
     fs::create_directories(bad_pdir, ec);
 #if defined(_WIN32)
     const char* bad_ext = ".dll";
@@ -327,8 +338,40 @@ TEST(Phase4Wifi7MultiDutPluginTest, ExternalCAbiZigbeePlugin) {
     std::ofstream(bad_pdir / (std::string("corrupt") + bad_ext), std::ios::binary) << "NOT_A_VALID_SHARED_LIB";
     EXPECT_FALSE(engine.standards().load_external_plugins_from_dir(bad_pdir.string()).has_value());
     EXPECT_FALSE(engine.standards().register_module(nullptr).has_value());
-    fs::remove_all(bad_pdir, ec);
-    fs::remove(db, ec);
+}
+
+TEST(Phase4Wifi7MultiDutPluginTest, ZigbeeHighRateCwPassesBoxcarLagVarianceCheck) {
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_zigbee_hi_fs.db");
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-ZIGB");
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_guard.string());
+    ASSERT_TRUE(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store);
+    ASSERT_TRUE(engine.initialize().has_value());
+    ASSERT_TRUE(engine.standards().load_external_plugins_from_dir(ASTROLABE_PLUGINS_DIR).has_value());
+    const auto z_mod = engine.standards().find_by_prefix("ZIGB");
+    ASSERT_NE(z_mod, nullptr);
+    auto z_demod = z_mod->create_demodulator();
+    ASSERT_NE(z_demod, nullptr);
+
+    std::mt19937 rng(20261226u);
+    std::normal_distribution<float> gauss(0.0f, 0.007f); // ~40 dB SNR
+    for (double fs_hz : {30.72e6, 122.88e6}) {
+        const std::size_t n = static_cast<std::size_t>(std::llround(fs_hz * 0.0004));
+        astrolabe::CalibratedIqBurst cw;
+        cw.meta = {.center_freq_hz = 2.45e9, .sample_rate_hz = fs_hz, .bandwidth_hz = 4e6,
+                   .num_channels = 1, .samples_per_channel = n};
+        cw.samples.resize(n);
+        const double w = 2.0 * std::numbers::pi * 1200.0 / fs_hz;
+        for (std::size_t i = 0; i < n; ++i) {
+            cw.samples[i] = {static_cast<float>(std::cos(w * i)) + gauss(rng),
+                             static_cast<float>(std::sin(w * i)) + gauss(rng)};
+        }
+        const auto cr = z_demod->analyze(cw, {});
+        ASSERT_TRUE(cr.has_value()) << fs_hz;
+        EXPECT_TRUE(cr->pass) << fs_hz;
+        EXPECT_LT(std::abs(ASTROLABE_EXPECT_METRIC(cr, "FREQ_ERROR") - 1200.0), 150.0) << fs_hz;
+    }
 }
 
 } // namespace

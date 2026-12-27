@@ -30,10 +30,8 @@ void verify_autocal_no_double_stacking(astrolabe::hal::VirtualRfDevice* dev_raw,
 }
 
 TEST(GprfAndHotCalLoopbackTest, HostDrivenAutoCalibration) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_host_autocal.db");
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_host_autocal.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = -3.25;
@@ -84,7 +82,6 @@ TEST(GprfAndHotCalLoopbackTest, HostDrivenAutoCalibration) {
     (void)scpi.execute_line("VSG:PLAY:STAT OFF");
 
     verify_autocal_no_double_stacking(dev_raw, scpi);
-    fs::remove(db_path, ec);
 }
 
 void verify_triggers_and_finite_vsg_autostop(astrolabe::hal::VirtualRfDevice* dev_raw,
@@ -159,10 +156,8 @@ void verify_txiqdc_predistortion(astrolabe::HostEngine& engine,
 }
 
 TEST(GprfAndHotCalLoopbackTest, IncrementalCalPersistenceAndTriggers) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_inc_cal_trig.db");
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_inc_cal_trig.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = -2.5;
@@ -213,7 +208,6 @@ TEST(GprfAndHotCalLoopbackTest, IncrementalCalPersistenceAndTriggers) {
         EXPECT_EQ(dev_raw->active_calibration_version(), 1);
         EXPECT_NE(scpi.execute_line("CAL:STAT?")->find("vsa_pts=1,vsg_pts=0"), std::string::npos);
     }
-    fs::remove(db_path, ec);
 }
 
 void run_vsa_and_vsg_gain_sweeps(astrolabe::hal::VirtualRfDevice* dev_raw,
@@ -294,10 +288,8 @@ void verify_manual_gain_and_overdrive_guidance(astrolabe::HostEngine& engine,
 }
 
 TEST(GprfAndHotCalLoopbackTest, GainSweepSaturationAndOverdriveGuidance) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_gain_sat_cal.db");
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_gain_sat_cal.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = -2.5;
@@ -340,7 +332,6 @@ TEST(GprfAndHotCalLoopbackTest, GainSweepSaturationAndOverdriveGuidance) {
     EXPECT_LT(std::abs(ASTROLABE_EXPECT_METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-10.0)), 0.05);
 
     verify_manual_gain_and_overdrive_guidance(engine, dev_raw, scpi);
-    fs::remove(db_path, ec);
 }
 
 } // namespace

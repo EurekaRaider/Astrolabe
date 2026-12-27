@@ -26,7 +26,6 @@ using namespace b11_detail;
 
 struct PhaseEvalCandidate {
     double evm_rms{1e9};
-    double evm_rms_1000{1e9};
     double evm_peak{1e9};
     double cfo_hz{0.0};
     double phase_rms_deg{0.0};
@@ -201,10 +200,6 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
         estimate_11b_carrier_phase_rotator(all_chips, eval_start, eval_end, pkt.bpsk_end_chip);
 
     double evm_sq_sum = 0.0, evm_pk = 0.0, ph_sq_sum = 0.0, ph_pk = 0.0;
-    // IEEE Std 802.11-2020 §16.3.7.8: HR/DSSS modulation accuracy is worst 1000-chip RMS EVM <= 0.35.
-    const std::size_t win_len = std::min<std::size_t>(1000, n_eval);
-    std::array<double, 1000> win_ring{};
-    double win_sq_sum = 0.0, max_win_sq_sum = 0.0;
     const std::size_t trace_start =
         (pkt.hdr_crc_ok && pkt.data_start_chip < eval_end) ? pkt.data_start_chip : eval_start;
     cand.const_pts.clear();
@@ -215,15 +210,8 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
         if (k >= trace_start && cand.const_pts.size() < 512) cand.const_pts.push_back(z);
         const ComplexF ideal = slice_11b_ideal_chip(z, k < pkt.bpsk_end_chip);
         const double err = static_cast<double>(std::abs(z - ideal));
-        const double err2 = err * err;
-        evm_sq_sum += err2;
+        evm_sq_sum += err * err;
         evm_pk = std::max(evm_pk, err);
-
-        const std::size_t idx = k - eval_start;
-        if (idx >= win_len) win_sq_sum -= win_ring[idx % win_len];
-        win_ring[idx % win_len] = err2;
-        win_sq_sum += err2;
-        if (idx + 1 >= win_len) max_win_sq_sum = std::max(max_win_sq_sum, win_sq_sum);
 
         const ComplexF prod = z * std::conj(ideal);
         const double perr_deg =
@@ -235,13 +223,18 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
     }
 
     cand.evm_rms = std::sqrt(evm_sq_sum / static_cast<double>(n_eval));
-    cand.evm_rms_1000 = std::sqrt(max_win_sq_sum / static_cast<double>(win_len));
     cand.evm_peak = evm_pk;
     cand.phase_rms_deg = std::sqrt(ph_sq_sum / static_cast<double>(n_eval));
     cand.phase_peak_deg = ph_pk;
 }
 
-[[nodiscard]] Result<double> validate_11b_rx_params(const ParameterMap& params) {
+struct Expected11bRxParams {
+    double rate_mbps{0.0};
+    int preamble{-1}; // -1 = AUTO, 0 = LONG, 1 = SHORT
+};
+
+[[nodiscard]] Result<Expected11bRxParams> validate_11b_rx_params(const ParameterMap& params) {
+    Expected11bRxParams exp;
     if (auto it = params.find("scrambler"); it != params.end()) {
         auto sc = parse_int(it->second);
         if (!sc || *sc < 1 || *sc > 127) {
@@ -251,7 +244,9 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
     }
     if (auto it = params.find("preamble"); it != params.end()) {
         const std::string p = to_upper(trim(it->second));
-        if (p != "LONG" && p != "SHORT" && p != "AUTO") {
+        if (p == "LONG") exp.preamble = 0;
+        else if (p == "SHORT") exp.preamble = 1;
+        else if (p != "AUTO") {
             return make_error(ErrorCode::InvalidArgument,
                               "802.11b preamble must be 'long', 'short', or 'auto'");
         }
@@ -264,7 +259,8 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
             return make_error(ErrorCode::InvalidArgument,
                               "802.11b rate must be 1, 2, 5.5, or 11 Mbps");
         }
-        return *r;
+        exp.rate_mbps = *r;
+        return exp;
     }
     if (auto it = params.find("mcs"); it != params.end()) {
         auto m = parse_int(it->second);
@@ -272,9 +268,10 @@ void evaluate_11b_chip_evm(std::span<const ComplexF> all_chips,
             return make_error(ErrorCode::InvalidArgument, "802.11b MCS index must be 0..3");
         }
         static constexpr std::array<double, 4> kRates{{1.0, 2.0, 5.5, 11.0}};
-        return kRates[static_cast<std::size_t>(*m)];
+        exp.rate_mbps = kRates[static_cast<std::size_t>(*m)];
+        return exp;
     }
-    return 0.0;
+    return exp;
 }
 
 void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
@@ -380,7 +377,7 @@ void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
 }
 
 [[nodiscard]] MeasurementResult build_11b_measurement_result(const CalibratedBurstMeta& meta,
-                                                             double expected_rate_mbps,
+                                                             const Expected11bRxParams& exp,
                                                              double rms_dbm,
                                                              double peak_dbm,
                                                              PhaseEvalCandidate&& best,
@@ -391,12 +388,15 @@ void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
     const double evm_rms_db = finite_ok ? (20.0 * std::log10(std::max(1e-6, best.evm_rms))) : 0.0;
     const double evm_peak_db = finite_ok ? (20.0 * std::log10(std::max(1e-6, best.evm_peak))) : 0.0;
     const bool rate_ok =
-        (expected_rate_mbps <= 0.0) || (std::abs(best.pkt.rate_mbps - expected_rate_mbps) < 0.1);
+        (exp.rate_mbps <= 0.0) || (std::abs(best.pkt.rate_mbps - exp.rate_mbps) < 0.1);
+    const bool preamble_ok =
+        (exp.preamble < 0) || (best.pkt.short_preamble == (exp.preamble == 1));
 
     MeasurementResult res;
     res.standard = "WIFI_11B";
+    // IEEE Std 802.11-2020 §16.3.7.8: HR/DSSS peak EVM over 1000 chips shall be <= 0.35 (35%).
     res.pass = finite_ok && best.pkt.hdr_crc_ok && best.pkt.payload_crc_ok && rate_ok &&
-               (best.evm_rms_1000 * 100.0 <= 35.0) && mask_eval.pass;
+               preamble_ok && (best.evm_peak <= 0.35) && mask_eval.pass;
     res.calibration_version = meta.calibration_version;
     res.spectrum = std::move(trace);
     res.constellation = std::move(best.const_pts);
@@ -406,6 +406,7 @@ void compute_11b_spectrum_and_mask(std::span<const ComplexF> iq,
         MetricEntry{"EVM_RMS_DB", evm_rms_db, "dB"},
         MetricEntry{"EVM_RMS_PCT", best.evm_rms * 100.0, "%"},
         MetricEntry{"EVM_PEAK_DB", evm_peak_db, "dB"},
+        MetricEntry{"EVM_PEAK_PCT", best.evm_peak * 100.0, "%"},
         MetricEntry{"FREQ_ERROR", best.cfo_hz, "Hz"},
         MetricEntry{"PHASE_ERROR_RMS", best.phase_rms_deg, "deg"},
         MetricEntry{"PHASE_ERROR_PEAK", best.phase_peak_deg, "deg"},

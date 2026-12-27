@@ -41,7 +41,7 @@ float ht_mimo_pilot_psi(std::size_t n_pilots,
         { 1.0f,  1.0f, -1.0f, -1.0f, -1.0f, -1.0f},
         { 1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f},
         { 1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f},
-        {-1.0f,  1.0f,  1.0f,  1.0f, -1.0f,  1.0f},
+        {-1.0f,  1.0f,  1.0f,  1.0f, -1.0f, -1.0f},
     };
     return kHt40Mimo[s][cyc_idx % 6];
 }
@@ -114,7 +114,7 @@ float pilot_base_sign(WifiBandwidth bw, std::size_t pilot_idx, std::size_t sym_i
         return p_seq * kBase4[pilot_idx % 4];
     }
     if (bw == WifiBandwidth::Bw40) {
-        static constexpr float kBase6[6] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f};
+        static constexpr float kBase6[6] = {1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f};
         return p_seq * kBase6[pilot_idx % 6];
     }
     static constexpr float kBase8[8] = {1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f};
@@ -131,7 +131,7 @@ float ieee_data_pilot_sign(WifiStandard std,
     const float p_seq = ieee_pilot_polarity(pilot_sym_offset + data_sym_idx);
     static constexpr float kPsi2[2] = {1.0f, -1.0f};
     static constexpr float kPsi4[4] = {1.0f, 1.0f, 1.0f, -1.0f};
-    static constexpr float kPsi6[6] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f};
+    static constexpr float kPsi6[6] = {1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f};
     static constexpr float kPsi8[8] = {1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f};
 
     if (std == WifiStandard::Dot11ag) {
@@ -149,7 +149,7 @@ float ieee_data_pilot_sign(WifiStandard std,
 ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept {
     // IEEE 802.11ac-2013 §21.3.7.2 Eq. (21-10..21-12) & P802.11be §36.3.12.2 Eq. (36-15):
     // 20M: [1]; 40M: [1, +j]; 80M: [1, -1, -1, -1];
-    // 160M: [1, -1, -1, -1, 1, -1, -1, 1]; 320M: [gamma_160, -gamma_160].
+    // 160M: [1, -1, -1, -1, 1, -1, -1, -1]; 320M: [gamma_160, -gamma_160].
     if (n_subbands <= 1) return ComplexF{1.0f, 0.0f};
     if (n_subbands == 2) {
         return (sb_idx == 0) ? ComplexF{1.0f, 0.0f} : ComplexF{0.0f, 1.0f};
@@ -158,11 +158,24 @@ ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept {
         return (sb_idx == 0) ? ComplexF{1.0f, 0.0f} : ComplexF{-1.0f, 0.0f};
     }
     const int sb8 = ((sb_idx % 8) + 8) % 8;
-    const float g160 = (sb8 == 0 || sb8 == 4 || sb8 == 7) ? 1.0f : -1.0f;
+    const float g160 = (sb8 == 0 || sb8 == 4) ? 1.0f : -1.0f;
     if (n_subbands == 8) {
         return ComplexF{g160, 0.0f};
     }
     return ComplexF{(sb_idx < 8) ? g160 : -g160, 0.0f};
+}
+
+ComplexF ht_vht_subband_gamma(WifiStandard std, WifiBandwidth bw, int k) noexcept {
+    // IEEE Std 802.11-2020 §19.3.11.8 (HT 40M) & §21.3.7.2/21.3.10.10 (VHT 40/80/160M):
+    // HT/VHT-LTF, VHT-SIG-B, and HT/VHT-Data carry per-20 MHz subband phase rotation gamma_k.
+    if ((std != WifiStandard::Dot11n && std != WifiStandard::Dot11ac) ||
+        bw == WifiBandwidth::Bw20) {
+        return ComplexF{1.0f, 0.0f};
+    }
+    const int n_sb = static_cast<int>(bw) / 20;
+    const int shifted = k + 32 * n_sb;
+    const int sb = std::clamp((shifted >= 0) ? (shifted / 64) : 0, 0, n_sb - 1);
+    return subband_rotation(n_sb, sb);
 }
 
 ComplexF apply_csd_tone(ComplexF tone, int k, double csd_ns, double df_hz) noexcept {

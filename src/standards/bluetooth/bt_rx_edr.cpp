@@ -241,7 +241,7 @@ struct EdrPayloadEval {
     if (!all_devms.empty()) {
         const std::size_t idx99 = std::min(
             all_devms.size() - 1,
-            static_cast<std::size_t>(std::floor(0.99 * static_cast<double>(all_devms.size()))));
+            static_cast<std::size_t>(std::ceil(0.99 * static_cast<double>(all_devms.size()))) - 1);
         std::nth_element(all_devms.begin(),
                          all_devms.begin() + static_cast<std::ptrdiff_t>(idx99),
                          all_devms.end());
@@ -250,21 +250,34 @@ struct EdrPayloadEval {
     return res;
 }
 
-[[nodiscard]] double estimate_edr_header_omega_i_hz(std::span<const ComplexF> gfsk_mid,
-                                                    std::size_t sps,
-                                                    double fs_hz) {
-    if (gfsk_mid.size() < 2 * sps || sps < 2) return 0.0;
-    std::vector<double> f_inst_hz(gfsk_mid.size() - 1);
+[[nodiscard]] std::vector<double> compute_edr_header_freq_inst_hz(
+    std::span<const ComplexF> gfsk_mid,
+    std::size_t sps,
+    double fs_hz,
+    double& mean_raw_hz) {
+    const auto lpf = dsp::build_lowpass_fir(std::min(0.45, 1.15e6 / fs_hz),
+                                            std::max<std::size_t>(21, sps * 3 + 1));
+    const auto filt = dsp::convolve_same_real_fir(gfsk_mid, lpf);
+    std::vector<double> f_inst_hz(filt.size() - 1);
     const double freq_scale_hz = fs_hz / (2.0 * std::numbers::pi);
-    double mean_raw_hz = 0.0;
-    for (std::size_t n = 1; n < gfsk_mid.size(); ++n) {
-        const ComplexF prod = gfsk_mid[n] * std::conj(gfsk_mid[n - 1]);
+    mean_raw_hz = 0.0;
+    for (std::size_t n = 1; n < filt.size(); ++n) {
+        const ComplexF prod = filt[n] * std::conj(filt[n - 1]);
         f_inst_hz[n - 1] = freq_scale_hz *
                            std::atan2(static_cast<double>(prod.imag()),
                                       static_cast<double>(prod.real()));
         mean_raw_hz += f_inst_hz[n - 1];
     }
     mean_raw_hz /= static_cast<double>(f_inst_hz.size());
+    return f_inst_hz;
+}
+
+[[nodiscard]] double estimate_edr_header_omega_i_hz(std::span<const ComplexF> gfsk_mid,
+                                                    std::size_t sps,
+                                                    double fs_hz) {
+    if (gfsk_mid.size() < 2 * sps || sps < 2) return 0.0;
+    double mean_raw_hz = 0.0;
+    const auto f_inst_hz = compute_edr_header_freq_inst_hz(gfsk_mid, sps, fs_hz, mean_raw_hz);
 
     // Use the midpoint of 10th/90th frequency percentiles so whitened header bit imbalance
     // cannot bias symbol timing or BPSK bit slicing.
@@ -333,7 +346,7 @@ struct EdrPayloadEval {
                       (std::abs(omega_i_hz) <= 75e3) &&
                       (std::abs(best.worst_omega_0_hz) <= 10e3) &&
                       (std::abs(omega_total_hz) <= 75e3) &&
-                      check_bt_acp_pass(mode, spec);
+                      check_bt_acp_pass(mode, spec, avg_power_dbm);
 
     MeasurementResult res;
     res.standard = "BT_" + bt_mode_to_string(mode);
@@ -370,7 +383,7 @@ Result<MeasurementResult> analyze_bt_edr(BtMode mode,
     const auto sps = static_cast<std::size_t>(std::round(fs_hz / kSymRateHz));
     const std::size_t hdr_samples = 126 * sps;
     const std::size_t guard_samples = 5 * sps;
-    if (burst_iq.size() < hdr_samples + guard_samples + 30 * sps) {
+    if (burst_iq.size() < hdr_samples + guard_samples + 22 * sps) {
         return make_error(ErrorCode::InvalidArgument, "EDR burst too short for header + DPSK");
     }
 

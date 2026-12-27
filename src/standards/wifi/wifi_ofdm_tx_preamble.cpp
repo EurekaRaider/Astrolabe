@@ -139,14 +139,19 @@ Result<void> append_mimo_ltf_symbols(std::vector<ComplexF>& out,
 
     std::vector<ComplexF> bins(n_fft_ltf);
     std::vector<ComplexF> td(n_fft_ltf);
+    const bool use_r_pilots = (std != WifiStandard::Dot11n && n_ltf > 1);
     for (std::size_t m = 0; m < n_ltf; ++m) {
         std::fill(bins.begin(), bins.end(), ComplexF{0.0f, 0.0f});
         const float p_val = ieee_p_matrix(stream_idx, m);
+        const float r_val = ieee_p_matrix(0, m);
         for (int k : layout.active_indices) {
             if ((k % tone_step) != 0) continue;
-            const float ref = ieee_xltf_tone(std, bw, k, ltf_mult) * p_val;
-            bins[sc_to_fft_bin(k, n_fft_ltf)] =
-                apply_csd_tone(ComplexF(ref, 0.0f), k, csd_ns, tone_df_hz);
+            const bool is_pilot =
+                use_r_pilots && std::binary_search(layout.pilot_indices.begin(),
+                                                   layout.pilot_indices.end(), k);
+            const float ref = ieee_xltf_tone(std, bw, k, ltf_mult) * (is_pilot ? r_val : p_val);
+            const ComplexF tone = ComplexF(ref, 0.0f) * ht_vht_subband_gamma(std, bw, k);
+            bins[sc_to_fft_bin(k, n_fft_ltf)] = apply_csd_tone(tone, k, csd_ns, tone_df_hz);
         }
         if (auto r = fft.inverse(bins, td); !r) return std::unexpected(r.error());
         const auto sc =
@@ -162,11 +167,14 @@ Result<void> append_mimo_ltf_symbols(std::vector<ComplexF>& out,
 Result<void> append_vht_sigb_symbol(std::vector<ComplexF>& out,
                                     WifiBandwidth bw,
                                     const OfdmLayout& layout,
+                                    std::size_t stream_idx,
                                     std::span<const std::uint8_t> sigb_coded,
                                     std::size_t n_fft,
                                     std::size_t n_cp,
                                     double csd_ns,
                                     dsp::IFftBackend& fft) {
+    // IEEE Std 802.11ac-2013 §21.3.8.3.5 Eq. (21-33): apply P_VHTLTF(i_STS, 1) and gamma_k.
+    const float p0 = ieee_p_matrix(stream_idx, 0);
     const std::size_t n_sd = layout.data_indices.size();
     std::vector<std::uint8_t> rep_bits(n_sd, 0);
     for (std::size_t i = 0; i < n_sd && !sigb_coded.empty(); ++i) {
@@ -176,13 +184,15 @@ Result<void> append_vht_sigb_symbol(std::vector<ComplexF>& out,
     std::vector<ComplexF> sigb_bins(n_fft, ComplexF{0.0f, 0.0f});
     for (std::size_t idx = 0; idx < n_sd; ++idx) {
         const int k = layout.data_indices[idx];
-        const float v = (intl[idx] & 1u) ? 1.0f : -1.0f;
-        sigb_bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(v, 0.0f), k, csd_ns);
+        const float v = ((intl[idx] & 1u) ? 1.0f : -1.0f) * p0;
+        const ComplexF gamma = ht_vht_subband_gamma(WifiStandard::Dot11ac, bw, k);
+        sigb_bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(v, 0.0f) * gamma, k, csd_ns);
     }
     for (std::size_t p = 0; p < layout.pilot_indices.size(); ++p) {
         const int k = layout.pilot_indices[p];
-        const float pv = pilot_base_sign(bw, p, 3);
-        sigb_bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(pv, 0.0f), k, csd_ns);
+        const float pv = pilot_base_sign(bw, p, 3) * p0;
+        const ComplexF gamma = ht_vht_subband_gamma(WifiStandard::Dot11ac, bw, k);
+        sigb_bins[sc_to_fft_bin(k, n_fft)] = apply_csd_tone(ComplexF(pv, 0.0f) * gamma, k, csd_ns);
     }
     auto sigb_sym =
         build_ofdm_symbol(sigb_bins, n_cp, static_cast<double>(layout.active_indices.size()), fft);
@@ -234,8 +244,8 @@ Result<void> append_vht_preamble(std::vector<ComplexF>& out,
         !r) {
         return r;
     }
-    return append_vht_sigb_symbol(out, p.bw, *p.layout, p.vhtsigb_coded, p.n_fft, p.n_cp_long,
-                                  csd_ns, fft);
+    return append_vht_sigb_symbol(out, p.bw, *p.layout, stream_idx, p.vhtsigb_coded, p.n_fft,
+                                  p.n_cp_long, csd_ns, fft);
 }
 
 Result<void> append_he_preamble(std::vector<ComplexF>& out,

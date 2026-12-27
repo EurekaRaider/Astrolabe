@@ -85,6 +85,17 @@ namespace {
         return make_error(ErrorCode::InvalidArgument,
                           "IEEE 802.11ac 20 MHz MCS9 is only valid when nss=3");
     }
+    const std::size_t r_den = (cfg.mcs_spec.rate == WifiCodeRate::R1_2)
+                                  ? 2u
+                                  : ((cfg.mcs_spec.rate == WifiCodeRate::R2_3)
+                                         ? 3u
+                                         : ((cfg.mcs_spec.rate == WifiCodeRate::R3_4) ? 4u : 6u));
+    const std::size_t n_cbps =
+        cfg.layout.data_indices.size() * cfg.mcs_spec.bits_per_sc * cfg.n_sts;
+    if (cfg.std == WifiStandard::Dot11ac && (n_cbps % r_den) != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Invalid IEEE 802.11ac (bw, mcs, nss) combination: non-integer N_DBPS");
+    }
     cfg.n_ltf = (cfg.n_sts == 1) ? 1 : (cfg.n_sts == 2 ? 2 : 4);
     return {};
 }
@@ -187,6 +198,12 @@ namespace {
         if (cfg.ltf_mult == 4 && cfg.gi_code == 1) {
             return make_error(ErrorCode::InvalidArgument,
                               "4x HE/EHT-LTF cannot be combined with 1.6 us GI");
+        }
+        if (cfg.std == WifiStandard::Dot11ax && !cfg.is_he_mu && !cfg.is_he_tb &&
+            cfg.ltf_mult == 4 && cfg.gi_code == 0) {
+            return make_error(
+                ErrorCode::InvalidArgument,
+                "IEEE 802.11ax HE-SU cannot combine 4x HE-LTF with 0.8 us GI without DCM+STBC (use ppdu=mu or gi=3.2)");
         }
     }
     return {};

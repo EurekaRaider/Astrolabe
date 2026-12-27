@@ -232,6 +232,13 @@ bool populate_ieee_partial_ru_layout(OfdmLayout& l,
                                      WifiBandwidth bw,
                                      int ru_tones,
                                      int ru_index) {
+    if (bw == WifiBandwidth::Bw320 && ru_tones == 1992) {
+        if (ru_index < 0 || ru_index > 1) return false;
+        const int base = (ru_index == 0) ? -1024 : 1024;
+        build_wide_ru_in_80m_segment(l, base - 512, 996, 0);
+        build_wide_ru_in_80m_segment(l, base + 512, 996, 0);
+        return true;
+    }
     if (ru_tones != 26 && ru_tones != 52 && ru_tones != 106 &&
         ru_tones != 242 && ru_tones != 484 && ru_tones != 996) {
         return false;

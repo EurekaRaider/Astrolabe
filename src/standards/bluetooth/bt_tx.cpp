@@ -32,6 +32,33 @@ struct BtTxParams {
            mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8;
 }
 
+// Bluetooth Core v5.4 Vol 2 Part B Table 6.2 & Vol 6 Part B §2.4 payload byte ceilings.
+[[nodiscard]] std::size_t max_bt_payload_bytes(BtMode mode) noexcept {
+    switch (mode) {
+    case BtMode::Br: return 339u;
+    case BtMode::Edr2: return 679u;
+    case BtMode::Edr3: return 1021u;
+    case BtMode::Ble1M:
+    case BtMode::Ble2M:
+    case BtMode::BleCodedS2:
+    case BtMode::BleCodedS8:
+        return 255u;
+    }
+    return 255u;
+}
+
+// Bluetooth Core v5.4 Vol 2 Part B Table 6.2/6.3 ACL packet type codes (DH1/3/5, 2-DH1/3/5, 3-DH1/3/5).
+[[nodiscard]] std::uint8_t classic_packet_type_code(BtMode mode,
+                                                    std::size_t payload_bytes) noexcept {
+    if (mode == BtMode::Br) {
+        return (payload_bytes <= 27u) ? 0x04u : (payload_bytes <= 183u ? 0x0Bu : 0x0Fu);
+    }
+    if (mode == BtMode::Edr2) {
+        return (payload_bytes <= 54u) ? 0x04u : (payload_bytes <= 367u ? 0x0Au : 0x0Eu);
+    }
+    return (payload_bytes <= 83u) ? 0x08u : (payload_bytes <= 552u ? 0x0Bu : 0x0Fu);
+}
+
 [[nodiscard]] Result<BtTxParams> parse_bt_tx_params(const ParameterMap& params) {
     BtTxParams p;
     if (auto it = params.find("mode"); it != params.end()) {
@@ -46,11 +73,11 @@ struct BtTxParams {
         if (!r) return std::unexpected(r.error());
         p.payload_bytes = *r;
     }
-    const bool ble = is_ble_mode(p.mode);
-    if (p.payload_bytes == 0 || p.payload_bytes > (ble ? 255u : 4096u)) {
+    const std::size_t max_bytes = max_bt_payload_bytes(p.mode);
+    if (p.payload_bytes == 0 || p.payload_bytes > max_bytes) {
         return make_error(ErrorCode::InvalidArgument,
-                          ble ? "BLE payload length must be 1..255 bytes"
-                              : "Bluetooth payload length must be 1..4096 bytes");
+                          "Bluetooth " + bt_mode_to_string(p.mode) + " payload length must be 1.." +
+                              std::to_string(max_bytes) + " bytes");
     }
     if (auto it = params.find("idle_us"); it != params.end()) {
         auto r = parse_double(it->second);
@@ -132,7 +159,7 @@ struct BtTxParams {
 
 [[nodiscard]] std::vector<ComplexF> synthesize_br_burst(const BtTxParams& p, double synth_fs_hz) {
     std::uint8_t whiten_lfsr = init_bt_whitening_lfsr(10);
-    const std::uint8_t pkt_type = (p.payload_bytes <= 27) ? 0x04u : 0x0Fu; // DH1 or DH5
+    const std::uint8_t pkt_type = classic_packet_type_code(BtMode::Br, p.payload_bytes);
     auto bits = build_classic_access_and_header_bits(pkt_type, p.whiten, whiten_lfsr);
 
     // Classic BR ACL Payload Header (1 byte for DH1, 2 bytes for DH3/DH5) + Payload + CRC-16.
@@ -201,7 +228,7 @@ struct BtTxParams {
                                                          std::size_t sps,
                                                          double synth_fs_hz) {
     std::uint8_t whiten_lfsr = init_bt_whitening_lfsr(10);
-    const std::uint8_t pkt_type = (p.mode == BtMode::Edr2) ? 0x04u : 0x08u; // 2-DH1 or 3-DH1
+    const std::uint8_t pkt_type = classic_packet_type_code(p.mode, p.payload_bytes);
     auto gfsk_hdr = modulate_gfsk(
         build_classic_access_and_header_bits(pkt_type, p.whiten, whiten_lfsr), 1.0e6, synth_fs_hz,
         0.32, 0.5);

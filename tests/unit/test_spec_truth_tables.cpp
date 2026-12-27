@@ -4,6 +4,8 @@
 #include "lte_internal.hpp"
 #include "nr_internal.hpp"
 #include "wifi_coding.hpp"
+#include "wifi_ldpc_internal.hpp"
+#include "wifi_ofdma_ru_plan.hpp"
 
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
@@ -279,6 +281,38 @@ TEST(SpecTruthTablesTest, ThreeGppNrQcLdpcFullGraphsAllLiftingSetsAndPolarSpecs)
     }
 }
 
+TEST(SpecTruthTablesTest, WifiAnnexFLdpcSpotsAndOfdmaSigRules) {
+    using namespace astrolabe::standards;
+    EXPECT_EQ(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R2_3, 648).r_mid, 4u);
+    EXPECT_EQ(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R3_4, 648).r_mid, 3u);
+    EXPECT_EQ(wifi::detail::lookup_hb_shift(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R2_3, 648), wifi::WifiCodeRate::R2_3, 1, 0), 10);
+    EXPECT_EQ(wifi::detail::lookup_hb_shift(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R3_4, 648), wifi::WifiCodeRate::R3_4, 0, 0), 16);
+    EXPECT_EQ(wifi::detail::lookup_hb_shift(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R2_3, 1296), wifi::WifiCodeRate::R2_3, 4, 4), 12);
+    EXPECT_EQ(wifi::detail::lookup_hb_shift(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R2_3, 1944), wifi::WifiCodeRate::R2_3, 7, 0), 58);
+    EXPECT_EQ(wifi::detail::lookup_hb_shift(wifi::detail::get_ldpc_spec(wifi::WifiCodeRate::R3_4, 1944), wifi::WifiCodeRate::R3_4, 5, 0), 26);
+
+    using namespace wifi::detail::sig_util;
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw20, 52, 0, false).subblock_codes[0], 15u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw20, 106, 0, false).subblock_codes[0], 128u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw20, 52, 0, true).subblock_codes[0], 15u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw20, 106, 0, true).subblock_codes[0], 25u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw80, 242, 0, true).subblock_codes[0], 64u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw80, 484, 0, true).subblock_codes[0], 72u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw160, 996, 0, true).subblock_codes[0], 80u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw160, 996, 0, true).subblock_codes[1], 30u);
+    EXPECT_EQ(build_ieee_ofdma_ru_plan(wifi::WifiBandwidth::Bw160, 996, 0, false).subblock_codes[1], 115u);
+    const auto he_pe = wifi::detail::decode_hesiga_bits(
+        wifi::detail::encode_hesiga_su_bits(wifi::WifiBandwidth::Bw20, 7, 1, 0, true, false, 4, 2, true), false);
+    EXPECT_TRUE(he_pe.valid && he_pe.pe_disambig);
+    const std::size_t n_no_pe = wifi::detail::recover_ppdu_num_data_syms(
+        wifi::WifiStandard::Dot11ax, 25, 1, false, false, 0, 0, false, 2);
+    const std::size_t n_with_pe = wifi::detail::recover_ppdu_num_data_syms(
+        wifi::WifiStandard::Dot11ax, 25, 1, false, true, 0, 0, false, 2);
+    EXPECT_EQ(n_with_pe + 1, n_no_pe);
+    EXPECT_EQ(wifi::detail::ht_vht_subband_gamma(wifi::WifiStandard::Dot11ac, wifi::WifiBandwidth::Bw40, 10),
+              astrolabe::ComplexF(0.0f, 1.0f));
+}
+
 TEST(SpecTruthTablesTest, WifiAnnexFQcLdpcAllTwelveMatricesAndLteTurboTbccRvs) {
     using namespace astrolabe::standards;
 
@@ -330,6 +364,33 @@ TEST(SpecTruthTablesTest, WifiAnnexFQcLdpcAllTwelveMatricesAndLteTurboTbccRvs) {
     auto sdec = lte::lte_turbo_decode_segmented_tb(sllr, seg_tb.size(), 0, 6);
     ASSERT_TRUE(sdec.has_value() && sdec->crc_pass);
     EXPECT_EQ(sdec->payload_bits, seg_tb);
+}
+
+TEST(SpecTruthTablesTest, BluetoothClassicHec8InitAndAirBitOrder) {
+    using namespace astrolabe::standards;
+
+    // Bluetooth Core v5.4 Vol 2 Part B §7.1.1 HEC-8: LFSR initializes with UAP (LSB at pos 0)
+    // and shifts out MSB-first (bit-reversed into LSB-first transmission order). Verify both
+    // all-zero header (0xE7) and a non-palindromic non-zero header (LFSR 0x2C -> air 0x34).
+    auto ref_hec8 = [](const std::array<std::uint8_t, 10>& hdr, std::uint8_t uap) {
+        std::uint8_t lfsr = uap;
+        for (std::uint8_t b : hdr) {
+            const std::uint8_t fb = static_cast<std::uint8_t>(((lfsr >> 7) ^ b) & 1u);
+            lfsr = static_cast<std::uint8_t>((lfsr << 1) & 0xFFu);
+            if (fb) lfsr ^= 0xA7u;
+        }
+        std::uint8_t rev = 0;
+        for (int i = 0; i < 8; ++i) rev |= static_cast<std::uint8_t>(((lfsr >> (7 - i)) & 1u) << i);
+        return std::pair{lfsr, rev};
+    };
+    const std::array<std::uint8_t, 10> zero_hdr{};
+    EXPECT_EQ(bt_detail::compute_bt_hec8(zero_hdr, 0x47u), ref_hec8(zero_hdr, 0x47u).second);
+    const std::array<std::uint8_t, 10> non_pal_hdr{1, 0, 0, 0, 1, 0, 0, 1, 1, 1};
+    const auto [raw_lfsr, air_hec] = ref_hec8(non_pal_hdr, 0x47u);
+    EXPECT_EQ(raw_lfsr, 0x2Cu);
+    EXPECT_EQ(air_hec, 0x34u);
+    EXPECT_NE(raw_lfsr, air_hec);
+    EXPECT_EQ(bt_detail::compute_bt_hec8(non_pal_hdr, 0x47u), air_hec);
 }
 
 } // namespace

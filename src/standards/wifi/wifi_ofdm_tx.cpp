@@ -113,15 +113,16 @@ struct EncodedTxSigHeaders {
             ampdu_std ? rm.num_data_syms : std::max<std::size_t>(4, rm.num_data_syms);
     } else {
         const std::size_t tail_pos = info_bits.size();
-        info_bits.insert(info_bits.end(), 6, 0u);
-        scramble_ofdm_bits(info_bits, cfg.scrambler_seed);
-        // IEEE Std 802.11-2020 §17.3.5.3: replace the 6 scrambled tail bits with unscrambled zeros
-        // so the K=7 BCC encoder deterministically returns to state 0 at PSDU end.
-        std::fill_n(info_bits.begin() + static_cast<std::ptrdiff_t>(tail_pos), 6, std::uint8_t{0});
-        coded_bits = bcc_encode(info_bits, cfg.mcs_spec.rate);
+        const std::size_t n_dbps = compute_tx_ndbps(cfg);
         const std::size_t min_bcc_syms = ampdu_std ? (cfg.is_he_eht ? 4 : 8) : 4;
         out_num_data_syms =
-            std::max<std::size_t>(min_bcc_syms, (coded_bits.size() + n_cbps - 1) / n_cbps);
+            std::max<std::size_t>(min_bcc_syms, (tail_pos + 6 + n_dbps - 1) / n_dbps);
+        // IEEE Std 802.11-2020 §17.3.5.3 / §19.3.11.2 / §21.3.10.2: append PAD zero bits
+        // before scrambling, zero the 6 tail bits after scrambling, then BCC-encode.
+        info_bits.resize(out_num_data_syms * n_dbps, 0u);
+        scramble_ofdm_bits(info_bits, cfg.scrambler_seed);
+        std::fill_n(info_bits.begin() + static_cast<std::ptrdiff_t>(tail_pos), 6, std::uint8_t{0});
+        coded_bits = bcc_encode(info_bits, cfg.mcs_spec.rate);
     }
 
     const std::size_t target_coded_bits = out_num_data_syms * n_cbps;
@@ -201,12 +202,14 @@ void populate_he_tx_sigs(const OfdmTxConfig& cfg,
     return sigs;
 }
 
-[[nodiscard]] std::vector<ComplexF> precompute_stream_csd_phasors(std::span<const int> tones,
+[[nodiscard]] std::vector<ComplexF> precompute_stream_csd_phasors(WifiStandard std,
+                                                                  WifiBandwidth bw,
+                                                                  std::span<const int> tones,
                                                                   double csd_ns,
                                                                   double scs_hz) {
     std::vector<ComplexF> out(tones.size());
     for (std::size_t i = 0; i < tones.size(); ++i) {
-        out[i] = apply_csd_tone(ComplexF{1.0f, 0.0f}, tones[i], csd_ns, scs_hz);
+        out[i] = apply_csd_tone(ht_vht_subband_gamma(std, bw, tones[i]), tones[i], csd_ns, scs_hz);
     }
     return out;
 }
@@ -309,10 +312,10 @@ void populate_data_symbol_bins(const OfdmTxConfig& cfg,
     const std::size_t pilot_sym_offset =
         (cfg.std == WifiStandard::Dot11ag) ? 1
                                            : (cfg.std == WifiStandard::Dot11n ? 3 : (4 + pilot_extra));
-    const auto data_csd = precompute_stream_csd_phasors(cfg.layout.data_indices, csd_ns,
-                                                        cfg.layout.subcarrier_spacing_hz);
-    const auto pilot_csd = precompute_stream_csd_phasors(cfg.layout.pilot_indices, csd_ns,
-                                                         cfg.layout.subcarrier_spacing_hz);
+    const auto data_csd = precompute_stream_csd_phasors(
+        cfg.std, cfg.bw, cfg.layout.data_indices, csd_ns, cfg.layout.subcarrier_spacing_hz);
+    const auto pilot_csd = precompute_stream_csd_phasors(
+        cfg.std, cfg.bw, cfg.layout.pilot_indices, csd_ns, cfg.layout.subcarrier_spacing_hz);
 
     std::vector<ComplexF> bins(cfg.n_fft_data);
     std::vector<ComplexF> td_scratch(cfg.n_fft_data);

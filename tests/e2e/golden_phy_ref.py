@@ -152,7 +152,7 @@ ZIGBEE_PN32_TABLE = [
 def synth_zigbee_oqpsk_16msps(num_syms: int = 28) -> list[complex]:
     sps_2tc = 16  # 16 MSps -> Tc = 0.5 us = 8 samples, 2*Tc = 16 samples
     iq = [0.0 + 0.0j] * (num_syms * 16 * sps_2tc + 48)
-    # 8-symbol preamble of symbol 0 + SFD (0xA7 -> 7, 10) + payload symbols 0..3
+    # 8-symbol preamble of symbol 0 + payload symbols 1,2,3,0...
     seq_syms = [0] * 8 + [1, 2, 3, 0] * ((num_syms - 8) // 4 + 1)
     for sym_i in range(num_syms):
         chips = [1.0 if c == "1" else -1.0 for c in ZIGBEE_PN32_TABLE[seq_syms[sym_i] % 4]]
@@ -198,8 +198,8 @@ def bt_classic_crc16(bits: Sequence[int], uap: int = 0x47) -> int:
     return reg
 
 def bt_hec8(hdr10: Sequence[int], uap: int = 0x47) -> int:
-    # Core v5.4 Vol 2 Part B §7.1.1 Fig 7.1: g(D) = D^8+D^7+D^5+D^2+D+1, shifted out MSB-first
-    reg = sum(((uap >> i) & 1) << (7 - i) for i in range(8))
+    # Core v5.4 Vol 2 Part B §7.1.1 Fig 7.1: g(D) = D^8+D^7+D^5+D^2+D+1, UAP0 -> pos 0, UAP7 -> pos 7
+    reg = uap & 0xFF
     for b in hdr10:
         fb = ((reg >> 7) & 1) ^ (b & 1)
         reg = ((reg << 1) & 0xFF) ^ (0xA7 if fb else 0)
@@ -282,7 +282,7 @@ def synth_bt_br_gfsk() -> list[complex]:
 def synth_bt_edr(is_edr3: bool = False) -> list[complex]:
     sps = 8
     fs_hz = 8.0e6
-    gfsk_hdr = modulate_gfsk_ref(_bt_classic_header_bits(0x08 if is_edr3 else 0x04), 1.0e6, fs_hz, 0.32)
+    gfsk_hdr = modulate_gfsk_ref(_bt_classic_header_bits(0x08 if is_edr3 else 0x0A), 1.0e6, fs_hz, 0.32)
     pay_len = 60
     d_bits = _bits_lsb(0x0006 | (pay_len << 3), 16)
     lfsr = 0x1FF
@@ -355,8 +355,8 @@ def synth_wifi_11b_1m_or_2m(rate_mbps: int = 1, psdu_len: int = 64) -> list[comp
     for byte in psdu:
         bits += _bits_lsb(byte, 8)
 
-    # IEEE 802.11 §16.2.4 scrambler x^7 + x^4 + 1
-    scr_reg = 0x6C
+    # IEEE 802.11 §16.2.4 Fig 16-7 scrambler x^7 + x^4 + 1 (initial state 0x6C loaded [Z1..Z7] = 0x1B)
+    scr_reg = 0x1B
     scr_bits: list[int] = []
     for b in bits:
         out_b = (b ^ ((scr_reg >> 3) & 1) ^ ((scr_reg >> 6) & 1)) & 1

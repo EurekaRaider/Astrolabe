@@ -228,6 +228,51 @@ struct CandidateBwProbe {
     return true;
 }
 
+[[nodiscard]] Result<std::size_t> find_lltf_start_subband_noncoherent(
+    std::span<const ComplexF> v_spec,
+    std::size_t pre_len,
+    std::size_t n_fft,
+    int n_sb,
+    std::size_t search_lo,
+    std::size_t search_hi,
+    dsp::IFftBackend& fft) {
+    if (n_sb <= 1) {
+        auto lltf_ref = build_lltf_single_symbol(n_fft, 1, 0.0, fft);
+        if (!lltf_ref) return std::unexpected(lltf_ref.error());
+        return find_lltf_start_fft_xcorr_precomputed(v_spec, pre_len, *lltf_ref,
+                                                     search_lo, search_hi, fft);
+    }
+    const std::size_t m = v_spec.size();
+    if (n_fft == 0 || pre_len < 2 * n_fft || m < pre_len + n_fft) return search_lo;
+    const std::size_t max_pos = std::min(search_hi, pre_len - 2 * n_fft);
+    if (max_pos < search_lo) return search_lo;
+
+    // Accumulate |corr_sb| noncoherently across 20 MHz subbands so narrower PPDUs inside a wider
+    // locked BW hint never suffer inter-subband rotation cancellation or late-lag ISI bias.
+    std::vector<double> score(max_pos - search_lo + 1, 0.0);
+    std::vector<ComplexF> fd(n_fft), td(n_fft), r_pad(m), r_spec(m), corr(m);
+    for (int sb = 0; sb < n_sb; ++sb) {
+        std::fill(fd.begin(), fd.end(), ComplexF{0.0f, 0.0f});
+        const int ck = (2 * sb - (n_sb - 1)) * 32;
+        for (int k20 = -26; k20 <= 26; ++k20) {
+            const float v = ieee_lltf_20m_tone(k20);
+            if (v != 0.0f) fd[sc_to_fft_bin(ck + k20, n_fft)] = ComplexF{v, 0.0f};
+        }
+        if (auto r = fft.inverse(fd, td); !r) return std::unexpected(r.error());
+        std::fill(r_pad.begin(), r_pad.end(), ComplexF{0.0f, 0.0f});
+        std::copy(td.begin(), td.end(), r_pad.begin());
+        if (auto r = fft.forward(r_pad, r_spec); !r) return std::unexpected(r.error());
+        for (std::size_t i = 0; i < m; ++i) r_spec[i] = v_spec[i] * std::conj(r_spec[i]);
+        if (auto r = fft.inverse(r_spec, corr); !r) return std::unexpected(r.error());
+        for (std::size_t pos = search_lo; pos <= max_pos; ++pos) {
+            score[pos - search_lo] += static_cast<double>(std::abs(corr[pos])) +
+                                      static_cast<double>(std::abs(corr[pos + n_fft]));
+        }
+    }
+    const auto best_it = std::max_element(score.begin(), score.end());
+    return search_lo + static_cast<std::size_t>(best_it - score.begin());
+}
+
 [[nodiscard]] Result<CandidateBwProbe> probe_candidate_subbands(const CalibratedIqBurst& burst,
                                                                 const SyncAndLsigState& base_st,
                                                                 std::span<const ComplexF> v0_spec,
@@ -240,14 +285,13 @@ struct CandidateBwProbe {
                                                                 dsp::IFftBackend& fft) {
     CandidateBwProbe cand;
     cand.n_sb = n_sb;
-    auto lltf_ref = build_lltf_single_symbol(n_fft, n_sb, 0.0, fft);
-    if (!lltf_ref) return std::unexpected(lltf_ref.error());
-
     const std::size_t expected_lltf1 = 3 * n_fft;
     const std::size_t search_lo = (expected_lltf1 > n_fft) ? (expected_lltf1 - n_fft) : 0;
     const std::size_t search_hi = std::min(base_st.pkt_len - 2 * n_fft, expected_lltf1 + n_fft);
-    cand.lltf1_start = find_lltf_start_fft_xcorr_precomputed(v0_spec, v0_pre_len, *lltf_ref,
-                                                             search_lo, search_hi, fft);
+    auto lltf_start = find_lltf_start_subband_noncoherent(v0_spec, v0_pre_len, n_fft, n_sb,
+                                                          search_lo, search_hi, fft);
+    if (!lltf_start) return std::unexpected(lltf_start.error());
+    cand.lltf1_start = *lltf_start;
 
     const std::size_t sym_len_long = n_fft + (n_fft / 4);
     const std::size_t candidate_lsig = cand.lltf1_start + 2 * n_fft;

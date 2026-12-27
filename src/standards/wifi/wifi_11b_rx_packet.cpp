@@ -277,12 +277,14 @@ void demodulate_11b_cck_payload(std::span<const ComplexF> data_chips,
     const std::size_t chk_hi = m_end - 15;
     const std::size_t chk_lo = (chk_hi > 14) ? (chk_hi - 14) : 8;
     if (chk_hi <= chk_lo) return false;
+    const std::size_t span = chk_hi - chk_lo;
+    if (span < 6) return false;
     std::size_t sync_matches = 0;
     const std::uint8_t expected = is_short ? 0u : 1u;
     for (std::size_t i = chk_lo; i < chk_hi; ++i) {
         if (descr[i] == expected) ++sync_matches;
     }
-    return sync_matches + 3 >= (chk_hi - chk_lo);
+    return sync_matches * 4 >= span * 3;
 }
 
 } // namespace

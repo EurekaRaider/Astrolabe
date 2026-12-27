@@ -125,6 +125,12 @@ Result<OfdmLayout> build_he_eht_ofdm_layout(WifiStandard std,
         return make_error(ErrorCode::InvalidArgument, "Full-bandwidth RU alias requires ru_index == 0");
     }
     if (ru_tones > 0 && !is_full_bw_ru_alias) {
+        if (std == WifiStandard::Dot11be && bw >= WifiBandwidth::Bw80 && ru_tones == 26 &&
+            (ru_index % 37) == 18) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "IEEE 802.11be EHT OFDMA does not support standalone 80 MHz "
+                              "center 26-tone RU");
+        }
         if (!populate_ieee_partial_ru_layout(l, bw, ru_tones, ru_index)) {
             return make_error(ErrorCode::InvalidArgument,
                               "Invalid partial RU tone count or index for selected Wi-Fi bandwidth");

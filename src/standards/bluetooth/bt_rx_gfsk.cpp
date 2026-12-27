@@ -187,6 +187,32 @@ struct GfskFrameSync {
     return fs;
 }
 
+// Bluetooth LE RF-PHY.TS §4.5.6: for LE Coded PHY, initial drift |f_0 - f_3| is measured
+// across the 80-symbol preamble's 16-symbol blocks [16..32) and [64..80) (48 us apart).
+[[nodiscard]] std::optional<CodedPreambleFreqs> compute_coded_preamble_freqs(
+    BtMode mode,
+    std::span<const double> sym_freq_hz,
+    std::span<const std::uint8_t> bits,
+    std::size_t pkt_off,
+    std::size_t sps,
+    double sym_rate_hz,
+    double delta_f1_avg_hz) {
+    if ((mode != BtMode::BleCodedS2 && mode != BtMode::BleCodedS8) ||
+        pkt_off + 80 > sym_freq_hz.size()) {
+        return std::nullopt;
+    }
+    const std::size_t pre_len = std::min<std::size_t>(sym_freq_hz.size() - pkt_off, 81);
+    const auto pre_res = compute_gfsk_freq_residuals(
+        mode, sym_freq_hz.subspan(pkt_off, pre_len), bits.subspan(pkt_off, pre_len),
+        sps, sym_rate_hz, delta_f1_avg_hz);
+    double f0_sum = 0.0, f3_sum = 0.0;
+    for (std::size_t k = 0; k < 16; ++k) {
+        f0_sum += pre_res[16 + k];
+        f3_sum += pre_res[64 + k];
+    }
+    return CodedPreambleFreqs{f0_sum / 16.0, f3_sum / 16.0};
+}
+
 } // namespace
 
 Result<MeasurementResult> analyze_bt_gfsk(BtMode mode,
@@ -236,10 +262,14 @@ Result<MeasurementResult> analyze_bt_gfsk(BtMode mode,
     const std::size_t drift_hi =
         (fsync.framed && mode != BtMode::Br) ? std::max(drift_lo, std::min(fsync.pay_hi, n_syms))
                                              : n_syms;
+    const auto coded_pre =
+        fsync.framed ? compute_coded_preamble_freqs(mode, sym_freq_hz, bits, fsync.pkt_off, sps,
+                                                    sym_rate_hz, dev.delta_f1_avg_hz)
+                     : std::nullopt;
     const auto drift = compute_gfsk_drift_metrics(
         mode, std::span<const double>(sym_freq_hz).subspan(drift_lo, drift_hi - drift_lo),
         std::span<const std::uint8_t>(bits).subspan(drift_lo, drift_hi - drift_lo), sps,
-        sym_rate_hz, dev.delta_f1_avg_hz, fsync.icft_hz, fsync.framed);
+        sym_rate_hz, dev.delta_f1_avg_hz, fsync.icft_hz, fsync.framed, coded_pre);
 
     int decoded_coding_scheme = 0;
     if (mode == BtMode::BleCodedS2 || mode == BtMode::BleCodedS8) {

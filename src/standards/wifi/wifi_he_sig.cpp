@@ -23,6 +23,12 @@ struct HeUserSlotRef {
 DecodedHeSigA decode_hesiga_mu(std::span<const std::uint8_t> bits52) noexcept {
     DecodedHeSigA out;
     out.is_mu = true;
+    // Reject unsupported HE-MU modes: SIG-B MCS != 0 (B1..B3), SIG-B DCM (B4),
+    // SIG-B Compression (B22), Doppler (B25), or STBC (B38).
+    if (((bits52[1] | bits52[2] | bits52[3] | bits52[4] |
+          bits52[22] | bits52[25] | bits52[38]) & 1u) != 0u) {
+        return out;
+    }
     const int bw_code = (bits52[15] & 1u) | ((bits52[16] & 1u) << 1) | ((bits52[17] & 1u) << 2);
     if (bw_code > 3) return out;
     out.bw = kHeBws[static_cast<std::size_t>(bw_code)];
@@ -45,6 +51,7 @@ DecodedHeSigA decode_hesiga_mu(std::span<const std::uint8_t> bits52) noexcept {
 
     out.ldpc_extra_sym = (bits52[37] != 0);
     out.pre_fec_factor = decode_pre_fec_code((bits52[39] & 1u) | ((bits52[40] & 1u) << 1));
+    out.pe_disambig = (bits52[41] != 0);
     out.valid = true;
     return out;
 }
@@ -58,6 +65,8 @@ DecodedHeSigA decode_hesiga_su(std::span<const std::uint8_t> bits52) noexcept {
 
     const int gi_ltf = (bits52[21] & 1u) | ((bits52[22] & 1u) << 1);
     const bool is_4x_08 = (gi_ltf == 3 && bits52[7] != 0 && bits52[35] != 0);
+    // Reject reserved DCM=1&&STBC=1 (gi_ltf != 3), unsupported standalone DCM/STBC, and Doppler (B41).
+    if (((bits52[7] != 0 || bits52[35] != 0) && !is_4x_08) || bits52[41] != 0) return out;
     if (gi_ltf == 0) { out.gi_code = 0; out.ltf_mult = 1; }
     else if (gi_ltf == 1) { out.gi_code = 0; out.ltf_mult = 2; }
     else if (gi_ltf == 2) { out.gi_code = 1; out.ltf_mult = 2; }
@@ -70,6 +79,7 @@ DecodedHeSigA decode_hesiga_su(std::span<const std::uint8_t> bits52) noexcept {
     out.ldpc = (bits52[33] != 0);
     out.ldpc_extra_sym = (bits52[34] != 0);
     out.pre_fec_factor = decode_pre_fec_code((bits52[37] & 1u) | ((bits52[38] & 1u) << 1));
+    out.pe_disambig = (bits52[39] != 0);
     out.valid = (out.mcs <= 11 && out.n_sts >= 1 && out.n_sts <= 4);
     return out;
 }
@@ -189,6 +199,7 @@ bool try_extract_active_he_user(WifiBandwidth bw,
             ((users[u][11] & 1u) | ((users[u][12] & 1u) << 1) | ((users[u][13] & 1u) << 2)) + 1);
         found.mcs = (users[u][15] & 1u) | ((users[u][16] & 1u) << 1) |
                     ((users[u][17] & 1u) << 2) | ((users[u][18] & 1u) << 3);
+        if ((users[u][19] & 1u) != 0u) return false; // Unsupported HE-MU User DCM.
         found.ldpc = (users[u][20] != 0);
         found.valid = (found.mcs <= 11 && found.n_sts >= 1 && found.n_sts <= 4);
     }
@@ -204,14 +215,16 @@ std::vector<std::uint8_t> encode_hesiga_su_bits(WifiBandwidth bw,
                                                 bool ldpc,
                                                 bool ldpc_extra_sym,
                                                 int pre_fec_factor,
-                                                int ltf_mult) {
+                                                int ltf_mult,
+                                                bool pe_disambig) {
+    // IEEE Std 802.11ax-2021 Table 27-18 (HE SU PPDU HE-SIG-A; DCM=0, STBC=0):
+    // gi_ltf = 0 (1x+0.8), 1 (2x+0.8), 2 (2x+1.6), 3 (4x+3.2).
     std::vector<std::uint8_t> bits(42, 0);
     const int bw_code = encode_he_bw(bw);
     const std::size_t nsts_f = std::clamp<std::size_t>(n_sts, 1, 4) - 1;
-    const bool is_4x_08 = (ltf_mult == 4 && gi_code == 0);
     int gi_ltf = 2;
     if (gi_code == 0) {
-        gi_ltf = (ltf_mult == 1) ? 0 : (is_4x_08 ? 3 : 1);
+        gi_ltf = (ltf_mult == 1) ? 0 : 1;
     } else if (gi_code == 1) {
         gi_ltf = 2;
     } else {
@@ -222,7 +235,7 @@ std::vector<std::uint8_t> encode_hesiga_su_bits(WifiBandwidth bw,
     bits[1] = 1u;
     bits[2] = 0u;
     for (int i = 0; i < 4; ++i) bits[static_cast<std::size_t>(3 + i)] = (mcs >> i) & 1u;
-    bits[7] = is_4x_08 ? 1u : 0u;
+    bits[7] = 0u;
     bits[8] = 1u;
     bits[14] = 1u;
     for (int i = 0; i < 4; ++i) bits[static_cast<std::size_t>(15 + i)] = 1u;
@@ -235,10 +248,11 @@ std::vector<std::uint8_t> encode_hesiga_su_bits(WifiBandwidth bw,
     for (int i = 0; i < 7; ++i) bits[static_cast<std::size_t>(26 + i)] = 1u;
     bits[33] = ldpc ? 1u : 0u;
     bits[34] = (ldpc && ldpc_extra_sym) ? 1u : 0u;
-    bits[35] = is_4x_08 ? 1u : 0u;
+    bits[35] = 0u;
     const int pf_code = encode_pre_fec_code(pre_fec_factor);
     bits[37] = pf_code & 1u;
     bits[38] = (pf_code >> 1) & 1u;
+    bits[39] = pe_disambig ? 1u : 0u;
     bits[40] = 1u;
     append_crc4_and_tail(bits, 42);
     return bits;
@@ -250,7 +264,8 @@ std::vector<std::uint8_t> encode_hesiga_mu_bits(WifiBandwidth bw,
                                                 std::size_t num_sigb_syms,
                                                 bool ldpc_extra_sym,
                                                 int pre_fec_factor,
-                                                int ltf_mult) {
+                                                int ltf_mult,
+                                                bool pe_disambig) {
     std::vector<std::uint8_t> bits(42, 0);
     bits[5] = 1u;
     for (int i = 0; i < 4; ++i) bits[static_cast<std::size_t>(11 + i)] = 1u;
@@ -274,6 +289,7 @@ std::vector<std::uint8_t> encode_hesiga_mu_bits(WifiBandwidth bw,
     const int pf_code = encode_pre_fec_code(pre_fec_factor);
     bits[39] = pf_code & 1u;
     bits[40] = (pf_code >> 1) & 1u;
+    bits[41] = pe_disambig ? 1u : 0u;
     append_crc4_and_tail(bits, 42);
     return bits;
 }
@@ -312,7 +328,14 @@ std::vector<std::uint8_t> encode_hesigb_coded_bits(WifiBandwidth bw,
                                                    int ru_tones,
                                                    int ru_index,
                                                    std::size_t& out_num_syms) {
-    const auto plan = build_ieee_ofdma_ru_plan(bw, ru_tones, ru_index, false);
+    if (bw >= WifiBandwidth::Bw160 && (ru_tones <= 0 || ru_tones == 1992)) {
+        out_num_syms = 0;
+        return {};
+    }
+    const int eff_ru_tones =
+        (ru_tones > 0) ? ru_tones
+                       : (bw == WifiBandwidth::Bw20 ? 242 : (bw == WifiBandwidth::Bw40 ? 484 : 996));
+    const auto plan = build_ieee_ofdma_ru_plan(bw, eff_ru_tones, ru_index, false);
     const std::size_t n_sub20 = plan.subblock_codes.size();
     const std::size_t n_ccs = (bw >= WifiBandwidth::Bw40) ? 2u : 1u;
 

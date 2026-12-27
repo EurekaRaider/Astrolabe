@@ -225,7 +225,8 @@ Result<MeasurementResult> WifiModule::evaluate_stitched_mask(
     }
     auto std_res = resolve_wifi_std_from_params(params, wifi::WifiStandard::Dot11ac);
     if (!std_res) return std::unexpected(std_res.error());
-    const wifi::WifiStandard std = *std_res;
+    const wifi::WifiStandard std =
+        (*std_res == wifi::WifiStandard::Auto) ? wifi::WifiStandard::Dot11ac : *std_res;
 
     int bw_mhz = (std == wifi::WifiStandard::Dot11b || std == wifi::WifiStandard::Dot11ag ||
                   std == wifi::WifiStandard::Dot11n)
@@ -239,6 +240,13 @@ Result<MeasurementResult> WifiModule::evaluate_stitched_mask(
     }
     auto bw_res = wifi::parse_wifi_bandwidth(bw_mhz);
     if (!bw_res) return std::unexpected(bw_res.error());
+    if (std == wifi::WifiStandard::Dot11b) {
+        if (*bw_res != wifi::WifiBandwidth::Bw20) {
+            return make_error(ErrorCode::InvalidArgument, "802.11b spectral mask only supports 20 MHz");
+        }
+    } else if (auto lr = wifi::get_ofdm_layout(std, *bw_res); !lr) {
+        return std::unexpected(lr.error());
+    }
 
     const auto eval = wifi::evaluate_wifi_spectral_mask(trace, center_freq_hz, std, *bw_res);
     MeasurementResult res;

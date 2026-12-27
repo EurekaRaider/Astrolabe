@@ -202,7 +202,7 @@ TEST(WifiSigHeaderCodecsTest, IndependentDualCcHeSigBAndEhtSigOfdma) {
         };
         std::size_t n_syms = 0;
         const auto packed = pack_dual_cc_sig52_symbols(
-            build_cc(0u, 9, test_sub1 ? -1 : 3), build_cc(16u, 5, test_sub1 ? 3 : -1), n_syms);
+            build_cc(0u, 9, test_sub1 ? -1 : 3), build_cc(15u, 5, test_sub1 ? 3 : -1), n_syms);
         const auto sigb = decode_hesigb_coded_bits(WifiBandwidth::Bw40, packed);
         ASSERT_TRUE(sigb.valid);
         EXPECT_EQ(sigb.mcs, 9);
@@ -457,15 +457,36 @@ TEST(WifiAuditRegressionTest, DeclarativeScpiRulesAndBccPolyRoundtrip) {
     auto m20 = mod->evaluate_stitched_mask(r20->spectrum, 5.18e9, {{"mode", "11ag"}});
     ASSERT_TRUE(m20.has_value());
     EXPECT_TRUE(m20->pass);
+}
 
-    // 802.11b 1000-chip RMS EVM (§16.3.7.8): isolated single-sample impulse passes when 1000-chip RMS <= 35%
+TEST(WifiAuditRegressionTest, Dot11bPeakEvmPreambleAndStdMismatch) {
+    auto mod = create_wifi_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
     auto wf11b = gen->generate({{"std", "11b"}, {"rate", "11"}, {"len", "256"}, {"srate", "22e6"}});
     ASSERT_TRUE(wf11b.has_value());
-    auto b11b = make_wifi_burst(*wf11b, -10.0, 0.0, 2.412e9);
-    b11b.samples[b11b.samples.size() / 2] *= 1.85f;
-    auto r11b = demod->analyze(b11b, {{"mode", "11b"}});
-    ASSERT_TRUE(r11b.has_value());
-    EXPECT_TRUE(r11b->pass);
+    auto b11b_clean = make_wifi_burst(*wf11b, -10.0, 0.0, 2.412e9);
+    auto r11b_ok = demod->analyze(b11b_clean, {{"mode", "11b"}, {"preamble", "long"}});
+    ASSERT_TRUE(r11b_ok.has_value());
+    EXPECT_TRUE(r11b_ok->pass);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r11b_ok, "EVM_PEAK_PCT"), 35.0);
+    auto r11b_wrong_pre = demod->analyze(b11b_clean, {{"mode", "11b"}, {"preamble", "short"}});
+    ASSERT_TRUE(r11b_wrong_pre.has_value());
+    EXPECT_FALSE(r11b_wrong_pre->pass);
+    auto b11b_spike = b11b_clean;
+    b11b_spike.samples[b11b_spike.samples.size() / 2] *= 2.2f;
+    auto r11b_fail = demod->analyze(b11b_spike, {{"mode", "11b"}});
+    ASSERT_TRUE(r11b_fail.has_value());
+    EXPECT_FALSE(r11b_fail->pass);
+    EXPECT_GT(ASTROLABE_EXPECT_METRIC(r11b_fail, "EVM_PEAK_PCT"), 35.0);
+
+    auto wf80 = gen->generate({{"std", "11ac"}, {"bw", "80"}, {"mcs", "7"}, {"len", "256"}});
+    ASSERT_TRUE(wf80.has_value());
+    EXPECT_FALSE(demod->analyze(make_wifi_burst(*wf80, -10.0, 0.0), {{"mode", "11ax"}}).has_value());
+    auto r80 = demod->analyze(make_wifi_burst(*wf80, -10.0, 0.0), {{"mode", "11ac"}});
+    ASSERT_TRUE(r80.has_value());
+    EXPECT_FALSE(mod->evaluate_stitched_mask(r80->spectrum, 5.18e9, {{"mode", "11ag"}, {"bw", "80"}}).has_value());
+    EXPECT_FALSE(mod->evaluate_stitched_mask(r80->spectrum, 5.18e9, {{"mode", "11n"}, {"bw", "80"}}).has_value());
 }
 
 } // namespace

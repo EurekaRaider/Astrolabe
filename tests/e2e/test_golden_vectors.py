@@ -224,7 +224,7 @@ def run_direction_b_wavegen_to_python_rx(wavegen_bin: str, tmpdir: str) -> None:
                  1, 1, 1, 1, 0, 1, -1, -1, 1, 1, -1, 1, -1, 1, -1, -1, -1, -1, -1, 1, 1,
                  -1, -1, 1, -1, 1, -1, 1, 1, 1, 1]
     lltf20 = {k: v for k, v in zip(range(-26, 27), lltf_vals) if k != 0}
-    gamma160 = [1.0, -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]
+    gamma160 = [1.0, -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0]
     for bw, std, n_fft, expected_g in [(160, "11ac", 512, gamma160), (320, "11be", 1024, gamma160 + [-g for g in gamma160])]:
         _, iq = _gen_wave(wavegen_bin, tmpdir, f"wg_{std}_{bw}", "wifi", f"std={std};bw={bw};mcs=0;len=64;idle_us=0")
         spec = ref.fft_radix2(iq[3 * n_fft : 4 * n_fft], inverse=False)
@@ -345,32 +345,37 @@ def main() -> int:
     wavegen_bin = sys.argv[2]
     plugins_dir = sys.argv[3] if len(sys.argv) >= 4 else ""
 
-    scpi_port, hislip_port, web_port = alloc_free_ports(3)
+    scpi_port, hislip_port = alloc_free_ports(2)
     with tempfile.TemporaryDirectory(prefix="astrolabe_golden_") as tmpdir:
         cmd = [
             host_bin,
             "--device", "virtual:x410",
             "--port", str(scpi_port),
             "--hislip-port", str(hislip_port),
-            "--web-port", str(web_port),
+            "--web-port", "0",
             "--cal-db", os.path.join(tmpdir, "golden_cal.db"),
             "--loopback",
         ]
-        if plugins_dir and os.path.isdir(plugins_dir):
+        has_plugins = bool(plugins_dir and os.path.isdir(plugins_dir))
+        if has_plugins:
             cmd += ["--plugins-dir", plugins_dir]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        try:
-            with wait_connect(scpi_port, proc) as sock:
-                run_direction_a_python_tx_to_vsa(sock, tmpdir, bool(plugins_dir))
-            run_direction_b_wavegen_to_python_rx(wavegen_bin, tmpdir)
-            run_direction_c_hislip_wire_conformance(hislip_port)
-        finally:
-            proc.terminate()
+        stderr_path = os.path.join(tmpdir, "host_stderr.log")
+        with open(stderr_path, "wb") as err_f:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_f)
             try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=3)
+                with wait_connect(scpi_port, proc) as sock:
+                    run_direction_a_python_tx_to_vsa(sock, tmpdir, has_plugins)
+                run_direction_b_wavegen_to_python_rx(wavegen_bin, tmpdir)
+                with wait_connect(hislip_port, proc):
+                    pass
+                run_direction_c_hislip_wire_conformance(hislip_port)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
 
     print("[PASS] All bidirectional external golden-vector & HiSLIP wire checks passed!")
     return 0

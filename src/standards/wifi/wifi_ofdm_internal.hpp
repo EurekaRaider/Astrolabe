@@ -31,6 +31,9 @@ inline constexpr double kSubcarrierSpacingHz = 312.5e3; // 20 MHz / 64
                                          std::size_t n_sts = 1,
                                          std::size_t stream_idx = 0) noexcept;
 [[nodiscard]] ComplexF subband_rotation(int n_subbands, int sb_idx) noexcept;
+[[nodiscard]] ComplexF ht_vht_subband_gamma(WifiStandard std,
+                                            WifiBandwidth bw,
+                                            int k) noexcept;
 [[nodiscard]] ComplexF apply_csd_tone(ComplexF tone,
                                       int k,
                                       double csd_ns,
@@ -184,6 +187,7 @@ struct DecodedHeSigA {
     bool ldpc{true};
     bool ldpc_extra_sym{false};
     int pre_fec_factor{4}; // 1..4 per IEEE 802.11ax §27.3.12.5
+    bool pe_disambig{false};
     std::size_t num_sigb_syms{0};
 };
 
@@ -203,14 +207,16 @@ struct DecodedHeSigB {
                                                               bool ldpc,
                                                               bool ldpc_extra_sym = false,
                                                               int pre_fec_factor = 4,
-                                                              int ltf_mult = 2);
+                                                              int ltf_mult = 2,
+                                                              bool pe_disambig = false);
 [[nodiscard]] std::vector<std::uint8_t> encode_hesiga_mu_bits(WifiBandwidth bw,
                                                               std::size_t n_ltf,
                                                               int gi_code,
                                                               std::size_t num_sigb_syms,
                                                               bool ldpc_extra_sym = false,
                                                               int pre_fec_factor = 4,
-                                                              int ltf_mult = 2);
+                                                              int ltf_mult = 2,
+                                                              bool pe_disambig = false);
 [[nodiscard]] std::vector<std::uint8_t> encode_hesiga_tb_bits(WifiBandwidth bw);
 [[nodiscard]] DecodedHeSigA decode_hesiga_bits(std::span<const std::uint8_t> bits52,
                                                bool is_he_mu_lsig = false);
@@ -243,6 +249,7 @@ struct DecodedEhtSig {
     bool ldpc{true};
     bool ldpc_extra_sym{false};
     int pre_fec_factor{4};
+    bool pe_disambig{false};
     int ru_tones{0};
     int ru_index{0};
 };
@@ -261,7 +268,8 @@ struct DecodedEhtSig {
                                                                  std::size_t& out_num_syms,
                                                                  bool ldpc_extra_sym = false,
                                                                  int pre_fec_factor = 4,
-                                                                 int ltf_mult = 2);
+                                                                 int ltf_mult = 2,
+                                                                 bool pe_disambig = false);
 [[nodiscard]] DecodedEhtSig decode_ehtsig_coded_bits(WifiBandwidth bw,
                                                      std::span<const std::uint8_t> coded_bits,
                                                      std::uint8_t ppdu_type);

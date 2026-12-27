@@ -33,20 +33,29 @@ struct BtModeAlias {
     BtMode mode;
 };
 
-constexpr std::array<BtModeAlias, 22> kBtModeAliases{{
+constexpr std::array<BtModeAlias, 32> kBtModeAliases{{
     {"BR", BtMode::Br},
     {"DH1", BtMode::Br},
+    {"DH3", BtMode::Br},
     {"DH5", BtMode::Br},
     {"1M", BtMode::Br},
     {"GFSK", BtMode::Br},
     {"EDR2", BtMode::Edr2},
     {"EDR", BtMode::Edr2},
     {"2DH1", BtMode::Edr2},
+    {"2DH3", BtMode::Edr2},
     {"2DH5", BtMode::Edr2},
+    {"2-DH1", BtMode::Edr2},
+    {"2-DH3", BtMode::Edr2},
+    {"2-DH5", BtMode::Edr2},
     {"2M_EDR", BtMode::Edr2},
     {"EDR3", BtMode::Edr3},
     {"3DH1", BtMode::Edr3},
+    {"3DH3", BtMode::Edr3},
     {"3DH5", BtMode::Edr3},
+    {"3-DH1", BtMode::Edr3},
+    {"3-DH3", BtMode::Edr3},
+    {"3-DH5", BtMode::Edr3},
     {"3M_EDR", BtMode::Edr3},
     {"BLE", BtMode::Ble1M},
     {"BLE1M", BtMode::Ble1M},
@@ -56,6 +65,7 @@ constexpr std::array<BtModeAlias, 22> kBtModeAliases{{
     {"BLE_CODED_S2", BtMode::BleCodedS2},
     {"CODEDS2", BtMode::BleCodedS2},
     {"BLE_CODED_S8", BtMode::BleCodedS8},
+    {"CODEDS8", BtMode::BleCodedS8},
 }};
 
 class BtWaveformGenerator final : public IWaveformGenerator {
@@ -143,7 +153,6 @@ private:
 
 Result<BtMode> parse_bt_mode(std::string_view text) {
     const std::string up = to_upper(trim_view(text));
-    if (up == "CODEDS8") return BtMode::BleCodedS8;
     for (const auto& entry : kBtModeAliases) {
         if (up == entry.alias) return entry.mode;
     }

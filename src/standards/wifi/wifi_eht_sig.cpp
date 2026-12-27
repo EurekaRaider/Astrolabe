@@ -11,7 +11,6 @@ namespace {
 
 struct EhtUserSlotRef {
     int sb{-1};
-    int center_seg{-1};
     int sub_ru_tones{0};
     std::size_t slot{0};
 };
@@ -36,13 +35,15 @@ void apply_eht_common_hdr_fields(std::span<const std::uint8_t> common,
     out_ltf_ok = (out.n_ltf > 0);
     out.ldpc_extra_sym = (common[9] != 0);
     out.pre_fec_factor = decode_pre_fec_code((common[10] & 1u) | ((common[11] & 1u) << 1));
+    out.pe_disambig = (common[12] != 0);
 }
 
 void write_eht_common_hdr_bits(std::vector<std::uint8_t>& common,
                                int gi_ltf,
                                int ltf_code,
                                bool ldpc_extra,
-                               int pf_code) noexcept {
+                               int pf_code,
+                               bool pe_disambig) noexcept {
     for (int i = 0; i < 4; ++i) common[static_cast<std::size_t>(i)] = 1u;
     common[4] = gi_ltf & 1u;
     common[5] = (gi_ltf >> 1) & 1u;
@@ -50,6 +51,8 @@ void write_eht_common_hdr_bits(std::vector<std::uint8_t>& common,
     common[9] = ldpc_extra ? 1u : 0u;
     common[10] = pf_code & 1u;
     common[11] = (pf_code >> 1) & 1u;
+    common[12] = pe_disambig ? 1u : 0u;
+    for (int i = 13; i < 17; ++i) common[static_cast<std::size_t>(i)] = 1u;
 }
 
 std::vector<std::uint8_t> encode_ehtsig_ofdma_single_cc(
@@ -62,21 +65,25 @@ std::vector<std::uint8_t> encode_ehtsig_ofdma_single_cc(
     int gi_ltf,
     int ltf_code,
     bool ldpc_extra,
-    int pf_code) {
+    int pf_code,
+    bool pe_disambig) {
     const std::size_t n_sub20 = plan.subblock_codes.size();
     std::vector<std::size_t> cc_sbs;
     for (std::size_t sb = cc_idx; sb < n_sub20; sb += n_ccs) cc_sbs.push_back(sb);
+    // IEEE P802.11be Table 36-33: Block 1 carries 17-bit U-SIG Overflow + up to 2 RUAs (no C26);
+    // Block 2 (160/320 MHz) carries the remaining 2 (160M) or 6 (320M) RUAs.
+    (void)bw;
     std::vector<std::uint8_t> coded;
-    for (std::size_t g = 0; g < cc_sbs.size(); g += 4) {
-        const std::size_t take_sb = std::min<std::size_t>(4, cc_sbs.size() - g);
+    std::size_t g = 0;
+    while (g < cc_sbs.size()) {
         const bool has_hdr = (g == 0);
-        const bool has_c26 = (bw >= WifiBandwidth::Bw80);
-        const std::size_t hdr_len = has_hdr ? 14 : 0;
-        const std::size_t info_len = hdr_len + take_sb * 9 + (has_c26 ? 1 : 0);
+        const std::size_t take_sb = has_hdr ? std::min<std::size_t>(2u, cc_sbs.size())
+                                            : (cc_sbs.size() - g);
+        const std::size_t hdr_len = has_hdr ? 17u : 0u;
+        const std::size_t info_len = hdr_len + take_sb * 9;
         std::vector<std::uint8_t> common(info_len, 0);
         if (has_hdr) {
-            write_eht_common_hdr_bits(common, gi_ltf, ltf_code, ldpc_extra, pf_code);
-            common[13] = 1u;
+            write_eht_common_hdr_bits(common, gi_ltf, ltf_code, ldpc_extra, pf_code, pe_disambig);
         }
         for (std::size_t s = 0; s < take_sb; ++s) {
             const std::uint16_t code = plan.subblock_codes[cc_sbs[g + s]];
@@ -84,14 +91,10 @@ std::vector<std::uint8_t> encode_ehtsig_ofdma_single_cc(
                 common[hdr_len + s * 9 + static_cast<std::size_t>(b)] = (code >> b) & 1u;
             }
         }
-        if (has_c26) {
-            const std::size_t seg = (bw == WifiBandwidth::Bw80) ? 0u : (2 * (g / 4) + cc_idx);
-            common[hdr_len + take_sb * 9] =
-                (seg < plan.center26.size()) ? (plan.center26[seg] & 1u) : 0u;
-        }
         append_crc4_and_tail(common, info_len);
         const auto c = bcc_encode(common, WifiCodeRate::R1_2);
         coded.insert(coded.end(), c.begin(), c.end());
+        g += take_sb;
     }
     std::vector<std::vector<std::uint8_t>> cc_users;
     for (std::size_t u = 0; u < all_users.size(); ++u) {
@@ -111,6 +114,7 @@ std::vector<std::uint8_t> encode_ehtsig_ofdma_blocks(WifiBandwidth bw,
                                                      int ltf_code,
                                                      bool ldpc_extra,
                                                      int pf_code,
+                                                     bool pe_disambig,
                                                      std::size_t& out_num_syms) {
     const auto plan = build_ieee_ofdma_ru_plan(bw, ru_tones, ru_index, true);
     const std::size_t n_sub20 = plan.subblock_codes.size();
@@ -121,9 +125,6 @@ std::vector<std::uint8_t> encode_ehtsig_ofdma_blocks(WifiBandwidth bw,
     for (std::size_t s = 0; s < n_sub20; ++s) {
         const auto d = describe_subblock_code(plan.subblock_codes[s], true);
         for (std::size_t slot = 0; slot < d.n_users; ++slot) user_cc_owner.push_back(s % n_ccs);
-    }
-    for (std::size_t seg = 0; seg < n_sub20 / 4; ++seg) {
-        if (plan.center26[seg] != 0) user_cc_owner.push_back(seg % n_ccs);
     }
 
     std::vector<std::vector<std::uint8_t>> users(plan.total_users, std::vector<std::uint8_t>(22, 0));
@@ -139,14 +140,14 @@ std::vector<std::uint8_t> encode_ehtsig_ofdma_blocks(WifiBandwidth bw,
     }
 
     auto cc1 = encode_ehtsig_ofdma_single_cc(bw, plan, users, user_cc_owner, 0, n_ccs, gi_ltf,
-                                             ltf_code, ldpc_extra, pf_code);
+                                             ltf_code, ldpc_extra, pf_code, pe_disambig);
     if (n_ccs == 1) {
         out_num_syms = std::max<std::size_t>(1, (cc1.size() + 51) / 52);
         cc1.resize(out_num_syms * 52, 0u);
         return cc1;
     }
     const auto cc2 = encode_ehtsig_ofdma_single_cc(bw, plan, users, user_cc_owner, 1, n_ccs, gi_ltf,
-                                                   ltf_code, ldpc_extra, pf_code);
+                                                   ltf_code, ldpc_extra, pf_code, pe_disambig);
     return pack_dual_cc_sig52_symbols(cc1, cc2, out_num_syms);
 }
 
@@ -160,16 +161,16 @@ bool decode_ehtsig_ofdma_cc_common(WifiBandwidth bw,
     const auto n_sub20 = static_cast<std::size_t>(std::max(1, static_cast<int>(bw) / 20));
     std::vector<std::size_t> cc_sbs;
     for (std::size_t sb = cc_idx; sb < n_sub20; sb += n_ccs) cc_sbs.push_back(sb);
-    std::vector<std::uint16_t> sb_codes(cc_sbs.size(), 28u);
-    std::array<std::uint8_t, 4> c26{};
+    std::vector<std::uint16_t> sb_codes(cc_sbs.size(), 27u);
     std::size_t off = 0;
 
-    for (std::size_t g = 0; g < cc_sbs.size(); g += 4) {
-        const std::size_t take_sb = std::min<std::size_t>(4, cc_sbs.size() - g);
+    std::size_t g = 0;
+    while (g < cc_sbs.size()) {
         const bool has_hdr = (g == 0);
-        const bool has_c26 = (bw >= WifiBandwidth::Bw80);
-        const std::size_t hdr_len = has_hdr ? 14 : 0;
-        const std::size_t info_len = hdr_len + take_sb * 9 + (has_c26 ? 1 : 0);
+        const std::size_t take_sb = has_hdr ? std::min<std::size_t>(2u, cc_sbs.size())
+                                            : (cc_sbs.size() - g);
+        const std::size_t hdr_len = has_hdr ? 17u : 0u;
+        const std::size_t info_len = hdr_len + take_sb * 9;
         const std::size_t clen = (info_len + 10) * 2;
         if (off + clen > cc_coded.size()) return false;
         const auto common = bcc_viterbi_decode_r12(cc_coded.subspan(off, clen));
@@ -187,22 +188,16 @@ bool decode_ehtsig_ofdma_cc_common(WifiBandwidth bw,
             }
             sb_codes[g + s] = code;
         }
-        if (has_c26) {
-            const std::size_t seg = (bw == WifiBandwidth::Bw80) ? 0u : (2 * (g / 4) + cc_idx);
-            if (seg < c26.size()) c26[seg] = common[hdr_len + take_sb * 9] & 1u;
-        }
         off += clen;
+        g += take_sb;
     }
 
     out_slots.clear();
     for (std::size_t i = 0; i < cc_sbs.size(); ++i) {
         const auto d = describe_subblock_code(sb_codes[i], true);
         for (std::size_t slot = 0; slot < d.n_users; ++slot) {
-            out_slots.push_back(EhtUserSlotRef{static_cast<int>(cc_sbs[i]), -1, d.ru_tones, slot});
+            out_slots.push_back(EhtUserSlotRef{static_cast<int>(cc_sbs[i]), d.ru_tones, slot});
         }
-    }
-    for (std::size_t seg = cc_idx; seg < n_sub20 / 4; seg += n_ccs) {
-        if (c26[seg] != 0) out_slots.push_back(EhtUserSlotRef{-1, static_cast<int>(seg), 26, 0});
     }
     out_coded_off = off;
     return true;
@@ -220,11 +215,8 @@ bool try_extract_active_eht_user(WifiBandwidth bw,
         if (sta_id == kUnoccupiedStaId) continue;
 
         const auto& uref = user_slots[u];
-        if (uref.center_seg >= 0) {
-            out.ru_tones = 26;
-            out.ru_index = uref.center_seg * 37 + 18;
-        } else if (!map_subblock_slot_to_ru(bw, uref.sb, uref.sub_ru_tones, uref.slot,
-                                            out.ru_tones, out.ru_index)) {
+        if (!map_subblock_slot_to_ru(bw, uref.sb, uref.sub_ru_tones, uref.slot,
+                                     out.ru_tones, out.ru_index)) {
             return false;
         }
         out.mcs = (users[u][11] & 1u) | ((users[u][12] & 1u) << 1) |
@@ -239,24 +231,25 @@ bool try_extract_active_eht_user(WifiBandwidth bw,
 }
 
 DecodedEhtSig decode_ehtsig_non_ofdma_cc(std::span<const std::uint8_t> cc_bits) {
+    // IEEE P802.11be Tables 36-36 & 36-38: EHT SU jointly encodes 20-bit Common (17-bit U-SIG
+    // Overflow + 3-bit Num Non-OFDMA Users) + 22-bit User0 + 4-bit CRC + 6-bit Tail = 104 coded.
     DecodedEhtSig out;
-    constexpr std::size_t kCommonCoded = (17 + 10) * 2;
-    if (cc_bits.size() < kCommonCoded + 64) return out;
-    const auto common = bcc_viterbi_decode_r12(cc_bits.subspan(0, kCommonCoded));
-    if (!check_crc4(common, 17)) return out;
+    constexpr std::size_t kJointCoded = (20 + 22 + 10) * 2;
+    if (cc_bits.size() < kJointCoded) return out;
+    const auto blk = bcc_viterbi_decode_r12(cc_bits.subspan(0, kJointCoded));
+    if (!check_crc4(blk, 42)) return out;
 
     bool ltf_ok = false;
-    apply_eht_common_hdr_fields(common, out, ltf_ok);
-    if (!ltf_ok) return out;
+    apply_eht_common_hdr_fields(blk, out, ltf_ok);
+    const std::uint8_t num_users_minus1 =
+        static_cast<std::uint8_t>((blk[17] & 1u) | ((blk[18] & 1u) << 1) | ((blk[19] & 1u) << 2));
+    if (!ltf_ok || num_users_minus1 != 0u) return out;
 
-    std::vector<std::vector<std::uint8_t>> users;
-    if (!decode_user_blocks_bcc(cc_bits.subspan(kCommonCoded), 1, 22, users)) return out;
-    out.mcs = (users[0][11] & 1u) | ((users[0][12] & 1u) << 1) |
-              ((users[0][13] & 1u) << 2) | ((users[0][14] & 1u) << 3);
+    const auto u0 = std::span<const std::uint8_t>(blk).subspan(20, 22);
+    out.mcs = (u0[11] & 1u) | ((u0[12] & 1u) << 1) | ((u0[13] & 1u) << 2) | ((u0[14] & 1u) << 3);
     out.n_sts = static_cast<std::size_t>(
-        ((users[0][16] & 1u) | ((users[0][17] & 1u) << 1) |
-         ((users[0][18] & 1u) << 2) | ((users[0][19] & 1u) << 3)) + 1);
-    out.ldpc = (users[0][21] != 0);
+        ((u0[16] & 1u) | ((u0[17] & 1u) << 1) | ((u0[18] & 1u) << 2) | ((u0[19] & 1u) << 3)) + 1);
+    out.ldpc = (u0[21] != 0);
     out.valid = (out.mcs <= 13 && out.n_sts >= 1 && out.n_sts <= 4);
     return out;
 }
@@ -305,7 +298,14 @@ DecodedUSig decode_usig_bits(std::span<const std::uint8_t> bits52) {
     };
     out.bw = kBws[bw_code];
     out.ppdu_type = static_cast<std::uint8_t>((bits52[26] & 1u) | ((bits52[27] & 1u) << 1));
+    // Reject reserved ppdu_type=3, unsupported non-OFDMA MU-MIMO ppdu_type=2, and punctured EHT-SU.
+    if (out.ppdu_type > 1) return out;
+    if (out.ppdu_type == 1 &&
+        ((bits52[29] | bits52[30] | bits52[31] | bits52[32] | bits52[33]) & 1u) != 0u) {
+        return out;
+    }
     out.eht_sig_mcs = static_cast<std::uint8_t>((bits52[35] & 1u) | ((bits52[36] & 1u) << 1));
+    if (out.eht_sig_mcs != 0u) return out;
     std::size_t n_eht = 0;
     for (int i = 0; i < 5; ++i) {
         n_eht |= (static_cast<std::size_t>(bits52[static_cast<std::size_t>(37 + i)] & 1u) << i);
@@ -326,26 +326,25 @@ std::vector<std::uint8_t> encode_ehtsig_coded_bits(WifiBandwidth bw,
                                                    std::size_t& out_num_syms,
                                                    bool ldpc_extra_sym,
                                                    int pre_fec_factor,
-                                                   int ltf_mult) {
+                                                   int ltf_mult,
+                                                   bool pe_disambig) {
     const int gi_ltf = encode_eht_gi_ltf(gi_code, ltf_mult);
     const int ltf_code = encode_he_eht_n_ltf_code(n_ltf);
     const int pf_code = encode_pre_fec_code(pre_fec_factor);
     const bool ldpc_extra = (ldpc && ldpc_extra_sym);
 
     if (ru_tones <= 0) {
-        std::vector<std::uint8_t> common(17, 0);
-        write_eht_common_hdr_bits(common, gi_ltf, ltf_code, ldpc_extra, pf_code);
-        for (int i = 13; i < 17; ++i) common[static_cast<std::size_t>(i)] = 1u;
-        append_crc4_and_tail(common, 17);
-        auto cc1 = bcc_encode(common, WifiCodeRate::R1_2);
-
-        std::vector<std::uint8_t> user(22, 0);
-        user[0] = 1u;
-        for (int i = 0; i < 4; ++i) user[static_cast<std::size_t>(11 + i)] = (mcs >> i) & 1u;
+        // IEEE P802.11be Tables 36-36 & 36-38: EHT SU jointly encodes 20-bit Common
+        // (B0..B16 U-SIG Overflow + B17..B19 Num Non-OFDMA Users = 0) + 22-bit User0 + CRC4 + Tail.
+        std::vector<std::uint8_t> blk(42, 0);
+        write_eht_common_hdr_bits(blk, gi_ltf, ltf_code, ldpc_extra, pf_code, pe_disambig);
+        blk[20] = 1u; // Active STA_ID = 1
+        for (int i = 0; i < 4; ++i) blk[static_cast<std::size_t>(20 + 11 + i)] = (mcs >> i) & 1u;
         const std::size_t nsts_f = std::clamp<std::size_t>(n_sts, 1, 4) - 1;
-        for (int i = 0; i < 4; ++i) user[static_cast<std::size_t>(16 + i)] = (nsts_f >> i) & 1u;
-        user[21] = ldpc ? 1u : 0u;
-        encode_user_blocks_bcc({user}, 22, cc1);
+        for (int i = 0; i < 4; ++i) blk[static_cast<std::size_t>(20 + 16 + i)] = (nsts_f >> i) & 1u;
+        blk[20 + 21] = ldpc ? 1u : 0u;
+        append_crc4_and_tail(blk, 42);
+        auto cc1 = bcc_encode(blk, WifiCodeRate::R1_2); // Exactly 104 coded bits = 2 OFDM symbols
         if (bw >= WifiBandwidth::Bw40) {
             // IEEE P802.11be §36.3.12.8.2: Non-OFDMA >= 40 MHz duplicates CC1 onto CC2.
             return pack_dual_cc_sig52_symbols(cc1, cc1, out_num_syms);
@@ -355,7 +354,7 @@ std::vector<std::uint8_t> encode_ehtsig_coded_bits(WifiBandwidth bw,
         return cc1;
     }
     return encode_ehtsig_ofdma_blocks(bw, mcs, n_sts, ldpc, ru_tones, ru_index, gi_ltf, ltf_code,
-                                      ldpc_extra, pf_code, out_num_syms);
+                                      ldpc_extra, pf_code, pe_disambig, out_num_syms);
 }
 
 DecodedEhtSig decode_ehtsig_coded_bits(WifiBandwidth bw,

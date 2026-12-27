@@ -16,7 +16,9 @@ void accumulate_f1_deviations(std::span<const double> sym_freq_hz,
                               std::span<const std::uint8_t> bits,
                               double icft_hz,
                               double& f1_sum_hz,
-                              std::size_t& f1_cnt) noexcept {
+                              std::size_t& f1_cnt,
+                              std::size_t& f1_8sym_cnt,
+                              std::size_t& f1_8sym_pass_cnt) noexcept {
     const std::size_t n_syms = sym_freq_hz.size();
     for (std::size_t k = 0; k + 8 <= n_syms; ) {
         const std::uint8_t b0 = bits[k];
@@ -36,6 +38,8 @@ void accumulate_f1_deviations(std::span<const double> sym_freq_hz,
             }
             f1_sum_hz += 0.5 * (peak_a_hz + peak_b_hz);
             ++f1_cnt;
+            ++f1_8sym_cnt;
+            if (std::min(peak_a_hz, peak_b_hz) >= 185e3) ++f1_8sym_pass_cnt;
             k += 8;
         } else {
             ++k;
@@ -56,9 +60,24 @@ void accumulate_f1_deviations(std::span<const double> sym_freq_hz,
     }
 }
 
+[[nodiscard]] double balanced_f2_local_mean_hz(std::span<const double> sym_freq_hz,
+                                               std::size_t k,
+                                               bool left4,
+                                               bool right4) noexcept {
+    const double ml =
+        left4 ? 0.25 * (sym_freq_hz[k - 2] + sym_freq_hz[k - 1] + sym_freq_hz[k] + sym_freq_hz[k + 1])
+              : 0.0;
+    const double mr =
+        right4 ? 0.25 * (sym_freq_hz[k - 1] + sym_freq_hz[k] + sym_freq_hz[k + 1] + sym_freq_hz[k + 2])
+               : 0.0;
+    if (left4 && right4) return 0.5 * (ml + mr);
+    return left4 ? ml : mr;
+}
+
 void accumulate_f2_deviations(BtMode mode,
                               std::span<const double> sym_freq_hz,
                               std::span<const std::uint8_t> bits,
+                              double icft_hz,
                               double& f2_sum_hz,
                               double& f2_max_hz,
                               std::size_t& f2_cnt,
@@ -71,14 +90,28 @@ void accumulate_f2_deviations(BtMode mode,
         (mode == BtMode::Br) ? 115e3 : (mode == BtMode::Ble2M ? 370e3 : 185e3);
     const std::size_t k_lo = (n_syms >= 16) ? 2 : 1;
     const std::size_t k_hi = (n_syms >= 16) ? (n_syms - 2) : (n_syms > 0 ? n_syms - 1 : 0);
+    auto record_f2 = [&](double dev_hz) noexcept {
+        f2_sum_hz += dev_hz;
+        f2_max_hz = std::max(f2_max_hz, dev_hz);
+        ++f2_cnt;
+        if (dev_hz >= f2_min_limit_hz) ++f2_pass_cnt;
+    };
+    for (std::size_t k = k_lo; k < k_hi; ++k) {
+        if (bits[k] == bits[k - 1] || bits[k] == bits[k + 1]) continue;
+        const bool left4 = (k >= 2 && bits[k - 2] == bits[k]);
+        const bool right4 = (k + 2 < n_syms && bits[k + 2] == bits[k]);
+        if (!left4 && !right4) continue;
+        record_f2(std::abs(sym_freq_hz[k] - balanced_f2_local_mean_hz(sym_freq_hz, k, left4, right4)));
+    }
+    if (f2_cnt >= 4) return;
+
+    f2_sum_hz = 0.0;
+    f2_max_hz = 0.0;
+    f2_cnt = 0;
+    f2_pass_cnt = 0;
     for (std::size_t k = k_lo; k < k_hi; ++k) {
         if (bits[k] != bits[k - 1] && bits[k] != bits[k + 1]) {
-            const double local_c_hz = 0.5 * (sym_freq_hz[k - 1] + sym_freq_hz[k + 1]);
-            const double dev_hz = 0.5 * std::abs(sym_freq_hz[k] - local_c_hz);
-            f2_sum_hz += dev_hz;
-            f2_max_hz = std::max(f2_max_hz, dev_hz);
-            ++f2_cnt;
-            if (dev_hz >= f2_min_limit_hz) ++f2_pass_cnt;
+            record_f2(std::abs(sym_freq_hz[k] - icft_hz));
         }
     }
 }
@@ -100,8 +133,10 @@ void accumulate_f2_deviations(BtMode mode,
     const double rate_lim_hz = is_coded ? 19.2e3 : 20.0e3;
     const bool init_drift_ok =
         (mode == BtMode::Br) || (std::abs(drift.initial_drift_hz) <= init_drift_lim_hz);
+    const bool abs_freq_ok = (mode == BtMode::Br) || (drift.max_abs_freq_hz <= 150e3);
     bool pass = (dev.f1_cnt > 0 || dev.f2_cnt > 0) &&
                 (std::abs(icft_hz) <= icft_limit_hz) &&
+                abs_freq_ok &&
                 (std::abs(drift.max_drift_hz) <= drift_limit_hz) &&
                 (std::abs(drift.max_drift_rate_hz) <= rate_lim_hz) &&
                 init_drift_ok &&
@@ -111,8 +146,8 @@ void accumulate_f2_deviations(BtMode mode,
         const double f1_hi_hz = (mode == BtMode::Br) ? 175e3 : (mode == BtMode::Ble2M ? 550e3 : 275e3);
         pass = pass && (dev.delta_f1_avg_hz >= f1_lo_hz && dev.delta_f1_avg_hz <= f1_hi_hz);
     }
-    if (dev.f2_cnt > 0 && mode != BtMode::BleCodedS8) {
-        pass = pass && (dev.f2_pass_pct >= 99.0);
+    if (dev.f2_cnt > 0 || mode == BtMode::BleCodedS8) {
+        pass = pass && (dev.f2_pass_pct >= 99.9);
     }
     if (dev.f2_cnt > 0 && dev.f1_cnt > 0 && !is_coded) {
         pass = pass && (dev.f2_f1_ratio >= 0.80);
@@ -166,17 +201,23 @@ GfskDeviationMetrics compute_gfsk_deviation_metrics(BtMode mode,
     GfskDeviationMetrics m;
     double f1_sum_hz = 0.0;
     double f2_sum_hz = 0.0;
+    std::size_t f1_8sym_cnt = 0;
+    std::size_t f1_8sym_pass_cnt = 0;
     std::size_t f2_pass_cnt = 0;
 
-    accumulate_f1_deviations(sym_freq_hz, bits, icft_hz, f1_sum_hz, m.f1_cnt);
-    accumulate_f2_deviations(mode, sym_freq_hz, bits, f2_sum_hz, m.delta_f2_max_hz,
+    accumulate_f1_deviations(sym_freq_hz, bits, icft_hz, f1_sum_hz, m.f1_cnt,
+                             f1_8sym_cnt, f1_8sym_pass_cnt);
+    accumulate_f2_deviations(mode, sym_freq_hz, bits, icft_hz, f2_sum_hz, m.delta_f2_max_hz,
                              m.f2_cnt, f2_pass_cnt);
 
     m.delta_f1_avg_hz = (m.f1_cnt > 0) ? (f1_sum_hz / static_cast<double>(m.f1_cnt)) : 0.0;
     m.delta_f2_avg_hz = (m.f2_cnt > 0) ? (f2_sum_hz / static_cast<double>(m.f2_cnt)) : 0.0;
     m.f2_f1_ratio = (m.delta_f1_avg_hz > 1.0) ? (m.delta_f2_avg_hz / m.delta_f1_avg_hz) : 0.0;
     if (mode == BtMode::BleCodedS8) {
-        m.f2_pass_pct = 100.0;
+        m.f2_pass_pct = (f1_8sym_cnt > 0)
+                            ? (100.0 * static_cast<double>(f1_8sym_pass_cnt) /
+                               static_cast<double>(f1_8sym_cnt))
+                            : 0.0;
     } else if (m.f2_cnt > 0) {
         m.f2_pass_pct = 100.0 * static_cast<double>(f2_pass_cnt) / static_cast<double>(m.f2_cnt);
     }
@@ -190,7 +231,8 @@ GfskDriftMetrics compute_gfsk_drift_metrics(BtMode mode,
                                             double sym_rate_hz,
                                             double delta_f1_avg_hz,
                                             double icft_hz,
-                                            bool framed) {
+                                            bool framed,
+                                            std::optional<CodedPreambleFreqs> coded_pre) {
     const auto residual_hz =
         compute_gfsk_freq_residuals(mode, sym_freq_hz, bits, sps, sym_rate_hz, delta_f1_avg_hz);
     const std::size_t n_syms = residual_hz.size();
@@ -207,16 +249,26 @@ GfskDriftMetrics compute_gfsk_drift_metrics(BtMode mode,
     }
 
     GfskDriftMetrics dm;
-    if (grp_freqs_hz.empty()) return dm;
+    if (coded_pre) {
+        dm.initial_drift_hz = coded_pre->f3_hz - coded_pre->f0_hz;
+        dm.max_abs_freq_hz = std::max(std::abs(coded_pre->f0_hz), std::abs(coded_pre->f3_hz));
+    }
+    if (grp_freqs_hz.empty()) {
+        dm.max_abs_freq_hz = std::max(dm.max_abs_freq_hz, std::abs(icft_hz));
+        return dm;
+    }
     const bool use_preamble_f0 = framed && (mode != BtMode::Br);
-    const double f0_hz = use_preamble_f0 ? icft_hz : grp_freqs_hz.front();
+    const double f0_hz =
+        coded_pre ? coded_pre->f0_hz : (use_preamble_f0 ? icft_hz : grp_freqs_hz.front());
+    dm.max_abs_freq_hz = std::max(dm.max_abs_freq_hz, std::abs(f0_hz));
     for (double fg_hz : grp_freqs_hz) {
+        dm.max_abs_freq_hz = std::max(dm.max_abs_freq_hz, std::abs(fg_hz));
         if (std::abs(fg_hz - f0_hz) > std::abs(dm.max_drift_hz)) dm.max_drift_hz = fg_hz - f0_hz;
     }
-    if (use_preamble_f0) {
-        dm.initial_drift_hz = grp_freqs_hz.front() - f0_hz;
-    } else if (grp_freqs_hz.size() >= 2) {
-        dm.initial_drift_hz = grp_freqs_hz[1] - grp_freqs_hz[0];
+    if (!coded_pre) {
+        dm.initial_drift_hz =
+            use_preamble_f0 ? (grp_freqs_hz.front() - f0_hz)
+                            : (grp_freqs_hz.size() >= 2 ? (grp_freqs_hz[1] - grp_freqs_hz[0]) : 0.0);
     }
     if (grp_freqs_hz.size() >= 2) {
         const std::size_t target_step = is_coded ? 3u : 5u;

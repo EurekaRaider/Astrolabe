@@ -36,6 +36,7 @@ struct RxDemodAccum {
 
 [[nodiscard]] Result<void> fft_and_measure_symbol_power(
     const SyncAndLsigState& sync,
+    const DetectedPpduFormat& fmt,
     const OfdmLayout& layout,
     std::size_t sym_fft_start,
     std::size_t n_fft_data,
@@ -43,6 +44,9 @@ struct RxDemodAccum {
     dsp::IFftBackend& fft,
     std::vector<std::vector<ComplexF>>& y_sym,
     RxDemodAccum& acc) {
+    const bool has_gamma =
+        (fmt.std == WifiStandard::Dot11n || fmt.std == WifiStandard::Dot11ac) &&
+        (fmt.bw != WifiBandwidth::Bw20);
     for (std::size_t r = 0; r < sync.rx_corr.size(); ++r) {
         if (sym_fft_start + n_fft_data > sync.rx_corr[r].size()) {
             return make_error(ErrorCode::InvalidArgument, "OFDM symbol exceeds burst length");
@@ -54,6 +58,12 @@ struct RxDemodAccum {
             return std::unexpected(fr.error());
         }
         for (auto& v : y_sym[r]) v *= fft_inv_scale;
+        if (has_gamma) {
+            for (int k : layout.active_indices) {
+                y_sym[r][sc_to_fft_bin(k, n_fft_data)] *=
+                    std::conj(ht_vht_subband_gamma(fmt.std, fmt.bw, k));
+            }
+        }
         acc.dc_power_acc += std::norm(y_sym[r][0]);
         for (int k : layout.data_indices) {
             acc.active_power_acc += std::norm(y_sym[r][sc_to_fft_bin(k, n_fft_data)]);
@@ -211,7 +221,7 @@ void deinterleave_and_deparse_symbol(
 
     for (std::size_t l = 0; l < geom.num_data_syms; ++l) {
         const std::size_t sym_fft_start = geom.data_start + l * geom.sym_len_data + geom.n_cp_data;
-        if (auto fr = fft_and_measure_symbol_power(sync, layout, sym_fft_start, geom.n_fft_data,
+        if (auto fr = fft_and_measure_symbol_power(sync, fmt, layout, sym_fft_start, geom.n_fft_data,
                                                    fft_inv_scale, fft, y_sym, acc);
             !fr) {
             return fr;
@@ -270,7 +280,8 @@ void build_ofdm_spectrum_and_mask(const CalibratedIqBurst& burst,
 
     out_trace.start_freq_hz = burst.meta.center_freq_hz - 0.5 * fs_hz;
     out_trace.bin_spacing_hz = psd_res->bin_spacing_hz;
-    out_trace.rbw_hz = 1.5 * psd_res->bin_spacing_hz;
+    out_trace.rbw_hz =
+        (psd_res->rbw_hz > 0.0) ? psd_res->rbw_hz : (1.5 * psd_res->bin_spacing_hz);
     out_trace.power_dbm = std::move(psd_res->power_dbm);
     out_mask = evaluate_wifi_spectral_mask(out_trace, burst.meta.center_freq_hz, fmt.std, fmt.bw);
     out_trace.mask_segments = build_wifi_spectral_mask_overlay(

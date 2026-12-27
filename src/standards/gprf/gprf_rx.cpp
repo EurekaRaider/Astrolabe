@@ -26,9 +26,28 @@ struct GprfRxOptions {
     std::optional<double> chan_bw_hz;
 };
 
-constexpr std::array<std::string_view, 7> kContModes{{
-    "CW", "CONT", "CONTINUOUS", "AVG", "AVERAGE", "NORMAL", ""
+constexpr std::array<std::string_view, 19> kContModes{{
+    "CW", "CONT", "CONTINUOUS", "AVG", "AVERAGE", "NORMAL", "",
+    "SINGLE", "SINGLE_TONE", "SINGLETONE", "TONE",
+    "DUAL", "TWO_TONE", "TWOTONE", "DUAL_TONE", "DUALTONE",
+    "MULTI", "MULTI_TONE", "MULTITONE",
 }};
+
+[[nodiscard]] double estimate_short_burst_freq_hz(std::span<const ComplexF> iq,
+                                                  double fs_hz) noexcept {
+    double sum_re = 0.0;
+    double sum_im = 0.0;
+    for (std::size_t n = 1; n < iq.size(); ++n) {
+        const double xr = iq[n].real();
+        const double xi = iq[n].imag();
+        const double pr = iq[n - 1].real();
+        const double pi = iq[n - 1].imag();
+        sum_re += xr * pr + xi * pi;
+        sum_im += xi * pr - xr * pi;
+    }
+    if (sum_re == 0.0 && sum_im == 0.0) return 0.0;
+    return (fs_hz / (2.0 * std::numbers::pi)) * std::atan2(sum_im, sum_re);
+}
 
 [[nodiscard]] Result<GprfRxOptions> parse_gprf_rx_options(const ParameterMap& params) {
     if (auto r = parse_ranged_double(params, "papr_db", 0.0, 40.0, "GPRF papr_db in [0, 40]"); !r) {
@@ -209,6 +228,12 @@ public:
         if (auto v = validate_gprf_burst_iq(burst); !v) return std::unexpected(v.error());
         auto opt = parse_gprf_rx_options(params);
         if (!opt) return std::unexpected(opt.error());
+        if (opt->chan_bw_hz &&
+            (!std::isfinite(*opt->chan_bw_hz) || *opt->chan_bw_hz <= 0.0 ||
+             *opt->chan_bw_hz > burst.meta.sample_rate_hz)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "GPRF chan_bw_hz must be in (0, sample_rate_hz]");
+        }
 
         const auto iq = burst.channel_view(0);
         const auto pstats = dsp::compute_power_stats_mw(iq);
@@ -307,12 +332,14 @@ private:
             }
         }
         double freq_err_hz = 0.0;
-        if (gate_ok && meas_span.size() >= 16) {
+        if (gate_ok && meas_span.size() >= 64) {
             auto ferr = dsp::estimate_cw_frequency_hz(meas_span, burst.meta.sample_rate_hz, *fft_);
             if (!ferr && ferr.error().code != ErrorCode::DynamicRangeUnderload) {
                 return std::unexpected(ferr.error());
             }
             if (ferr) freq_err_hz = *ferr;
+        } else if (gate_ok && meas_span.size() >= 16) {
+            freq_err_hz = estimate_short_burst_freq_hz(meas_span, burst.meta.sample_rate_hz);
         }
 
         MeasurementResult res;

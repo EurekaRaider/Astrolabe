@@ -43,10 +43,8 @@ astrolabe::CalibratedIqBurst make_burst(const astrolabe::IdealBasebandWaveform& 
 }
 
 TEST(BluetoothAndSigMfLoopbackTest, SigMfRoundtripAndNegativeChecks) {
-    namespace fs = std::filesystem;
-    const auto dir = astrolabe::test::unique_temp_path("astrolabe_sigmf_test");
-    std::error_code ec;
-    fs::remove_all(dir, ec);
+    const astrolabe::test::ScopedTempPath dir_guard("astrolabe_sigmf_test");
+    const auto& dir = dir_guard.path();
 
     auto gen = astrolabe::standards::create_bluetooth_module()->create_waveform_generator();
     const auto wf = gen->generate({{"mode", "ble1m"}, {"payload", "prbs9"}, {"len", "37"}, {"srate", "8e6"}, {"idle_us", "100"}});
@@ -88,7 +86,6 @@ TEST(BluetoothAndSigMfLoopbackTest, SigMfRoundtripAndNegativeChecks) {
     std::ofstream(bad_stem + ".sigmf-meta") << R"({"global":{"core:datatype":"cf32_le","core:sample_rate":8e6,"astrolabe:num_channels":2}})";
     std::ofstream(bad_stem + ".sigmf-data", std::ios::binary).write("abc", 3);
     EXPECT_FALSE(astrolabe::waveform::SigMfCodec::load(bad_stem).has_value());
-    fs::remove_all(dir, ec);
 }
 
 void verify_gfsk_f1_f2_mode(astrolabe::IWaveformGenerator& gen,
@@ -130,11 +127,10 @@ TEST(BluetoothAndSigMfLoopbackTest, GfskBrAndBleLoopback) {
 }
 
 TEST(BluetoothAndSigMfLoopbackTest, Edr2AndEdr3ViaScpiLoopback) {
-    namespace fs = std::filesystem;
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_bt_edr_loopback");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_bt_edr_loopback");
+    const auto& tmp = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = 0.0;
@@ -176,15 +172,13 @@ TEST(BluetoothAndSigMfLoopbackTest, Edr2AndEdr3ViaScpiLoopback) {
     EXPECT_LT(ASTROLABE_EXPECT_METRIC(r3, "DEVM_99_PCT"), 5.0);
 
     (void)scpi.execute_line("VSG:PLAY:STAT OFF");
-    fs::remove_all(tmp, ec);
 }
 
 void verify_sigmf_phase1_edge_regressions() {
-    namespace fs = std::filesystem;
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_sigmf_phase1_reg");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_sigmf_phase1_reg");
+    const auto& tmp = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
 
     astrolabe::IdealBasebandWaveform wf;
     wf.standard_name = "TEST";
@@ -218,7 +212,6 @@ void verify_sigmf_phase1_edge_regressions() {
     const float zf[2] = {0.0f, 0.0f};
     std::ofstream(tmp / "trunc_json.sigmf-data", std::ios::binary).write(reinterpret_cast<const char*>(zf), sizeof(zf));
     EXPECT_FALSE(astrolabe::waveform::SigMfCodec::load((tmp / "trunc_json").string()).has_value());
-    fs::remove_all(tmp, ec);
 }
 
 TEST(BluetoothAndSigMfLoopbackTest, FractionalSrateCodedPhyAndLimits) {
@@ -270,6 +263,47 @@ TEST(BluetoothAndSigMfLoopbackTest, FractionalSrateCodedPhyAndLimits) {
     EXPECT_FALSE(demod->analyze(nan_burst, {{"mode", "ble1m"}}).has_value());
     nan_burst.samples.assign(512, {0.0f, 0.0f});
     EXPECT_FALSE(demod->analyze(nan_burst, {{"mode", "ble1m"}}).has_value());
+}
+
+TEST(BluetoothAndSigMfLoopbackTest, ClassicDh3AliasesShort3Dh1AndCodedS8Floor) {
+    auto bt = astrolabe::standards::create_bluetooth_module();
+    auto gen = bt->create_waveform_generator();
+    auto demod = bt->create_demodulator();
+
+    for (const auto& [mode_s, len_s] : std::vector<std::pair<std::string, std::string>>{
+             {"DH3", "100"}, {"2-DH3", "200"}, {"3-DH3", "200"}, {"3-DH1", "2"}}) {
+        const auto wf = gen->generate({{"mode", mode_s}, {"payload", "prbs9"}, {"len", len_s},
+                                       {"srate", "8e6"}, {"idle_us", "60"}});
+        ASSERT_TRUE(wf.has_value()) << mode_s;
+        const auto res = demod->analyze(make_burst(*wf, -10.0, 3500.0), {{"mode", mode_s}});
+        ASSERT_TRUE(res.has_value()) << mode_s;
+        EXPECT_TRUE(res->pass) << mode_s;
+    }
+
+    const auto wf_s8 = gen->generate({{"mode", "BLE_CODED_S8"}, {"payload", "prbs9"}, {"len", "32"},
+                                      {"whiten", "1"}, {"srate", "8e6"}, {"idle_us", "60"}});
+    ASSERT_TRUE(wf_s8.has_value());
+    const auto res_s8 = demod->analyze(make_burst(*wf_s8, -9.0, 6000.0), {{"mode", "BLE_CODED_S8"}});
+    ASSERT_TRUE(res_s8 && res_s8->pass);
+    EXPECT_GE(ASTROLABE_EXPECT_METRIC(res_s8, "DELTA_F2_PASS_PCT"), 99.9);
+
+    // BT EDR ACP_ADJ0 must catch a narrowband -10 dBc spur inside [+1.0, +1.5] MHz
+    // using peak 100 kHz sliding window against in-band 100 kHz peak (Vol 2 Part A §3.2.2.1).
+    const auto wf_e2 = gen->generate({{"mode", "edr2"}, {"payload", "prbs9"}, {"len", "120"},
+                                      {"srate", "16e6"}, {"idle_us", "60"}});
+    ASSERT_TRUE(wf_e2.has_value());
+    auto b_spur = make_burst(*wf_e2, -10.0, 0.0);
+    const float spur_amp = static_cast<float>(std::pow(10.0, -20.0 / 20.0)); // -10 dBc CW spur -> exceeds -26 dBc limit
+    const double w_spur = 2.0 * std::numbers::pi * 1.25e6 / b_spur.meta.sample_rate_hz;
+    for (std::size_t n = 0; n < b_spur.samples.size(); ++n) {
+        b_spur.samples[n] += astrolabe::ComplexF(
+            static_cast<float>(std::cos(w_spur * n)) * spur_amp,
+            static_cast<float>(std::sin(w_spur * n)) * spur_amp);
+    }
+    const auto res_spur = demod->analyze(b_spur, {{"mode", "edr2"}});
+    ASSERT_TRUE(res_spur.has_value());
+    EXPECT_FALSE(res_spur->pass);
+    EXPECT_GT(ASTROLABE_EXPECT_METRIC(res_spur, "ACP_ADJ0"), -26.0);
 }
 
 } // namespace

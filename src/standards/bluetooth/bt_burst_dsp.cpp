@@ -73,9 +73,27 @@ namespace {
     return 10.0 * std::log10(std::max(1e-20, peak_mw));
 }
 
+[[nodiscard]] double compute_peak_100khz_in_band_dbm(std::span<const double> lin_bin_mw,
+                                                     double f_start_hz,
+                                                     double df_hz,
+                                                     double rbw_hz,
+                                                     double f_lo_hz,
+                                                     double f_hi_hz) noexcept {
+    if (lin_bin_mw.empty() || !(df_hz > 0.0) || f_hi_hz <= f_lo_hz) return -120.0;
+    const auto n = static_cast<int>(lin_bin_mw.size());
+    const int b0 = std::clamp(static_cast<int>(std::ceil((f_lo_hz - f_start_hz) / df_hz)), 0, n);
+    const int b1 = std::clamp(static_cast<int>(std::floor((f_hi_hz - f_start_hz) / df_hz)) + 1,
+                              b0, n);
+    if (b1 <= b0) return -120.0;
+    return compute_peak_100khz_density_dbm(
+        lin_bin_mw.subspan(static_cast<std::size_t>(b0), static_cast<std::size_t>(b1 - b0)), df_hz,
+        rbw_hz);
+}
+
 void populate_bt_acp_metrics(std::span<const double> lin_bin_mw,
                              double sample_rate_hz,
                              double df_hz,
+                             double rbw_hz,
                              BtMode mode,
                              SpectralMetrics& sm) noexcept {
     const double f_start_hz = -0.5 * sample_rate_hz;
@@ -86,9 +104,21 @@ void populate_bt_acp_metrics(std::span<const double> lin_bin_mw,
         return 10.0 * std::log10(std::max(1e-20, mw));
     };
 
-    // Bluetooth Core v5.4 RF-PHY ACP / In-Band Emissions sweep over all covered 1 MHz channels:
+    // Bluetooth Core v5.4 Vol 2 Part A §3.2.2.1:
+    //   - EDR 1.0 MHz < |f - fc| < 1.5 MHz: peak 100 kHz RBW power >= 26 dB below peak
+    //     100 kHz RBW power within +/-500 kHz of carrier.
     //   - 1M / BR / EDR: |m| == 2 (<= -20 dBm), |m| >= 3 (<= -40 dBm BR/EDR, <= -30 dBm BLE)
     //   - BLE 2M:        |m| in {4, 5} (<= -20 dBm), |m| >= 6 (<= -30 dBm)
+    const bool is_edr = (mode == BtMode::Edr2 || mode == BtMode::Edr3);
+    if (is_edr && 1.5e6 <= half_fs_hz - 0.25e6) {
+        sm.inband_100khz_peak_dbm = compute_peak_100khz_in_band_dbm(
+            lin_bin_mw, f_start_hz, df_hz, rbw_hz, -0.5e6, +0.5e6);
+        const double p_neg_dbm = compute_peak_100khz_in_band_dbm(
+            lin_bin_mw, f_start_hz, df_hz, rbw_hz, -1.5e6, -1.0e6);
+        const double p_pos_dbm = compute_peak_100khz_in_band_dbm(
+            lin_bin_mw, f_start_hz, df_hz, rbw_hz, +1.0e6, +1.5e6);
+        sm.acp_adj0_dbm = std::max(p_neg_dbm, p_pos_dbm);
+    }
     const bool is_2m = (mode == BtMode::Ble2M);
     const int min_near_m = is_2m ? 4 : 2;
     const int max_near_m = is_2m ? 5 : 2;
@@ -107,7 +137,8 @@ void populate_bt_acp_metrics(std::span<const double> lin_bin_mw,
     }
     const double enforce_fs_hz = is_2m ? 9.5e6 : 7.0e6;
     sm.acp_enforced = (sample_rate_hz >= enforce_fs_hz) &&
-                      (sm.acp_adj1_dbm.has_value() || sm.acp_adj2_dbm.has_value());
+                      (sm.acp_adj0_dbm.has_value() || sm.acp_adj1_dbm.has_value() ||
+                       sm.acp_adj2_dbm.has_value());
 }
 
 } // namespace
@@ -240,21 +271,29 @@ SpectralMetrics compute_bt_spectral_metrics(std::span<const ComplexF> burst_iq,
     std::size_t right = p.size();
     while (right > left && p[right - 1] < thresh_20db) --right;
     sm.bw_20db_hz = (right > left) ? static_cast<double>(right - left) * df_hz : 0.0;
-    populate_bt_acp_metrics(lin_bin_mw, sample_rate_hz, df_hz, mode, sm);
+    populate_bt_acp_metrics(lin_bin_mw, sample_rate_hz, df_hz, rbw_hz, mode, sm);
     return sm;
 }
 
-bool check_bt_acp_pass(BtMode mode, const SpectralMetrics& spec) noexcept {
+bool check_bt_acp_pass(BtMode mode,
+                       const SpectralMetrics& spec,
+                       double carrier_power_dbm) noexcept {
     if (!spec.acp_enforced) return true;
-    // Bluetooth Core v5.4 RF-PHY: |M-N|=2 <= -20 dBm; |M-N|>=3 <= -40 dBm (BR/EDR) / -30 dBm (BLE).
-    const double adj2_lim_dbm =
-        (mode == BtMode::Br || mode == BtMode::Edr2 || mode == BtMode::Edr3) ? -40.0 : -30.0;
+    // Bluetooth Core v5.4 Vol 2 Part A §3.2.2.1: EDR |M-N|=1 (1.0..1.5 MHz) peak 100 kHz PSD
+    // >= 26 dB below peak 100 kHz PSD within +/-500 kHz; |M-N|=2 <= -20 dBm;
+    // |M-N|>=3 <= -40 dBm (BR/EDR) / -30 dBm (BLE).
+    const bool is_edr = (mode == BtMode::Edr2 || mode == BtMode::Edr3);
+    const double adj2_lim_dbm = (mode == BtMode::Br || is_edr) ? -40.0 : -30.0;
+    const double edr_ref_100k_dbm = spec.inband_100khz_peak_dbm.value_or(carrier_power_dbm);
+    const bool ok0 = !is_edr || !spec.acp_adj0_dbm ||
+                     ((edr_ref_100k_dbm - *spec.acp_adj0_dbm) >= 26.0);
     const bool ok1 = !spec.acp_adj1_dbm || (*spec.acp_adj1_dbm <= -20.0);
     const bool ok2 = !spec.acp_adj2_dbm || (*spec.acp_adj2_dbm <= adj2_lim_dbm);
-    return ok1 && ok2;
+    return ok0 && ok1 && ok2;
 }
 
 void append_bt_acp_metrics(const SpectralMetrics& spec, std::vector<MetricEntry>& metrics) {
+    if (spec.acp_adj0_dbm) metrics.push_back(MetricEntry{"ACP_ADJ0", *spec.acp_adj0_dbm, "dBm"});
     if (spec.acp_adj1_dbm) metrics.push_back(MetricEntry{"ACP_ADJ1", *spec.acp_adj1_dbm, "dBm"});
     if (spec.acp_adj2_dbm) metrics.push_back(MetricEntry{"ACP_ADJ2", *spec.acp_adj2_dbm, "dBm"});
     if (spec.acp_max_dbm) metrics.push_back(MetricEntry{"ACP_MAX_DBM", *spec.acp_max_dbm, "dBm"});

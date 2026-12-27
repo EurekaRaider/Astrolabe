@@ -126,8 +126,9 @@ std::size_t recover_ppdu_num_data_syms(WifiStandard std,
                           t_ltf_us * static_cast<double>(n_ltf);
     const double total_us = ((static_cast<int>(lsig_len) + pad_m) / 3) * 4.0;
     const double data_us = std::max(0.0, total_us - pre_us);
-    return static_cast<std::size_t>(
-        std::max(0, static_cast<int>(std::floor((data_us + 1.0e-6) / t_sym_us))));
+    const int n_syms =
+        static_cast<int>(std::floor((data_us + 1.0e-6) / t_sym_us)) - (sgi_disambig ? 1 : 0);
+    return static_cast<std::size_t>(std::max(0, n_syms));
 }
 
 std::vector<std::uint8_t> encode_htsig_bits(int mcs,
@@ -162,7 +163,8 @@ DecodedHtSig decode_htsig_bits(std::span<const std::uint8_t> bits) {
 
     int mcs = 0;
     for (int i = 0; i < 7; ++i) mcs |= ((bits[static_cast<std::size_t>(i)] & 1u) << i);
-    if (mcs > 31) return out;
+    // Reject unsupported HT-SIG modes: MCS > 31, STBC (B28..B29 != 0), or Ness ELTFs (B32..B33 != 0).
+    if (mcs > 31 || ((bits[28] | bits[29] | bits[32] | bits[33]) & 1u) != 0u) return out;
     std::uint16_t len = 0;
     for (int i = 0; i < 16; ++i) {
         len |= static_cast<std::uint16_t>((bits[static_cast<std::size_t>(8 + i)] & 1u) << i);
@@ -225,6 +227,12 @@ DecodedVhtSigA decode_vhtsiga_bits(std::span<const std::uint8_t> bits) {
     }
     if (rx_crc != expected) return out;
 
+    // Reject unsupported VHT-SIG-A modes: STBC (B3 != 0) or MU-MIMO (Group ID 1..62).
+    if ((bits[3] & 1u) != 0u) return out;
+    int gid = 0;
+    for (int i = 0; i < 6; ++i) gid |= ((bits[static_cast<std::size_t>(4 + i)] & 1u) << i);
+    if (gid != 0 && gid != 63) return out;
+
     const int bw_code = (bits[0] & 1u) | ((bits[1] & 1u) << 1);
     static constexpr WifiBandwidth kBws[4] = {
         WifiBandwidth::Bw20, WifiBandwidth::Bw40, WifiBandwidth::Bw80, WifiBandwidth::Bw160
@@ -243,7 +251,9 @@ DecodedVhtSigA decode_vhtsiga_bits(std::span<const std::uint8_t> bits) {
     out.ldpc_extra_sym = (bits[27] != 0);
     out.mcs = (bits[28] & 1u) | ((bits[29] & 1u) << 1) |
               ((bits[30] & 1u) << 2) | ((bits[31] & 1u) << 3);
-    out.valid = (out.mcs <= 9 && out.n_sts >= 1 && out.n_sts <= 4);
+    const bool invalid_vht20_mcs9 =
+        (out.bw == WifiBandwidth::Bw20 && out.mcs == 9 && out.n_sts != 3);
+    out.valid = (!invalid_vht20_mcs9 && out.mcs <= 9 && out.n_sts >= 1 && out.n_sts <= 4);
     return out;
 }
 

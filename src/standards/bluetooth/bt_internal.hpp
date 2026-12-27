@@ -31,6 +31,8 @@ struct BurstBounds {
 struct SpectralMetrics {
     double power_density_dbm{0.0};
     double bw_20db_hz{0.0};
+    std::optional<double> inband_100khz_peak_dbm;
+    std::optional<double> acp_adj0_dbm;
     std::optional<double> acp_adj1_dbm;
     std::optional<double> acp_adj2_dbm;
     std::optional<double> acp_max_dbm;
@@ -51,6 +53,12 @@ struct GfskDriftMetrics {
     double max_drift_hz{0.0};
     double max_drift_rate_hz{0.0};
     double initial_drift_hz{0.0};
+    double max_abs_freq_hz{0.0};
+};
+
+struct CodedPreambleFreqs {
+    double f0_hz{0.0};
+    double f3_hz{0.0};
 };
 
 [[nodiscard]] BtPayloadPattern parse_payload_pattern(std::string_view s);
@@ -99,7 +107,9 @@ void apply_bt_whitening(std::vector<std::uint8_t>& bits, std::uint8_t channel_id
                                                           double sample_rate_hz,
                                                           dsp::IFftBackend& fft,
                                                           BtMode mode = BtMode::Ble1M);
-[[nodiscard]] bool check_bt_acp_pass(BtMode mode, const SpectralMetrics& spec) noexcept;
+[[nodiscard]] bool check_bt_acp_pass(BtMode mode,
+                                     const SpectralMetrics& spec,
+                                     double carrier_power_dbm = 0.0) noexcept;
 void append_bt_acp_metrics(const SpectralMetrics& spec, std::vector<MetricEntry>& metrics);
 
 [[nodiscard]] GfskDeviationMetrics compute_gfsk_deviation_metrics(
@@ -115,7 +125,8 @@ void append_bt_acp_metrics(const SpectralMetrics& spec, std::vector<MetricEntry>
     double sym_rate_hz,
     double delta_f1_avg_hz,
     double icft_hz = 0.0,
-    bool framed = false);
+    bool framed = false,
+    std::optional<CodedPreambleFreqs> coded_pre = std::nullopt);
 [[nodiscard]] MeasurementResult build_bt_gfsk_result(BtMode mode,
                                                      std::uint64_t cal_ver,
                                                      double avg_power_dbm,

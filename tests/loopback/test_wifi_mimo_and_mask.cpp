@@ -131,11 +131,10 @@ void verify_4x4_mimo_vht(astrolabe::HostEngine& engine,
 }
 
 TEST(WifiMimoAndMaskLoopbackTest, Coherent2x2And4x4MimoViaScpi) {
-    namespace fs = std::filesystem;
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_wifi_mimo");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_wifi_mimo");
+    const auto& tmp = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = 0.0;
@@ -183,7 +182,6 @@ TEST(WifiMimoAndMaskLoopbackTest, Coherent2x2And4x4MimoViaScpi) {
 
     verify_4x4_mimo_vht(engine, dev_raw, scpi, tmp);
     (void)scpi.execute_line("VSG:PLAY:STAT OFF");
-    fs::remove_all(tmp, ec);
 }
 
 void verify_wifi_negative_and_nan_guards() {
@@ -224,11 +222,10 @@ void verify_wifi_negative_and_nan_guards() {
 }
 
 TEST(WifiMimoAndMaskLoopbackTest, B200Stitched80MhzSpectralMask) {
-    namespace fs = std::filesystem;
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_b200_wifi_mask");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_b200_wifi_mask");
+    const auto& tmp = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = 0.0;
@@ -259,7 +256,6 @@ TEST(WifiMimoAndMaskLoopbackTest, B200Stitched80MhzSpectralMask) {
     const auto m_man = engine.run_stitched_mask_with_config(cfg, "WIFI", 80e6, 100e3, {{"mode", "11ac"}, {"bw", "80"}});
     ASSERT_TRUE(m_auto && m_man);
     EXPECT_LT(std::abs((ASTROLABE_EXPECT_METRIC(m_man, "MASK_REF_PEAK") - ASTROLABE_EXPECT_METRIC(m_auto, "MASK_REF_PEAK")) - 12.0), 1.0);
-    fs::remove_all(tmp, ec);
 }
 
 } // namespace

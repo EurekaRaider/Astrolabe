@@ -34,9 +34,8 @@ void verify_hotcal_dynamic_range_guardrails(astrolabe::hal::VirtualRfDevice* dev
 }
 
 TEST(GprfAndHotCalLoopbackTest, ZeroRestartHotCalibration) {
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_loopback_cal.db");
-    std::error_code ec;
-    std::filesystem::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_loopback_cal.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments imp;
     imp.rx_gain_error_db = -3.25;
@@ -76,13 +75,11 @@ TEST(GprfAndHotCalLoopbackTest, ZeroRestartHotCalibration) {
     EXPECT_LT(std::abs(ASTROLABE_EXPECT_METRIC(engine.last_result("GPRF"), "POWER_RMS") - (-7.5)), 0.05);
 
     verify_hotcal_dynamic_range_guardrails(dev_raw, scpi);
-    std::filesystem::remove(db_path, ec);
 }
 
 TEST(GprfAndHotCalLoopbackTest, B200SegmentedSpectrumStitching) {
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_b200_stitch.db");
-    std::error_code ec;
-    std::filesystem::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_b200_stitch.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments clean_imp;
     clean_imp.rx_gain_error_db = 0.0;
@@ -129,16 +126,14 @@ TEST(GprfAndHotCalLoopbackTest, B200SegmentedSpectrumStitching) {
     };
     EXPECT_LT(std::abs(peak_near(5.180e9) - (-12.0f)), 1.0f);
     EXPECT_LT(std::abs(peak_near(5.240e9) - (-18.0f)), 1.0f);
-    std::filesystem::remove(db_path, ec);
 }
 
 TEST(GprfAndHotCalLoopbackTest, ScpiLogControl) {
     namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_log_test.db");
-    const auto log_dir = astrolabe::test::unique_temp_path("astrolabe_scpi_logs");
-    std::error_code ec;
-    fs::remove(db_path, ec);
-    fs::remove_all(log_dir, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_log_test.db");
+    const astrolabe::test::ScopedTempPath log_guard("astrolabe_scpi_logs");
+    const auto& db_path = db_guard.path();
+    const auto& log_dir = log_guard.path();
 
     auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-LOG");
@@ -159,8 +154,6 @@ TEST(GprfAndHotCalLoopbackTest, ScpiLogControl) {
 
     (void)scpi.execute_line("SYST:LOG:STAT OFF");
     EXPECT_EQ(scpi.execute_line("SYST:LOG:STAT?"), std::optional<std::string>{"0"});
-    fs::remove(db_path, ec);
-    fs::remove_all(log_dir, ec);
 }
 
 void verify_rx_batch_loss_and_fixtures(astrolabe::HostEngine& engine,
@@ -242,10 +235,8 @@ void verify_vsg_directional_loss_and_overrides(astrolabe::HostEngine& engine,
 }
 
 TEST(GprfAndHotCalLoopbackTest, BatchLossMultiFixtureAndOverrides) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_loss_features.db");
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_loss_features.db");
+    const auto& db_path = db_guard.path();
 
     astrolabe::hal::VirtualHwImpairments clean_imp;
     clean_imp.rx_gain_error_db = 0.0;
@@ -276,7 +267,6 @@ TEST(GprfAndHotCalLoopbackTest, BatchLossMultiFixtureAndOverrides) {
         EXPECT_EQ(engine.active_fixture(), "JIG_B");
         EXPECT_LT(std::abs(engine.device().lookup_port_fixture_loss_db(5.18e9, "PORT1") - 6.0), 1e-3);
     }
-    fs::remove(db_path, ec);
 }
 
 TEST(GprfAndHotCalLoopbackTest, DualToneUnitRmsContract) {
@@ -311,6 +301,42 @@ TEST(GprfAndHotCalLoopbackTest, DualToneUnitRmsContract) {
     }
     EXPECT_LT(std::abs(std::sqrt(same_sq / static_cast<double>(wf_same->samples.size())) - 1.0), 1e-4);
     EXPECT_LT(std::abs(wf_same->papr_db), 0.05);
+}
+
+TEST(GprfAndHotCalLoopbackTest, GprfGatedChanBwAndVirtualRateGuard) {
+    auto mod = astrolabe::standards::create_gprf_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+    ASSERT_NE(gen, nullptr);
+    ASSERT_NE(demod, nullptr);
+
+    // GPRF gated mode must validate chan_bw_hz upfront even if burst fails gate threshold.
+    astrolabe::CalibratedIqBurst quiet;
+    quiet.meta = {.center_freq_hz = 2.4e9, .sample_rate_hz = 10e6, .num_channels = 1, .samples_per_channel = 1024};
+    quiet.samples.assign(1024, {1e-5f, 0.0f});
+    EXPECT_FALSE(demod->analyze(quiet, {{"mode", "gated"}, {"gate_dbm", "0"}, {"chan_bw_hz", "50e6"}}).has_value());
+
+    // VirtualRfDevice rejects tiny RX sample_rate_hz (< 1 kHz) and survives extreme TX/RX rate ratio.
+    const auto wf = gen->generate({{"mode", "cw"}, {"offset_hz", "500000"}, {"srate", "20e6"}, {"duration_s", "0.0005"}});
+    ASSERT_TRUE(wf.has_value());
+    astrolabe::hal::VirtualRfDevice vdev(astrolabe::hal::VirtualUsrpProfile::B200, "SIM-RATE-GUARD");
+    vdev.set_tx_loopback(true);
+    astrolabe::VsgConfig tcfg;
+    tcfg.center_freq_hz = 2.4e9;
+    tcfg.power_dbm = -15.0;
+    ASSERT_TRUE(vdev.start_tx_waveform(*wf, tcfg).has_value());
+    astrolabe::VsaConfig bad_vsa;
+    bad_vsa.center_freq_hz = 2.4e9;
+    bad_vsa.sample_rate_hz = 100.0;
+    bad_vsa.bandwidth_hz = 100.0;
+    EXPECT_FALSE(vdev.capture_calibrated_burst(bad_vsa).has_value());
+    astrolabe::VsaConfig min_vsa;
+    min_vsa.center_freq_hz = 2.4e9;
+    min_vsa.sample_rate_hz = 1000.0;
+    min_vsa.bandwidth_hz = 1000.0;
+    min_vsa.capture_time_s = 0.01;
+    EXPECT_TRUE(vdev.capture_calibrated_burst(min_vsa).has_value());
+    EXPECT_TRUE(vdev.stop_tx().has_value());
 }
 
 } // namespace
