@@ -18,6 +18,7 @@ add_test(NAME unit_core_dsp_cal COMMAND test_core_dsp_cal)
 
 add_executable(test_3gpp_common
     tests/unit/test_3gpp_common.cpp
+    tests/unit/test_3gpp_sync_and_spectrum.cpp
 )
 target_link_libraries(test_3gpp_common PRIVATE
     astrolabe_std_3gpp_common
@@ -28,6 +29,7 @@ add_test(NAME unit_3gpp_common_and_dsp COMMAND test_3gpp_common)
 
 add_executable(test_std_nr
     tests/unit/test_std_nr.cpp
+    tests/unit/test_std_nr_pucch_and_config.cpp
 )
 target_include_directories(test_std_nr PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/nr
@@ -40,6 +42,7 @@ add_test(NAME unit_std_nr COMMAND test_std_nr)
 
 add_executable(test_std_lte
     tests/unit/test_std_lte.cpp
+    tests/unit/test_std_lte_ul_edge_cases.cpp
 )
 target_include_directories(test_std_lte PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/lte
@@ -52,6 +55,7 @@ add_test(NAME unit_std_lte COMMAND test_std_lte)
 
 add_executable(test_std_wifi
     tests/unit/test_std_wifi.cpp
+    tests/unit/test_std_wifi_sig_and_mimo.cpp
 )
 target_include_directories(test_std_wifi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/wifi
@@ -77,6 +81,7 @@ add_test(NAME unit_std_bt_gprf COMMAND test_std_bt_gprf)
 
 add_executable(test_engine_gmock
     tests/unit/test_engine_gmock.cpp
+    tests/unit/test_engine_stitch_coercion.cpp
 )
 target_link_libraries(test_engine_gmock PRIVATE
     astrolabe_engine
@@ -205,6 +210,8 @@ add_test(NAME loopback_phase4_wifi7_multidut_plugin COMMAND test_phase4_wifi7_mu
 add_executable(test_concurrency_and_vsg_race
     tests/unit/test_concurrency_and_vsg_race.cpp
     tests/unit/test_concurrency_network_and_inst.cpp
+    tests/unit/test_scpi_tx_concurrency.cpp
+    tests/unit/test_scpi_tx_recovery.cpp
 )
 target_link_libraries(test_concurrency_and_vsg_race PRIVATE
     astrolabe_scpi
@@ -356,4 +363,21 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}
     )
     set_tests_properties(e2e_static_architecture_gate PROPERTIES TIMEOUT 30)
+endif()
+
+if(NOT ASTROLABE_ENABLE_UHD)
+    add_executable(test_uhd_hal_mock
+        tests/unit/test_uhd_hal_mock.cpp
+        src/hal/uhd/uhd_calibrator.cpp
+        src/hal/uhd/uhd_rf_device.cpp
+        src/hal/uhd/uhd_rf_tx.cpp
+    )
+    target_include_directories(test_uhd_hal_mock PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/mock_uhd
+    )
+    target_link_libraries(test_uhd_hal_mock PRIVATE
+        astrolabe_hal_common
+        GTest::gtest_main
+    )
+    add_test(NAME unit_uhd_hal_mock COMMAND test_uhd_hal_mock)
 endif()

@@ -2,11 +2,12 @@
 """100% exhaustive static architecture, modularity, DAG, and size gate for Astrolabe.
 
 Enforces automatically on every CTest run across production, build, web, and test files:
-  1. Strict 12-layer acyclic CMake dependency DAG across all <...> and relative "..." #includes,
-     plus pure-C11 ABI/header isolation in plugins/sample_zigbee/.
-  2. File size ceiling: <= 500 lines across CMakeLists.txt, cmake/, include/, src/, plugins/, web/, tests/.
-  3. Function size ceiling: <= 50 effective code lines across all C, C++, JS (incl. arrows/methods), and Python functions.
-  4. Conditional chain ceiling: <= 5 total branches on any if / else-if (incl. if constexpr & elif) / else chain.
+  1. Strict 12-layer acyclic CMake dependency DAG across normalized <...> and "..." #includes,
+     HAL sub-layer isolation, wavegen/host app separation, and ISO C11 allowlist in sample_zigbee.
+  2. File size ceiling: <= 500 lines across CMakeLists.txt, CMakePresets.json, cmake/, include/,
+     src/, plugins/, web/, and tests/.
+  3. Function size ceiling: <= 50 effective code lines across C, C++ (incl. lambdas), JS, and Python.
+  4. Conditional chain ceiling: <= 5 total branches on any if / else-if / elif / else chain.
   5. Runtime & build defaults: ASTROLABE_ENABLE_UHD=OFF by default, AsyncLogger off by default.
 """
 
@@ -17,284 +18,25 @@ import os
 import re
 import sys
 
+from arch_gate_dag import check_dag_includes
+from arch_gate_parsers import (
+    check_if_else_chains,
+    skip_balanced,
+    skip_cpp_tpl_angles,
+    skip_lambda_specifiers,
+    strip_c_cpp,
+    strip_js,
+)
+
 MAX_FILE_LINES = 500
 MAX_FUNC_CODE_LINES = 50
 MAX_IF_ELSE_BRANCHES = 5
 
-ALLOWED_ASTRO_INCLUDES: dict[str, set[str]] = {
-    "core": {"core"},
-    "plugin": {"core", "plugin"},
-    "dsp": {"core", "dsp"},
-    "cal": {"core", "cal"},
-    "waveform": {"core", "waveform"},
-    "standards/3gpp": {"core", "dsp", "standards/3gpp"},
-    "standards/gprf": {"core", "plugin", "dsp", "standards/gprf"},
-    "standards/bluetooth": {"core", "plugin", "dsp", "standards/bluetooth"},
-    "standards/wifi": {"core", "plugin", "dsp", "standards/wifi"},
-    "standards/lte": {"core", "plugin", "dsp", "standards/3gpp", "standards/lte"},
-    "standards/nr": {"core", "plugin", "dsp", "standards/3gpp", "standards/nr"},
-    "hal": {"core", "dsp", "hal"},
-    "engine": {"core", "plugin", "dsp", "cal", "waveform", "hal", "engine"},
-    "scpi": {"core", "plugin", "dsp", "cal", "waveform", "hal", "engine", "scpi"},
-    "web": {"core", "plugin", "dsp", "cal", "waveform", "hal", "engine", "scpi", "web"},
-    "app": {"core", "plugin", "dsp", "cal", "waveform", "hal", "engine", "scpi", "web", "app"},
-}
-
-CPP_COMMENT_STR_RE = re.compile(
-    r"//.*?$|/\*[\s\S]*?\*/|R\"([A-Za-z0-9_]*)\([\s\S]*?\)\1\""
-    r"|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'",
-    re.MULTILINE,
-)
-
-JS_REGEX_PREV_CHARS = set("=(,[!&|?:;{}~^+-%<>*/")
-JS_REGEX_PREV_KWS = {"return", "typeof", "void", "delete", "throw", "case", "in", "of"}
 JS_NON_METHOD_KWS = {"if", "for", "while", "switch", "catch", "function", "return"}
-
-
-def strip_c_cpp(code: str) -> str:
-    return CPP_COMMENT_STR_RE.sub(lambda m: "\n" * m.group(0).count("\n"), code)
-
-
-def _skip_js_quoted(code: str, idx: int, quote: str, out: list[str]) -> int:
-    n = len(code)
-    idx += 1
-    out.append(" ")
-    while idx < n:
-        ch = code[idx]
-        if ch == "\\":
-            if idx + 1 < n and code[idx + 1] == "\n":
-                out.append("\n")
-            idx += 2
-            continue
-        if ch == "\n":
-            out.append("\n")
-        elif ch == quote:
-            out.append(" ")
-            return idx + 1
-        idx += 1
-    return n
-
-
-def _js_can_start_regex(prefix: str) -> bool:
-    s = prefix.rstrip()
-    if not s:
-        return True
-    if s[-1] in JS_REGEX_PREV_CHARS:
-        return True
-    m = re.search(r"([A-Za-z_$][A-Za-z0-9_$]*)$", s)
-    return bool(m and m.group(1) in JS_REGEX_PREV_KWS)
-
-
-def _skip_js_template(code: str, idx: int, out: list[str]) -> int:
-    n = len(code)
-    idx += 1
-    out.append(" ")
-    while idx < n:
-        ch = code[idx]
-        if ch == "\\":
-            if idx + 1 < n and code[idx + 1] == "\n":
-                out.append("\n")
-            idx += 2
-        elif ch == "$" and idx + 1 < n and code[idx + 1] == "{":
-            out.append("(")
-            idx = _scan_js(code, idx + 2, out, stop_at_brace=True)
-            out.append(")")
-        elif ch in ("\n", "`"):
-            out.append("\n" if ch == "\n" else " ")
-            idx += 1
-            if ch == "`":
-                return idx
-        else:
-            idx += 1
-    return n
-
-
-def _skip_js_slash_or_quote(code: str, idx: int, out: list[str]) -> int:
-    n, ch = len(code), code[idx]
-    nxt = code[idx + 1] if idx + 1 < n else ""
-    if ch in ("'", '"'):
-        return _skip_js_quoted(code, idx, ch, out)
-    if ch == "`":
-        return _skip_js_template(code, idx, out)
-    if ch == "/" and nxt in ("/", "*"):
-        end = code.find("\n" if nxt == "/" else "*/", idx + 2)
-        stop = n if end == -1 else (end if nxt == "/" else end + 2)
-        out.append("\n" * code[idx:stop].count("\n"))
-        return stop
-    if ch == "/" and _js_can_start_regex("".join(out[-64:])):
-        idx = _skip_js_quoted(code, idx, "/", out)
-        while idx < n and code[idx].isalpha():
-            idx += 1
-        return idx
-    out.append(ch)
-    return idx + 1
-
-
-def _scan_js(code: str, idx: int, out: list[str], stop_at_brace: bool = False) -> int:
-    n, bdepth = len(code), 0
-    while idx < n:
-        ch = code[idx]
-        if stop_at_brace and ch in ("{", "}"):
-            if ch == "}" and bdepth == 0:
-                return idx + 1
-            bdepth += 1 if ch == "{" else -1
-            out.append(ch)
-            idx += 1
-        elif ch in ("/", "'", '"', "`"):
-            idx = _skip_js_slash_or_quote(code, idx, out)
-        else:
-            out.append(ch)
-            idx += 1
-    return n
-
-
-def strip_js(code: str) -> str:
-    out: list[str] = []
-    _scan_js(code, 0, out, stop_at_brace=False)
-    return "".join(out)
-
-
-def skip_balanced(text: str, idx: int, open_c: str, close_c: str) -> int:
-    depth, n = 0, len(text)
-    while idx < n:
-        if text[idx] == open_c:
-            depth += 1
-        elif text[idx] == close_c:
-            depth -= 1
-            if depth == 0:
-                return idx + 1
-        idx += 1
-    return n
-
-
-def skip_statement(text: str, idx: int) -> int:
-    n = len(text)
-    while idx < n and text[idx].isspace():
-        idx += 1
-    if idx < n and text[idx] == "{":
-        return skip_balanced(text, idx, "{", "}")
-    semi = text.find(";", idx)
-    return n if semi == -1 else semi + 1
-
-
-def count_code_lines(clines: list[str], l0: int, l1: int) -> int:
-    return sum(1 for k in range(l0 - 1, min(l1, len(clines))) if clines[k].strip() not in ("", "{", "}"))
-
-
-def layer_of_path(rel_path: str) -> str:
-    if rel_path.startswith("plugins/sample_zigbee/"):
-        return "zigbee_c11"
-    for prefix in ("include/astrolabe/", "src/"):
-        if rel_path.startswith(prefix):
-            rest = rel_path[len(prefix) :]
-            if rest.startswith("standards/"):
-                return "standards/" + rest.split("/")[1]
-            return rest.split("/")[0]
-    return "other"
-
-
-def resolve_include_layer(repo_root: str, rel_path: str, inc: str) -> str:
-    if inc.startswith("astrolabe/"):
-        rest = inc[len("astrolabe/") :]
-        if rest.startswith("standards/"):
-            return "standards/" + rest.split("/")[1]
-        if rest.startswith(("hal/virtual/", "hal/uhd/")):
-            return "hal_concrete"
-        return rest.split("/")[0]
-    cand = os.path.normpath(os.path.join(os.path.dirname(rel_path), inc)).replace("\\", "/")
-    if not os.path.exists(os.path.join(repo_root, cand)):
-        return ""
-    hal_prefixes = ("src/hal/virtual/", "src/hal/uhd/", "include/astrolabe/hal/virtual/", "include/astrolabe/hal/uhd/")
-    if cand.startswith(hal_prefixes):
-        return "hal_concrete"
-    lay = layer_of_path(cand)
-    return "" if lay == "other" else lay
-
-
-def check_zigbee_include(repo_root: str, rel_path: str, delim: str, inc: str, failures: list[str]) -> None:
-    if inc == "astrolabe/plugin/plugin_abi.h":
-        return
-    if delim == "<" and inc.endswith(".h") and not inc.startswith("astrolabe/"):
-        return
-    cand = os.path.normpath(os.path.join(os.path.dirname(rel_path), inc)).replace("\\", "/")
-    if delim == '"' and cand.startswith("plugins/sample_zigbee/") and os.path.exists(
-        os.path.join(repo_root, cand)
-    ):
-        return
-    failures.append(f"[DAG] Pure-C11 plugin {rel_path} includes forbidden header {delim}{inc}")
-
-
-def check_dag_includes(repo_root: str, rel_path: str, raw: str, failures: list[str]) -> None:
-    if rel_path == "include/astrolabe/core/host_engine.hpp":
-        return
-    lay = layer_of_path(rel_path)
-    if lay == "other":
-        return
-    for m in re.finditer(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]', raw, re.MULTILINE):
-        delim, inc = m.group(1), m.group(2)
-        if lay == "zigbee_c11":
-            check_zigbee_include(repo_root, rel_path, delim, inc, failures)
-            continue
-        tgt = resolve_include_layer(repo_root, rel_path, inc)
-        if not tgt:
-            continue
-        if tgt == "hal_concrete":
-            if lay not in ("hal", "app"):
-                failures.append(f"[DAG] {rel_path} ({lay}) couples to concrete HAL header {inc}")
-        elif not (lay == "app" and tgt.startswith("standards/")):
-            if tgt not in ALLOWED_ASTRO_INCLUDES.get(lay, set()):
-                failures.append(f"[DAG] {rel_path} ({lay}) includes forbidden layer {tgt} via {inc}")
-
-
-def check_if_else_chains(rel_path: str, clean: str, failures: list[str]) -> None:
-    n = len(clean)
-    visited_else_ifs: set[int] = set()
-    for m in re.finditer(r"\bif(?:\s+constexpr)?\s*\(", clean):
-        if m.start() in visited_else_ifs:
-            continue
-        cur = skip_statement(clean, skip_balanced(clean, m.end() - 1, "(", ")"))
-        branches = 1
-        start_ln = clean.count("\n", 0, m.start()) + 1
-        while True:
-            while cur < n and clean[cur].isspace():
-                cur += 1
-            em = re.match(r"else\b", clean[cur:])
-            if not em:
-                break
-            after_else = cur + em.end()
-            while after_else < n and clean[after_else].isspace():
-                after_else += 1
-            im = re.match(r"if(?:\s+constexpr)?\s*\(", clean[after_else:])
-            branches += 1
-            if not im:
-                cur = skip_statement(clean, after_else)
-                break
-            visited_else_ifs.add(after_else)
-            p_open = after_else + im.end() - 1
-            cur = skip_statement(clean, skip_balanced(clean, p_open, "(", ")"))
-        if branches > MAX_IF_ELSE_BRANCHES:
-            failures.append(
-                f"[IF-ELSE] {rel_path}:{start_ln} has {branches}-branch chain (> {MAX_IF_ELSE_BRANCHES})"
-            )
-
-
-def _classify_open_brace(
-    state: dict[str, object], brace_kind: dict[int, str], depth: int
-) -> str:
-    if state["in_ctor"] and depth == int(state["ctor_depth"]) + 1:
-        if bool(state["ctor_ready"]):
-            state["in_ctor"] = False
-            return "func"
-        return "ctor_init"
-    if state["last_kw"] == "ns" and not state["saw_pclose"]:
-        return "ns"
-    if state["last_kw"] == "type" and not state["saw_pclose"]:
-        return "type"
-    parent_k = brace_kind.get(depth - 1, "top")
-    is_func = parent_k in ("top", "ns", "type") and bool(state["saw_pclose"]) and state["last_kw"] != "ctrl"
-    return "func" if is_func else "block"
-
-
+CPP_TYPE_ATTR_KWS = {
+    "alignas", "__attribute__", "declspec", "__declspec",
+    "sizeof", "alignof", "decltype", "noexcept",
+}
 CPP_KW_KIND = {
     **{k: "ns" for k in ("namespace", "extern")},
     **{k: "type" for k in ("class", "struct", "enum", "union")},
@@ -302,47 +44,199 @@ CPP_KW_KIND = {
 }
 
 
-def _step_cpp_non_brace(tok: str, state: dict[str, object], depth: int) -> None:
-    kw = CPP_KW_KIND.get(tok)
-    pdepth = int(state["pdepth"])
-    if kw == "ctrl" or kw == "ns":
-        state["last_kw"] = kw
-        if kw == "ns":
-            state["saw_pclose"] = False
-    elif kw == "type" and pdepth == 0 and not state["in_ctor"]:
-        state["last_kw"], state["saw_pclose"] = "type", False
-    elif tok in ("(", ")"):
-        pdepth = pdepth + 1 if tok == "(" else max(0, pdepth - 1)
-        state["pdepth"] = pdepth
-        if tok == ")" and pdepth == 0:
-            state["saw_pclose"] = True
-            if state["in_ctor"] and depth == int(state["ctor_depth"]):
-                state["ctor_ready"] = True
-    elif pdepth == 0:
-        _step_cpp_punct(tok, state, depth)
+def count_code_lines(clines: list[str], l0: int, l1: int) -> int:
+    return sum(1 for k in range(l0 - 1, min(l1, len(clines))) if clines[k].strip() not in ("", "{", "}"))
+
+
+def _classify_open_brace(state: dict[str, object], brace_kind: dict[int, str], depth: int) -> str:
+    parent_k = brace_kind.get(depth - 1, "top")
+    if parent_k == "req_expr" or int(state["pdepth"]) > 0:
+        return "req_expr"
+    if state["in_req_expr"]:
+        state["in_req_expr"] = False
+        return "req_expr"
+    if state["in_ctor"] and depth == int(state["ctor_depth"]) + 1:
+        if bool(state["ctor_ready"]):
+            state["in_ctor"] = False
+            return "func"
+        return "ctor_init"
+    if state["last_kw"] == "ns" and not state["saw_pclose"]:
+        return "ns"
+    if state["last_kw"] == "type":
+        return "type"
+    is_func = parent_k in ("top", "ns", "type") and bool(state["saw_pclose"]) and state["last_kw"] != "ctrl"
+    return "func" if is_func else "block"
 
 
 def _step_cpp_punct(tok: str, state: dict[str, object], depth: int) -> None:
-    if tok == ";" :
+    if tok == ";":
         state["last_kw"], state["saw_pclose"], state["in_ctor"] = None, False, False
+        state["in_trailing_ret"], state["in_req_clause"], state["in_req_expr"] = False, False, False
+        state["in_trailing_req"], state["in_type_base"] = False, False
+    elif tok == "=":
+        state["saw_pclose"] = False
+    elif tok == "->":
+        state["in_trailing_ret"] = True
     elif tok == "," and state["in_ctor"] and depth == int(state["ctor_depth"]):
         state["ctor_ready"] = False
-    elif tok == ":" and state["saw_pclose"] and state["last_kw"] != "ctrl" and not state["in_ctor"]:
-        if state["cur_bkind"] in ("top", "ns", "type"):
-            state["in_ctor"], state["ctor_depth"], state["ctor_ready"] = True, depth, False
+    elif tok == ":":
+        if state["last_kw"] == "type":
+            state["in_type_base"] = True
+        elif state["saw_pclose"] and state["last_kw"] != "ctrl" and not state["in_ctor"]:
+            if state["cur_bkind"] in ("top", "ns", "type"):
+                state["in_ctor"], state["ctor_depth"], state["ctor_ready"] = True, depth, False
+
+
+def _step_cpp_template_angle(tok: str, state: dict[str, object]) -> bool:
+    tdepth = int(state["tdepth"])
+    if state["want_tpl_angle"]:
+        state["want_tpl_angle"] = False
+        if tok == "<":
+            state["tdepth"], state["tpl_pdepth"] = 1, 0
+            return True
+    if tdepth > 0:
+        tp = int(state["tpl_pdepth"])
+        if tok == "(":
+            state["tpl_pdepth"] = tp + 1
+        elif tok == ")":
+            state["tpl_pdepth"] = max(0, tp - 1)
+        elif tp == 0 and tok == "<":
+            state["tdepth"] = tdepth + 1
+        elif tp == 0 and tok == ">":
+            state["tdepth"] = tdepth - 1
+        return True
+    return False
+
+
+def _in_open_cpp_attr(clean: str, start: int, end: int) -> bool:
+    op = clean.rfind("[[", start, end)
+    return op != -1 and clean.rfind("]]", op, end) == -1
+
+
+def _step_cpp_parens(tok: str, pos: int, clean: str, state: dict[str, object], depth: int) -> None:
+    pdepth = int(state["pdepth"])
+    if tok == "(" and pdepth == 0:
+        pm = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", clean[max(0, pos - 64) : pos])
+        attr_start = int(state["type_pos"]) if state["last_kw"] == "type" else 0
+        in_attr = _in_open_cpp_attr(clean, attr_start, pos)
+        is_attr_kw = bool(
+            in_attr or int(state["bkt_depth"]) > 0 or (pm and pm.group(1) in CPP_TYPE_ATTR_KWS)
+        )
+        state["paren_is_attr"] = is_attr_kw
+        if state["last_kw"] == "type" and not state["in_type_base"] and not is_attr_kw:
+            state["last_kw"] = None
+    pdepth = pdepth + 1 if tok == "(" else max(0, pdepth - 1)
+    state["pdepth"] = pdepth
+    if tok == ")" and pdepth == 0:
+        if state["last_kw"] != "type" and not state["paren_is_attr"]:
+            state["saw_pclose"] = True
+        state["paren_is_attr"] = False
+        if state["in_ctor"] and depth == int(state["ctor_depth"]):
+            state["ctor_ready"] = True
+
+
+def _step_cpp_non_brace(tok: str, pos: int, clean: str, state: dict[str, object], depth: int) -> None:
+    if state["cur_bkind"] == "req_expr":
+        return
+    pdepth = int(state["pdepth"])
+    if pdepth == 0 and _step_cpp_template_angle(tok, state):
+        return
+    if tok in ("[", "]"):
+        if pdepth == 0:
+            bd = int(state["bkt_depth"])
+            state["bkt_depth"] = bd + 1 if tok == "[" else max(0, bd - 1)
+        return
+    if tok in ("(", ")"):
+        _step_cpp_parens(tok, pos, clean, state, depth)
+        return
+    if tok == ">" and pdepth == 0 and int(state["tdepth"]) == 0:
+        if not (state["in_trailing_ret"] or state["in_trailing_req"] or state["in_ctor"]):
+            state["saw_pclose"] = False
+        return
+    if tok == "template" and pdepth == 0 and state["cur_bkind"] in ("top", "ns", "type"):
+        state["want_tpl_angle"] = True
+        return
+    if tok == "requires" and pdepth == 0:
+        prev_seg = clean[:pos].rstrip()
+        is_expr_ctx = bool(state["in_req_clause"]) or prev_seg[-1:] in ("=", "(", ",", "&", "|", "!") or bool(
+            re.search(r"\b(?:requires|and|or|not|return|co_return|co_yield)$", prev_seg)
+        )
+        state["in_req_expr" if is_expr_ctx else "in_req_clause"] = True
+        if not is_expr_ctx and state["saw_pclose"]:
+            state["in_trailing_req"] = True
+        return
+    kw = CPP_KW_KIND.get(tok)
+    if kw in ("ctrl", "ns"):
+        state["last_kw"] = kw
+        if kw == "ns":
+            state["saw_pclose"] = False
+    elif kw == "type" and pdepth == 0 and not (state["in_ctor"] or state["in_trailing_ret"] or state["in_trailing_req"]):
+        state["last_kw"], state["saw_pclose"], state["type_pos"], state["in_type_base"] = "type", False, pos, False
+    elif pdepth == 0 and tok not in ("<", ">", "<<", "<=", ">=", "<=>", "==", "!="):
+        _step_cpp_punct(tok, state, depth)
+
+
+def _skip_ws_and_attrs(clean: str, cur: int) -> int:
+    n = len(clean)
+    while cur < n:
+        if clean[cur].isspace():
+            cur += 1
+        elif clean[cur : cur + 2] == "[[":
+            cur = skip_balanced(clean, cur, "[", "]")
+        else:
+            break
+    return cur
+
+
+def _check_cpp_lambdas(
+    rel_path: str, clean: str, clines: list[str], checked: set[int], failures: list[str]
+) -> None:
+    n, idx = len(clean), 0
+    while idx < n:
+        pos = clean.find("[", idx)
+        if pos == -1:
+            break
+        prev = clean[:pos].rstrip()
+        if prev and (prev[-1].isalnum() or prev[-1] in ("_", ")", "]")):
+            idx = pos + 1
+            continue
+        cur = _skip_ws_and_attrs(clean, skip_balanced(clean, pos, "[", "]"))
+        if cur < n and clean[cur] == "<":
+            cur = _skip_ws_and_attrs(clean, skip_cpp_tpl_angles(clean, cur))
+        if cur < n and clean[cur] == "(":
+            cur = skip_balanced(clean, cur, "(", ")")
+        cur = skip_lambda_specifiers(clean, cur)
+        if cur < n and clean[cur] == "{" and cur not in checked:
+            b_end = skip_balanced(clean, cur, "{", "}")
+            l0, l1 = clean.count("\n", 0, cur) + 1, clean.count("\n", 0, b_end) + 1
+            cnt = count_code_lines(clines, l0, l1)
+            if cnt > MAX_FUNC_CODE_LINES:
+                failures.append(f"[LAMBDA-SIZE] {rel_path}:{l0}-{l1} has {cnt} code lines (> {MAX_FUNC_CODE_LINES})")
+            checked.add(cur)
+        idx = pos + 1
+
+
+def _reset_cpp_brace_state(state: dict[str, object]) -> None:
+    state["last_kw"], state["saw_pclose"], state["in_trailing_ret"] = None, False, False
+    state["in_req_clause"], state["in_trailing_req"], state["want_tpl_angle"] = False, False, False
+    state["tdepth"], state["tpl_pdepth"], state["bkt_depth"], state["in_type_base"] = 0, 0, 0, False
 
 
 def check_c_cpp_functions(rel_path: str, clean: str, clines: list[str], failures: list[str]) -> None:
     tok_re = re.compile(
-        r"::|\b(?:namespace|extern|class|struct|enum|union|if|for|while|switch|catch|else|do)\b|[{}();,:]"
+        r"::|->|<=>|<<|<=|>=|==|!=|\b(?:namespace|extern|template|class|struct|enum|union|if|for|while|switch|catch|else|do|requires)\b|[{}()\[\];,:<>=]"
     )
     depth = 0
     state: dict[str, object] = {
-        "pdepth": 0, "last_kw": None, "saw_pclose": False,
-        "in_ctor": False, "ctor_depth": 0, "ctor_ready": False, "cur_bkind": "top",
+        "pdepth": 0, "tdepth": 0, "tpl_pdepth": 0, "bkt_depth": 0, "want_tpl_angle": False,
+        "last_kw": None, "type_pos": 0, "saw_pclose": False, "paren_is_attr": False,
+        "in_trailing_ret": False, "in_req_clause": False, "in_trailing_req": False,
+        "in_req_expr": False, "in_type_base": False, "in_ctor": False, "ctor_depth": 0,
+        "ctor_ready": False, "cur_bkind": "top",
     }
     brace_open: dict[int, int] = {}
     brace_kind: dict[int, str] = {}
+    checked_opens: set[int] = set()
     for m in tok_re.finditer(clean):
         tok = m.group(0)
         if tok == "{":
@@ -350,11 +244,13 @@ def check_c_cpp_functions(rel_path: str, clean: str, clines: list[str], failures
             brace_open[depth] = m.start()
             brace_kind[depth] = _classify_open_brace(state, brace_kind, depth)
             state["cur_bkind"] = brace_kind[depth]
-            state["last_kw"], state["saw_pclose"] = None, False
+            if brace_kind[depth] != "req_expr":
+                _reset_cpp_brace_state(state)
         elif tok == "}":
             kind = brace_kind.pop(depth, None)
             op = brace_open.pop(depth, 0)
             if kind == "func":
+                checked_opens.add(op)
                 l0, l1 = clean.count("\n", 0, op) + 1, clean.count("\n", 0, m.end()) + 1
                 cnt = count_code_lines(clines, l0, l1)
                 if cnt > MAX_FUNC_CODE_LINES:
@@ -363,13 +259,15 @@ def check_c_cpp_functions(rel_path: str, clean: str, clines: list[str], failures
             state["cur_bkind"] = brace_kind.get(depth, "top")
             if kind == "ctor_init" and state["in_ctor"] and depth == int(state["ctor_depth"]):
                 state["ctor_ready"] = True
-            state["last_kw"], state["saw_pclose"] = None, False
+            if kind != "req_expr":
+                _reset_cpp_brace_state(state)
         else:
-            _step_cpp_non_brace(tok, state, depth)
+            _step_cpp_non_brace(tok, m.start(), clean, state, depth)
+    _check_cpp_lambdas(rel_path, clean, clines, checked_opens, failures)
 
 
 def _is_js_iife_wrapper(clean: str, b_open: int, b_end: int) -> bool:
-    head = re.fullmatch(r"\(\s*(?:(?:async\s+)?function\s*\([^)]*\)|\(\s*\)\s*=>)", clean[:b_open].strip())
+    head = re.fullmatch(r"\(\s*(?:(?:async\s+)?function\s*\*?\s*\([^)]*\)|\(\s*\)\s*=>)", clean[:b_open].strip())
     tail = re.fullmatch(r"\)\s*\(\s*\)\s*;?", clean[b_end:].strip())
     return bool(head and tail)
 
@@ -391,7 +289,7 @@ def _record_js_func(
 
 def check_js_functions(rel_path: str, clean: str, clines: list[str], failures: list[str]) -> None:
     seen: set[tuple[int, int]] = set()
-    for fm in re.finditer(r"\bfunction(?:\s+[A-Za-z0-9_$]+)?\s*\(", clean):
+    for fm in re.finditer(r"\bfunction(?:\s*\*\s*[A-Za-z0-9_$]*|\s+[A-Za-z0-9_$]+)?\s*\(", clean):
         p_end = skip_balanced(clean, fm.end() - 1, "(", ")")
         while p_end < len(clean) and clean[p_end].isspace():
             p_end += 1
@@ -399,7 +297,10 @@ def check_js_functions(rel_path: str, clean: str, clines: list[str], failures: l
             _record_js_func(rel_path, clean, clines, fm.start(), p_end, seen, failures)
     for am in re.finditer(r"(?:\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>\s*\{", clean):
         _record_js_func(rel_path, clean, clines, am.start(), am.end() - 1, seen, failures)
-    for mm in re.finditer(r"(?:^|[,{;\n])\s*(?:async\s+)?(?:get\s+|set\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", clean):
+    meth_re = re.compile(
+        r"(?:^|[,{;\n}])\s*(?:static(?:\s+|\s*(?=\*)))?(?:async(?:\s+|\s*(?=\*)))?\*?\s*(?:(?:get|set)\s+)?(#?[A-Za-z_$][A-Za-z0-9_$]*)\s*\("
+    )
+    for mm in meth_re.finditer(clean):
         if mm.group(1) not in JS_NON_METHOD_KWS:
             p_end = skip_balanced(clean, mm.end() - 1, "(", ")")
             while p_end < len(clean) and clean[p_end].isspace():
@@ -453,27 +354,112 @@ def inspect_file(repo_root: str, full_p: str, failures: list[str]) -> None:
     if rel_p.endswith((".hpp", ".h", ".cpp", ".c")):
         check_dag_includes(repo_root, rel_p, raw, failures)
         clean = strip_c_cpp(raw)
-        check_if_else_chains(rel_p, clean, failures)
+        check_if_else_chains(rel_p, clean, failures, MAX_IF_ELSE_BRANCHES)
         check_c_cpp_functions(rel_p, clean, clean.splitlines(), failures)
     elif rel_p.endswith(".js"):
         clean = strip_js(raw)
-        check_if_else_chains(rel_p, clean, failures)
+        check_if_else_chains(rel_p, clean, failures, MAX_IF_ELSE_BRANCHES, is_js=True)
         check_js_functions(rel_p, clean, clean.splitlines(), failures)
     elif rel_p.endswith(".py"):
         check_python_ast(rel_p, raw, failures)
 
 
+def _self_test_dag_and_cpp(repo_root: str) -> list[str]:
+    errs: list[str] = []
+    for label, src, expect_hit in (
+        ("core-engine-fwd", '#include "astrolabe/core/host_engine.hpp"\n', True),
+        ("str-blk-comment", 'const char* a = "/*";\n#include <astrolabe/engine/host_engine.hpp>\nconst char* b = "*/";\n', True),
+        ("raw-str-fp", 'const char* r = R"(\n#include <astrolabe/hal/virtual/virtual_rf_device.hpp>\n)";\n', False),
+        ("raw-str-fn", 'const char* r = R"(\n/*\n)";\n#include <astrolabe/hal/virtual/virtual_rf_device.hpp>\n', True),
+        ("inc-inline-blk", '#include /* hi */ "astrolabe/hal/virtual/virtual_rf_device.hpp"\n', True),
+        ("inc-macro", "#include SOME_MACRO_HDR\n", True),
+        ("inc-next", '#include_next <stdint.h>\n', True),
+        ("inc-digraph", '%:include "astrolabe/hal/virtual/virtual_rf_device.hpp"\n', True),
+        ("inc-abs", '#include "/abs/path/virtual_rf_device.hpp"\n', True),
+    ):
+        fd: list[str] = []
+        check_dag_includes(repo_root, "include/astrolabe/core/x.hpp", src, fd)
+        if bool(fd) != expect_hit:
+            errs.append(f"[SELF-TEST] DAG check mismatch on {label}")
+    body = "int x = 0;\n" * (MAX_FUNC_CODE_LINES + 2)
+    for label, snippet, expect_hit in (
+        ("tpl-class", f"template<class T> void f(T) {{\n{body}}}\n", True),
+        ("elab-ret", f"struct Foo f() {{\n{body}}}\n", True),
+        ("trailing-req", f"template<typename T> void f(T) requires C<T> {{\n{body}}}\n", True),
+        ("req-expr-semi", f"template<typename T> void f(T t) requires requires {{ t.x(); }} {{\n{body}}}\n", True),
+        ("tpl-le-op", f"template<typename T, std::enable_if_t<sizeof(T) <= 8, int> = 0> void f(T) {{\n{body}}}\n", True),
+        ("req-elab-type", f"template<typename T> void f(T) requires std::is_base_of_v<struct B, T> {{\n{body}}}\n", True),
+        ("type-attr-fp", f'struct [[nodiscard("ok")]] Foo : Base<sizeof(int)> {{\n{body}}};\n', False),
+        ("concept-req-fp", f"template<typename T> concept Big = Foo<T> and requires(T a) {{\n{body}}};\n", False),
+        ("lead-req-fp", f"template<typename T> requires requires(T t) {{\n{body}}} void tiny(T) {{}}\n", False),
+        ("spliced-cmt", f"/\\\n/ cmt {{\nvoid big() {{\n{body}}}\n", True),
+        ("str-line-cont", f'const char* s = "abc \\\n{{";\nvoid big() {{\n{body}}}\n', True),
+        ("str-esc-splice", f'const char* s = "abc\\\\\nn{{";\nvoid big() {{\n{body}}}\n', True),
+        ("ret-char-brace", f"char f() {{ return'{{'; }}\nvoid big() {{\n{body}}}\n", True),
+        ("exp-hex-sep", f"void ok() {{ if (x > 1e1'0 && ch == '{{') return; double z = 0x1'0p1'0 + 0x.1p1'0; }}\nvoid big() {{\n{body}}}\n", True),
+        ("lead-req-struct-fp", f"template<typename T> requires (sizeof(T) > 4) struct BigS {{\n{body}}};\n", False),
+        ("alignas-table-fp", f"alignas(64) constexpr int kTbl[] = {{\n{body}}};\n", False),
+        ("direct-init-tbl-fp", f"alignas(64) constexpr int kTbl[(4 * 16)] {{\n{body}}};\nstatic constexpr std::array<int, (1 + 2)> kA{{{{\n{body}}}}};\n", False),
+        ("paren-req-expr-fp", f"template<typename T> void tiny(T) requires (requires(T t) {{\n{body}}}) {{}}\n", False),
+        ("paren-req-trail-fn", f"template<typename T> void big(T) requires (requires(T t) {{ t.x(); }}) && std::is_base_of_v<struct B, T> {{\n{body}}}\n", True),
+        ("lam-tpl-attr", f"const Fn kFns[] = {{ [][[nodiscard]]<int N = 1 << 4>() \\\n{{\n{body}}} }};\n", True),
+        ("lam-req-noexc-sh", f"const Fn kFns[] = {{ []<typename T>(T x) noexcept(noexcept(f(x))) -> std::enable_if_t<sizeof(T) <= 8, int> requires (sizeof(T) > 0) {{\n{body}}} }};\n", True),
+    ):
+        fc: list[str] = []
+        clean = strip_c_cpp(snippet)
+        check_c_cpp_functions("t.cpp", clean, clean.splitlines(), fc)
+        if bool(fc) != expect_hit:
+            errs.append(f"[SELF-TEST] C++ size parser mismatch on {label}")
+    return errs
+
+
+def _self_test_gate(repo_root: str) -> list[str]:
+    errs = _self_test_dag_and_cpp(repo_root)
+    body = "int x = 0;\n" * (MAX_FUNC_CODE_LINES + 2)
+    for label, js_src in (
+        ("postfix-regex", f"const v = a++ / b; const r = /[/']/g;\nfunction big() {{\n{body}}}\n"),
+        ("member-kw-div", f'const r = stats.in / 2, u = obj.if(a) / 2, s = "a/";\nclass C {{ #big() {{\n{body}}} }}\nconst end = "";\n'),
+        ("for-await-default", f"export default /a'b/;\nasync function a(xs) {{ for await (const x of xs) /c'd/.test(x); }}\nfunction big() {{\n{body}}}\n"),
+        ("ctrl-kw-regex", f"if (a) /a'b/.test(s); else /c'd/.test(s); await /e'f/;\nfunction big() {{\n{body}}}\n"),
+        ("gen-fn-nospace", f"function*big() {{\n{body}}}\n"),
+        ("gen-async-nospace", f"class C {{ async*gen() {{\n{body}}} }}\n"),
+        ("gen-static-nospace", f"class C {{ static*gen() {{\n{body}}} }}\n"),
+    ):
+        fjs: list[str] = []
+        jsc = strip_js(js_src)
+        check_js_functions("t.js", jsc, jsc.splitlines(), fjs)
+        if not fjs:
+            errs.append(f"[SELF-TEST] JS lexer missed {label}")
+    for label, src, is_js in (
+        ("lambda-dowhile", "if (a) run([&]{ x(); }); else if (b) do { y(); } while (0); else if (c) z(); else if (d) z(); else if (e) z(); else z();", False),
+        ("else-attr-nested", "if (a) [[likely]] { x(); } else [[unlikely]] if (b) if (in1) y(); else y2(); else if (c) z(); else if (d) z(); else if (e) z(); else z();", False),
+        ("macro-linecont", "#define D(k) \\\n if (a) try { x(); } catch (...) { y(); } \\\n else if (b) z(); \\\n else if (c) z(); \\\n else if (d) z(); \\\n else if (e) z(); \\\n else z();\n", False),
+        ("if-consteval", "if consteval { a(); } else if (b) c(); else if (d) e(); else if (f) g(); else if (h) i(); else j();", False),
+        ("js-asi-forawait", "if (a) for await (const x of xs) { f(x); }\nelse if (b) x++\nelse if (c) y--\nelse if (d) return 4\nelse if (e) return 5\nelse return 6\n", True),
+    ):
+        fch: list[str] = []
+        cleaned = strip_js(src) if is_js else strip_c_cpp(src)
+        check_if_else_chains("t.js" if is_js else "t.cpp", cleaned, fch, MAX_IF_ELSE_BRANCHES, is_js=is_js)
+        if not fch:
+            errs.append(f"[SELF-TEST] if-else chain check missed {label}")
+    return errs
+
+
 def main() -> int:
     repo_root = sys.argv[1] if len(sys.argv) >= 2 else os.getcwd()
-    failures: list[str] = []
-    scanned_files = 1
-    inspect_file(repo_root, os.path.join(repo_root, "CMakeLists.txt"), failures)
+    failures: list[str] = _self_test_gate(repo_root)
+    scanned_files = 0
+    for root_file in ("CMakeLists.txt", "CMakePresets.json"):
+        full_rf = os.path.join(repo_root, root_file)
+        if os.path.exists(full_rf):
+            scanned_files += 1
+            inspect_file(repo_root, full_rf, failures)
 
     exts = (".hpp", ".h", ".cpp", ".c", ".js", ".css", ".html", ".py", ".cmake")
     for sub in ("cmake", "include", "src", "plugins", "web", "tests"):
         for dp, _, fns in os.walk(os.path.join(repo_root, sub)):
             for fn in sorted(fns):
-                if fn.endswith(exts):
+                if fn == "CMakeLists.txt" or fn.endswith(exts):
                     scanned_files += 1
                     inspect_file(repo_root, os.path.join(dp, fn), failures)
 

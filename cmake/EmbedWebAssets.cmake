@@ -130,12 +130,4 @@ std::optional<EmbeddedAsset> find_embedded_web_asset(std::string_view path) {
 
 get_filename_component(OUT_DIR "${OUTPUT_CPP}" DIRECTORY)
 file(MAKE_DIRECTORY "${OUT_DIR}")
-
-if(EXISTS "${OUTPUT_CPP}")
-    file(READ "${OUTPUT_CPP}" OLD_CONTENT)
-    if(OLD_CONTENT STREQUAL CPP_FINAL)
-        return()
-    endif()
-endif()
-
 file(WRITE "${OUTPUT_CPP}" "${CPP_FINAL}")

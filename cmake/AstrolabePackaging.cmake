@@ -13,8 +13,13 @@ install(TARGETS astrolabe-host astrolabe-wavegen
 
 install(TARGETS astrolabe_plugin_zigbee
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/astrolabe/plugins
+        COMPONENT Runtime
+        NAMELINK_SKIP
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}/plugins
-    COMPONENT Runtime
+        COMPONENT Runtime
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/astrolabe/plugins
+        COMPONENT Unpackaged
+        EXCLUDE_FROM_ALL
 )
 
 # Install the self-contained C11 Plugin SDK header (external plugins have zero C++ library deps).
@@ -58,20 +63,41 @@ set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_BINARY_DIR}/packaging/README.txt
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "Astrolabe")
 set(CPACK_STRIP_FILES TRUE)
 
-# Platform-specific installer generators
+# Platform-specific installer generators (auto-detect optional packagers so single-distro runs succeed)
 if(APPLE)
-    set(CPACK_GENERATOR "productbuild;TGZ")
+    find_program(_ASTROLABE_PRODUCTBUILD NAMES productbuild QUIET)
+    if(_ASTROLABE_PRODUCTBUILD)
+        set(CPACK_GENERATOR "productbuild;TGZ")
+    else()
+        set(CPACK_GENERATOR "TGZ")
+    endif()
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr/local")
     set(CPACK_PRODUCTBUILD_IDENTIFIER "io.astrolabe.rfhost")
 elseif(WIN32)
-    set(CPACK_GENERATOR "NSIS;ZIP")
+    find_program(_ASTROLABE_MAKENSIS NAMES makensis QUIET)
+    if(_ASTROLABE_MAKENSIS)
+        set(CPACK_GENERATOR "NSIS;ZIP")
+    else()
+        set(CPACK_GENERATOR "ZIP")
+    endif()
     set(CPACK_NSIS_DISPLAY_NAME "Astrolabe RF Test Host")
     set(CPACK_NSIS_PACKAGE_NAME "Astrolabe")
     set(CPACK_NSIS_MODIFY_PATH ON)
     set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 else()
-    # Linux: .deb, .rpm, and portable .tar.gz
-    set(CPACK_GENERATOR "DEB;RPM;TGZ")
+    # Linux: enable .deb and .rpm when their host packagers exist, always keep portable .tar.gz
+    set(_ASTROLABE_LINUX_GENS "")
+    find_program(_ASTROLABE_DPKG_DEB NAMES dpkg-deb QUIET)
+    find_program(_ASTROLABE_DPKG_SHLIBDEPS NAMES dpkg-shlibdeps QUIET)
+    if(_ASTROLABE_DPKG_DEB AND _ASTROLABE_DPKG_SHLIBDEPS)
+        list(APPEND _ASTROLABE_LINUX_GENS "DEB")
+    endif()
+    find_program(_ASTROLABE_RPMBUILD NAMES rpmbuild QUIET)
+    if(_ASTROLABE_RPMBUILD)
+        list(APPEND _ASTROLABE_LINUX_GENS "RPM")
+    endif()
+    list(APPEND _ASTROLABE_LINUX_GENS "TGZ")
+    set(CPACK_GENERATOR "${_ASTROLABE_LINUX_GENS}")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Astrolabe Contributors")
     set(CPACK_DEBIAN_PACKAGE_SECTION "science")

@@ -12,6 +12,10 @@ cmake-build-*/
 logs/
 *.sigmf-data
 *.sigmf-meta
+*.profraw
+*.profdata
+__pycache__/
+*.pyc
 
 # IDE & OS metadata
 .DS_Store
