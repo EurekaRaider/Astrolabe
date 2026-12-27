@@ -1,7 +1,9 @@
 #include "web_api_common.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace astrolabe::web::detail {
@@ -13,7 +15,16 @@ namespace {
     auto list = engine.list_fixtures();
     if (!list) return map_engine_error(list.error());
     const std::string active = engine.active_fixture();
-    const std::string req_fix = to_upper(req.query_param("fixture").value_or(active));
+    std::string req_fix = active;
+    if (const auto q_fix = req.query_param("fixture")) {
+        const auto canon_fix = validate_fixture_id(*q_fix);
+        if (!canon_fix) {
+            return HttpResponse::error_json(
+                400, "Bad Request", "INVALID_ARGUMENT",
+                "Invalid fixture id: use 1..64 chars from [A-Za-z0-9_.-]");
+        }
+        req_fix = *canon_fix;
+    }
     const std::string raw_port = req.query_param("port").value_or("PORT1");
     const auto canon_port = scpi::validate_fixture_port_id(raw_port);
     if (!canon_port) {
@@ -59,7 +70,13 @@ namespace {
     if (!f || !f->as_string()) {
         return HttpResponse::error_json(400, "Bad Request", "MISSING_ARG", "fixture_id required");
     }
-    auto r = router.set_inst_fixture("GLOBAL", *f->as_string());
+    const auto canon_fix = validate_fixture_id(*f->as_string());
+    if (!canon_fix) {
+        return HttpResponse::error_json(
+            400, "Bad Request", "INVALID_ARGUMENT",
+            "Invalid fixture_id: use 1..64 chars from [A-Za-z0-9_.-]");
+    }
+    auto r = router.set_inst_fixture("GLOBAL", *canon_fix);
     if (!r) return map_engine_error(r.error());
     JsonWriter jw;
     jw.begin_object();
@@ -104,11 +121,13 @@ namespace {
     std::string fix_id = engine.active_fixture();
     if (const auto* fv = body->find("fixture_id")) {
         const auto s = fv->as_string();
-        if (!s || trim(*s).empty() || has_nul_byte(*s)) {
-            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
-                                            "fixture_id must be a non-empty string");
+        const auto canon_fix = s ? validate_fixture_id(*s) : std::nullopt;
+        if (!canon_fix) {
+            return HttpResponse::error_json(
+                400, "Bad Request", "INVALID_ARGUMENT",
+                "Invalid fixture_id: use 1..64 chars from [A-Za-z0-9_.-]");
         }
-        fix_id = to_upper(trim(*s));
+        fix_id = *canon_fix;
     }
     std::string port_id = "PORT1";
     if (const auto* pv = body->find("port_id")) {
@@ -138,13 +157,59 @@ namespace {
 
     auto r = engine.replace_fixture_losses(port_id, fix_id, pts);
     if (!r) return map_engine_error(r.error());
-    (void)router.notify_global_fixture_loss_changed();
+    if (auto rt = router.notify_global_fixture_loss_changed(fix_id); !rt) {
+        return map_engine_error(rt.error());
+    }
     JsonWriter jw;
     jw.begin_object();
     jw.field_bool("ok", true);
     jw.field_uint("count", static_cast<std::uint64_t>(pts.size()));
     jw.end_object();
     return HttpResponse::json(200, "OK", jw.take());
+}
+
+struct LoggerPatchArgs {
+    std::optional<std::string> directory;
+    std::optional<LogLevel> level;
+    std::optional<bool> enabled;
+};
+
+[[nodiscard]] bool parse_logger_patch_args(const JsonValue& body,
+                                           LoggerPatchArgs& out,
+                                           HttpResponse& err_out) {
+    if (const auto* d = body.find("directory")) {
+        auto s = d->as_string();
+        if (!s || trim_view(*s).empty() || has_nul_byte(*s)) {
+            err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                               "directory must be a valid non-empty path");
+            return false;
+        }
+        out.directory = std::move(*s);
+    }
+    if (const auto* l = body.find("level")) {
+        auto s = l->as_string();
+        if (!s) {
+            err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                               "level must be a string");
+            return false;
+        }
+        auto lvl = AsyncLogger::parse_level(*s);
+        if (!lvl) {
+            err_out = map_engine_error(lvl.error());
+            return false;
+        }
+        out.level = *lvl;
+    }
+    if (const auto* en = body.find("enabled")) {
+        auto b = en->as_bool();
+        if (!b) {
+            err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                               "enabled must be a boolean");
+            return false;
+        }
+        out.enabled = *b;
+    }
+    return true;
 }
 
 [[nodiscard]] HttpResponse handle_logger_patch(scpi::ScpiRouter& router,
@@ -155,32 +220,21 @@ namespace {
     auto body = parse_body_or_error(req, perr);
     if (!body) return perr;
 
+    LoggerPatchArgs args;
+    if (!parse_logger_patch_args(*body, args, perr)) return perr;
+
     auto& logger = AsyncLogger::global();
-    if (const auto* d = body->find("directory")) {
-        auto s = d->as_string();
-        if (!s || trim(*s).empty() || has_nul_byte(*s)) {
-            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
-                                            "directory must be a valid non-empty path");
-        }
-        if (auto r = logger.set_directory(*s); !r) return map_engine_error(r.error());
+    const auto prev = logger.stats();
+    if (args.directory) {
+        if (auto r = logger.set_directory(*args.directory); !r) return map_engine_error(r.error());
     }
-    if (const auto* l = body->find("level")) {
-        auto s = l->as_string();
-        if (!s) {
-            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
-                                            "level must be a string");
+    if (args.level) logger.set_level(*args.level);
+    if (args.enabled) {
+        if (auto r = logger.set_enabled(*args.enabled); !r) {
+            if (args.level) logger.set_level(prev.level);
+            if (args.directory) (void)logger.set_directory(prev.directory);
+            return map_engine_error(r.error());
         }
-        auto lvl = AsyncLogger::parse_level(*s);
-        if (!lvl) return map_engine_error(lvl.error());
-        logger.set_level(*lvl);
-    }
-    if (const auto* en = body->find("enabled")) {
-        auto b = en->as_bool();
-        if (!b) {
-            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
-                                            "enabled must be a boolean");
-        }
-        if (auto r = logger.set_enabled(*b); !r) return map_engine_error(r.error());
     }
     router.notify_change("logger", "GLOBAL");
     JsonWriter jw;

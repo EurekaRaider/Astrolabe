@@ -27,7 +27,19 @@ void JsonWriter::write_comma_if_needed() {
 
 void JsonWriter::append_escaped(std::string_view s) {
     buf_.push_back('"');
-    for (unsigned char c : s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c >= 0x80u) {
+            const std::size_t seq_len = detail::utf8_multibyte_len(s, i);
+            if (seq_len > 0) {
+                buf_.append(s.substr(i, seq_len));
+                i += seq_len;
+            } else {
+                buf_.append("\\ufffd");
+                ++i;
+            }
+            continue;
+        }
         switch (c) {
         case '"': buf_.append("\\\""); break;
         case '\\': buf_.append("\\\\"); break;
@@ -46,6 +58,7 @@ void JsonWriter::append_escaped(std::string_view s) {
             }
             break;
         }
+        ++i;
     }
     buf_.push_back('"');
 }

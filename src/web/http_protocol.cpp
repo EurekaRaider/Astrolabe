@@ -118,7 +118,7 @@ constexpr std::uintmax_t kMaxStaticFileBytes = 16ULL * 1024ULL * 1024ULL;
 [[nodiscard]] bool contains_ctl_or_crlf(std::string_view s) noexcept {
     for (char c : s) {
         const auto u = static_cast<unsigned char>(c);
-        if (u == '\r' || u == '\n' || u == '\0') return true;
+        if ((u < 0x20u && u != '\t') || u == 0x7Fu) return true;
     }
     return false;
 }
@@ -335,7 +335,9 @@ bool parse_request_head(std::string_view head, HttpRequest& req, bool& duplicate
     const std::size_t line_end = head.find("\r\n");
     if (line_end == std::string_view::npos) return false;
     const std::string_view req_line = head.substr(0, line_end);
-    if (contains_ctl_or_crlf(req_line)) return false;
+    if (contains_ctl_or_crlf(req_line) || req_line.find('\t') != std::string_view::npos) {
+        return false;
+    }
 
     const std::size_t sp1 = req_line.find(' ');
     if (sp1 == std::string_view::npos) return false;
@@ -396,17 +398,23 @@ bool is_allowed_host_and_origin(const WebServerOptions& opts, const HttpRequest&
     const bool is_loopback_bind =
         (bind_lc == "127.0.0.1" || bind_lc == "localhost" || bind_lc == "::1" ||
          bind_lc == "[::1]");
-    if (is_loopback_bind) {
-        if (auto h = req.header("host")) {
-            const std::string host_only = extract_host_without_port(*h);
+    const bool is_wildcard_bind =
+        (bind_lc.empty() || bind_lc == "0.0.0.0" || bind_lc == "::" || bind_lc == "[::]");
+    if (auto h = req.header("host"); h && !is_wildcard_bind) {
+        const std::string host_only = extract_host_without_port(*h);
+        if (is_loopback_bind) {
             if (host_only != "127.0.0.1" && host_only != "localhost" && host_only != "[::1]") {
                 return false;
             }
+        } else {
+            const bool bare_v6 = bind_lc.front() != '[' && bind_lc.find(':') != std::string::npos;
+            const std::string expected_host = bare_v6 ? ("[" + bind_lc + "]") : bind_lc;
+            if (host_only != expected_host) return false;
         }
     }
     const bool is_mutating =
         (req.method != "GET" && req.method != "HEAD" && req.method != "OPTIONS");
-    if (!is_mutating) return true;
+    if (!is_mutating && req.path.rfind("/api/", 0) != 0) return true;
 
     if (auto sfs = req.header("sec-fetch-site")) {
         if (to_lower(trim_view(*sfs)) == "cross-site") return false;

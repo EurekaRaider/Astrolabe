@@ -2,6 +2,7 @@
 
 #include <astrolabe/core/types.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -12,6 +13,44 @@
 #include <vector>
 
 namespace astrolabe::web {
+
+namespace detail {
+
+[[nodiscard]] inline bool is_utf8_cont(unsigned char b) noexcept {
+    return (b & 0xC0u) == 0x80u;
+}
+
+// Validates a multi-byte UTF-8 sequence starting at s[pos] (for leading byte >= 0x80).
+// Returns 2, 3, or 4 when well-formed per RFC 3629 (rejecting overlongs, surrogates, > U+10FFFF),
+// or 0 for any ill-formed or truncated byte sequence.
+[[nodiscard]] inline std::size_t utf8_multibyte_len(std::string_view s, std::size_t pos) noexcept {
+    if (pos >= s.size()) return 0;
+    const auto b0 = static_cast<unsigned char>(s[pos]);
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 2 > s.size()) return 0;
+        return is_utf8_cont(static_cast<unsigned char>(s[pos + 1])) ? 2u : 0u;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (pos + 3 > s.size()) return 0;
+        const auto b1 = static_cast<unsigned char>(s[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(s[pos + 2]);
+        const unsigned char min_b1 = (b0 == 0xE0u) ? 0xA0u : 0x80u;
+        const unsigned char max_b1 = (b0 == 0xEDu) ? 0x9Fu : 0xBFu;
+        return (b1 >= min_b1 && b1 <= max_b1 && is_utf8_cont(b2)) ? 3u : 0u;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (pos + 4 > s.size()) return 0;
+        const auto b1 = static_cast<unsigned char>(s[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(s[pos + 2]);
+        const auto b3 = static_cast<unsigned char>(s[pos + 3]);
+        const unsigned char min_b1 = (b0 == 0xF0u) ? 0x90u : 0x80u;
+        const unsigned char max_b1 = (b0 == 0xF4u) ? 0x8Fu : 0xBFu;
+        return (b1 >= min_b1 && b1 <= max_b1 && is_utf8_cont(b2) && is_utf8_cont(b3)) ? 4u : 0u;
+    }
+    return 0;
+}
+
+} // namespace detail
 
 // Minimal self-contained RFC 8259 JSON DOM & serializer (zero external dependencies).
 class JsonValue {

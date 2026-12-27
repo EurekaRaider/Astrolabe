@@ -20,6 +20,44 @@ namespace astrolabe::web::detail {
     return s.find('\0') != std::string_view::npos;
 }
 
+[[nodiscard]] inline bool has_ascii_ctl(std::string_view s) noexcept {
+    for (char c : s) {
+        const auto u = static_cast<unsigned char>(c);
+        if (u < 0x20u || u == 0x7Fu) return true;
+    }
+    return false;
+}
+
+// Requires a non-empty trimmed fixture token (<= 64 chars) restricted to [A-Za-z0-9_.-].
+[[nodiscard]] inline std::optional<std::string> validate_fixture_id(std::string_view raw) {
+    if (has_ascii_ctl(raw)) return std::nullopt;
+    const std::string_view trimmed = trim_view(raw);
+    if (trimmed.empty() || trimmed.size() > 64) return std::nullopt;
+    for (char c : trimmed) {
+        const auto u = static_cast<unsigned char>(c);
+        const bool ok = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+                        (u >= '0' && u <= '9') || u == '_' || u == '.' || u == '-';
+        if (!ok) return std::nullopt;
+    }
+    return to_upper(trimmed);
+}
+
+[[nodiscard]] inline bool parse_optional_inst_id(const JsonValue& body,
+                                                 std::string& inst_out,
+                                                 HttpResponse& err_out) {
+    inst_out = "GLOBAL";
+    const auto* iv = body.find("inst_id");
+    if (!iv || iv->is_null()) return true;
+    const auto s = iv->as_string();
+    if (!s || has_ascii_ctl(*s) || trim_view(*s).empty()) {
+        err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                           "inst_id must be a non-empty string");
+        return false;
+    }
+    inst_out = to_upper(trim_view(*s));
+    return true;
+}
+
 [[nodiscard]] inline std::optional<double> parse_json_finite_double(const JsonValue* v) noexcept {
     if (!v) return std::nullopt;
     const auto n = v->as_number();
@@ -106,6 +144,21 @@ namespace astrolabe::web::detail {
         }
     }
     return out;
+}
+
+[[nodiscard]] inline bool parse_optional_param_map(const JsonValue& body,
+                                                   ParameterMap& out,
+                                                   HttpResponse& err_out) {
+    out.clear();
+    const auto* pv = body.find("params");
+    if (!pv || pv->is_null()) return true;
+    if (!pv->is_object()) {
+        err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                           "params must be a JSON object");
+        return false;
+    }
+    out = extract_param_map(pv);
+    return true;
 }
 
 [[nodiscard]] inline std::optional<JsonValue> parse_body_or_error(const HttpRequest& req,

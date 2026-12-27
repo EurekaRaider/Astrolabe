@@ -27,6 +27,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -66,6 +67,17 @@ inline TestSock connect_local(std::uint16_t port) {
 #endif
         return kInvalidSock;
     }
+#ifdef _WIN32
+    const DWORD tv_ms = 5000;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+#else
+    timeval tv{};
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
     return fd;
 }
 
@@ -182,8 +194,14 @@ struct WebServerHarness {
 
     ~WebServerHarness() {
         if (web) web->stop();
+        web.reset();
+        router.reset();
+        engine.reset();
+        store.reset();
         std::error_code ec;
         std::filesystem::remove(db_path, ec);
+        std::filesystem::remove(db_path.string() + "-wal", ec);
+        std::filesystem::remove(db_path.string() + "-shm", ec);
     }
 };
 

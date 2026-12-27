@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -61,6 +62,7 @@ void write_standards_and_instances_json(JsonWriter& jw, const scpi::ScpiRouter& 
         jw.field_bool("has_waveform_gen", has_wg);
         jw.field_bool("has_stitched_mask", mod->supports_stitched_mask());
         jw.field_bool("external_plugin", mod->is_external_plugin());
+        jw.field_double("default_papr_db", mod->signal_characteristics(VsaConfig{}, {}).papr_db);
         jw.end_object();
     }
     jw.end_array();
@@ -234,13 +236,25 @@ void write_station_headline_fields(JsonWriter& jw, const MeasurementResult& res)
                                     "Unknown stations API endpoint: " + req.path);
 }
 
+[[nodiscard]] bool is_json_content_type(std::string_view raw) noexcept {
+    constexpr std::string_view kExpected = "application/json";
+    const auto semi = raw.find(';');
+    const std::string_view essence =
+        trim_view(semi == std::string_view::npos ? raw : raw.substr(0, semi));
+    if (essence.size() != kExpected.size()) return false;
+    for (std::size_t i = 0; i < kExpected.size(); ++i) {
+        if (ascii_to_lower(essence[i]) != kExpected[i]) return false;
+    }
+    return true;
+}
+
 [[nodiscard]] HttpResponse handle_emergency_stop_post(scpi::ScpiRouter& router,
                                                       const WebServerOptions& opts,
                                                       const HttpRequest& req) {
     const auto ct = req.header("content-type");
     const bool has_csrf_proof =
         req.header("x-astrolabe-control").has_value() ||
-        (ct.has_value() && to_upper(*ct).find("APPLICATION/JSON") != std::string::npos);
+        (ct.has_value() && is_json_content_type(*ct));
     if (!has_csrf_proof) {
         return HttpResponse::error_json(
             403, "Forbidden", "CSRF_HEADER_REQUIRED",
@@ -267,15 +281,20 @@ void write_station_headline_fields(JsonWriter& jw, const MeasurementResult& res)
     auto body = parse_body_or_error(req, perr);
     if (!body) return perr;
     const auto* cmd_v = body->find("command");
-    if (!cmd_v || !cmd_v->as_string()) {
+    const auto raw_cmd_opt = cmd_v ? cmd_v->as_string() : std::nullopt;
+    if (!raw_cmd_opt) {
         return HttpResponse::error_json(400, "Bad Request", "MISSING_CMD",
                                         "command string required");
     }
-    const std::string command = trim(*cmd_v->as_string());
-    std::string inst_id = "GLOBAL";
-    if (const auto* iv = body->find("inst_id")) {
-        if (auto s = iv->as_string(); s && !s->empty()) inst_id = to_upper(*s);
+    const std::string& raw_cmd = *raw_cmd_opt;
+    if (has_nul_byte(raw_cmd) || raw_cmd.find('\r') != std::string::npos ||
+        raw_cmd.find('\n') != std::string::npos) {
+        return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                        "command must not contain NUL, CR, or LF");
     }
+    const std::string command = trim(raw_cmd);
+    std::string inst_id;
+    if (!parse_optional_inst_id(*body, inst_id, perr)) return perr;
     if (!router.has_inst(inst_id)) {
         return HttpResponse::error_json(404, "Not Found", "UNKNOWN_INST",
                                         "Unknown INST context: " + inst_id);

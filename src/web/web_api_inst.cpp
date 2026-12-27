@@ -304,9 +304,13 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
                                                   const JsonValue& body) {
     if (action == "play") {
         std::string std_key;
+        ParameterMap params;
         HttpResponse arg_err;
-        if (!parse_optional_standard_key(body, "", std_key, arg_err)) return arg_err;
-        auto r = router.start_inst_vsg(inst_id, std_key, extract_param_map(body.find("params")));
+        if (!parse_optional_standard_key(body, "", std_key, arg_err) ||
+            !parse_optional_param_map(body, params, arg_err)) {
+            return arg_err;
+        }
+        auto r = router.start_inst_vsg(inst_id, std_key, params);
         if (!r) return map_engine_error(r.error());
         JsonWriter jw;
         jw.begin_object();
@@ -338,42 +342,45 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
                                     "Unknown VSG action: " + action);
 }
 
+[[nodiscard]] HttpResponse json_measurement_ok(const MeasurementResult& res,
+                                               const std::string& std_key) {
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_bool("ok", true);
+    jw.key("result");
+    write_measurement_json(jw, res, std_key);
+    jw.end_object();
+    return HttpResponse::json(200, "OK", jw.take());
+}
+
 [[nodiscard]] HttpResponse handle_inst_measure_or_stitch_post(scpi::ScpiRouter& router,
                                                               const std::string& inst_id,
                                                               const std::string& sub,
                                                               const JsonValue& body) {
     if (sub == "measure") {
         std::string std_key;
+        ParameterMap params;
         HttpResponse arg_err;
-        if (!parse_optional_standard_key(body, "GPRF", std_key, arg_err)) return arg_err;
-        auto res = router.initiate_inst_measurement(
-            inst_id, std_key, extract_param_map(body.find("params")));
-        if (!res) return map_engine_error(res.error());
-        JsonWriter jw;
-        jw.begin_object();
-        jw.field_bool("ok", true);
-        jw.key("result");
-        write_measurement_json(jw, *res, std_key);
-        jw.end_object();
-        return HttpResponse::json(200, "OK", jw.take());
+        if (!parse_optional_standard_key(body, "GPRF", std_key, arg_err) ||
+            !parse_optional_param_map(body, params, arg_err)) {
+            return arg_err;
+        }
+        auto res = router.initiate_inst_measurement(inst_id, std_key, params);
+        return res ? json_measurement_ok(*res, std_key) : map_engine_error(res.error());
     }
     if (sub == "mask-stitch") {
         std::string std_key;
+        ParameterMap params;
         HttpResponse arg_err;
-        if (!parse_optional_standard_key(body, "WIFI", std_key, arg_err)) return arg_err;
         double span_hz = 80e6;
         double rbw_hz = 100e3;
-        if (!parse_span_and_rbw_hz(body, span_hz, rbw_hz, arg_err)) return arg_err;
-        auto res = router.run_inst_stitched_mask(
-            inst_id, std_key, span_hz, rbw_hz, extract_param_map(body.find("params")));
-        if (!res) return map_engine_error(res.error());
-        JsonWriter jw;
-        jw.begin_object();
-        jw.field_bool("ok", true);
-        jw.key("result");
-        write_measurement_json(jw, *res, std_key);
-        jw.end_object();
-        return HttpResponse::json(200, "OK", jw.take());
+        if (!parse_optional_standard_key(body, "WIFI", std_key, arg_err) ||
+            !parse_optional_param_map(body, params, arg_err) ||
+            !parse_span_and_rbw_hz(body, span_hz, rbw_hz, arg_err)) {
+            return arg_err;
+        }
+        auto res = router.run_inst_stitched_mask(inst_id, std_key, span_hz, rbw_hz, params);
+        return res ? json_measurement_ok(*res, std_key) : map_engine_error(res.error());
     }
     double span_hz = 80e6;
     double rbw_hz = 100e3;
@@ -392,6 +399,43 @@ void write_inst_waveform_and_params_json(JsonWriter& jw, const scpi::InstStateSn
     return HttpResponse::json(200, "OK", jw.take());
 }
 
+[[nodiscard]] HttpResponse handle_inst_standard_params_write(scpi::ScpiRouter& router,
+                                                           const std::string& inst_id,
+                                                           const JsonValue& body,
+                                                           bool replace_all) {
+    if (const auto* s = body.find("standard"); !s || s->is_null()) {
+        return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
+                                        "standard must be a non-empty string");
+    }
+    std::string std_key;
+    ParameterMap params;
+    HttpResponse arg_err;
+    if (!parse_optional_standard_key(body, "", std_key, arg_err) ||
+        !parse_optional_param_map(body, params, arg_err)) {
+        return arg_err;
+    }
+    auto r = router.set_inst_standard_params(inst_id, std_key, params, replace_all);
+    return r ? ok_json() : map_engine_error(r.error());
+}
+
+[[nodiscard]] HttpResponse handle_inst_fixture_post(scpi::ScpiRouter& router,
+                                                    const std::string& inst_id,
+                                                    const JsonValue& body) {
+    const auto* f = body.find("fixture_id");
+    if (!f || !f->as_string()) {
+        return HttpResponse::error_json(400, "Bad Request", "MISSING_FIXTURE",
+                                        "Missing fixture_id");
+    }
+    const auto canon_fix = validate_fixture_id(*f->as_string());
+    if (!canon_fix) {
+        return HttpResponse::error_json(
+            400, "Bad Request", "INVALID_ARGUMENT",
+            "Invalid fixture_id: use 1..64 chars from [A-Za-z0-9_.-]");
+    }
+    auto r = router.set_inst_fixture(inst_id, *canon_fix);
+    return r ? ok_json() : map_engine_error(r.error());
+}
+
 } // namespace
 
 HttpResponse handle_inst_api_routes(scpi::ScpiRouter& router,
@@ -400,60 +444,28 @@ HttpResponse handle_inst_api_routes(scpi::ScpiRouter& router,
                                     const std::vector<std::string>& segs) {
     const std::string inst_id = to_upper(url_decode_path(segs[3]));
     const std::string& sub = segs[4];
-
     if (req.method == "GET") {
         if (segs.size() == 5 && sub == "state") return handle_inst_state_get(router, inst_id);
-        if (segs.size() == 5 && sub == "history") {
-            return handle_inst_history_get(router, inst_id, req);
-        }
-        if (segs.size() == 6 && sub == "results") {
-            return handle_inst_results_get(router, inst_id, req, segs[5]);
-        }
-        if (segs.size() == 7 && sub == "trace") {
-            return handle_inst_trace_route(router, inst_id, req, segs);
-        }
+        if (segs.size() == 5 && sub == "history") return handle_inst_history_get(router, inst_id, req);
+        if (segs.size() == 6 && sub == "results") return handle_inst_results_get(router, inst_id, req, segs[5]);
+        if (segs.size() == 7 && sub == "trace") return handle_inst_trace_route(router, inst_id, req, segs);
     }
-
     if (auto g = check_control_guard(opts, req)) return *g;
     HttpResponse perr;
     auto body = parse_body_or_error(req, perr);
     if (!body) return perr;
 
-    if (req.method == "PATCH" && segs.size() == 5 && sub == "vsa") {
-        return handle_inst_vsa_patch(router, inst_id, *body);
-    }
-    if (req.method == "PATCH" && segs.size() == 5 && sub == "vsg") {
-        return handle_inst_vsg_patch(router, inst_id, *body);
-    }
-    if ((req.method == "PUT" || req.method == "PATCH") && segs.size() == 5 &&
-        sub == "standard-params") {
-        if (const auto* s = body->find("standard"); !s || s->is_null()) {
-            return HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
-                                            "standard must be a non-empty string");
-        }
-        std::string std_key;
-        HttpResponse arg_err;
-        if (!parse_optional_standard_key(*body, "", std_key, arg_err)) return arg_err;
-        auto r = router.set_inst_standard_params(
-            inst_id, std_key, extract_param_map(body->find("params")), req.method == "PUT");
-        return r ? ok_json() : map_engine_error(r.error());
+    if (req.method == "PATCH" && segs.size() == 5 && sub == "vsa") return handle_inst_vsa_patch(router, inst_id, *body);
+    if (req.method == "PATCH" && segs.size() == 5 && sub == "vsg") return handle_inst_vsg_patch(router, inst_id, *body);
+    if ((req.method == "PUT" || req.method == "PATCH") && segs.size() == 5 && sub == "standard-params") {
+        return handle_inst_standard_params_write(router, inst_id, *body, req.method == "PUT");
     }
     if (req.method == "POST" && segs.size() == 5 &&
         (sub == "measure" || sub == "mask-stitch" || sub == "spectrum-stitch")) {
         return handle_inst_measure_or_stitch_post(router, inst_id, sub, *body);
     }
-    if (req.method == "POST" && segs.size() == 6 && sub == "vsg") {
-        return handle_inst_vsg_action(router, inst_id, segs[5], *body);
-    }
-    if (req.method == "POST" && segs.size() == 5 && sub == "fixture") {
-        const auto* f = body->find("fixture_id");
-        if (!f || !f->as_string()) {
-            return HttpResponse::error_json(400, "Bad Request", "MISSING_FIXTURE",
-                                            "Missing fixture_id");
-        }
-        auto r = router.set_inst_fixture(inst_id, *f->as_string());
-        return r ? ok_json() : map_engine_error(r.error());
-    }
+    if (req.method == "POST" && segs.size() == 6 && sub == "vsg") return handle_inst_vsg_action(router, inst_id, segs[5], *body);
+    if (req.method == "POST" && segs.size() == 5 && sub == "fixture") return handle_inst_fixture_post(router, inst_id, *body);
     if (req.method == "POST" && segs.size() == 5 && sub == "reset") {
         auto r = router.reset_inst(inst_id);
         return r ? ok_json() : map_engine_error(r.error());
@@ -462,8 +474,7 @@ HttpResponse handle_inst_api_routes(scpi::ScpiRouter& router,
         auto r = router.clear_inst_errors(inst_id);
         return r ? ok_json() : map_engine_error(r.error());
     }
-    return HttpResponse::error_json(404, "Not Found", "NOT_FOUND",
-                                    "Unknown INST endpoint: " + req.path);
+    return HttpResponse::error_json(404, "Not Found", "NOT_FOUND", "Unknown INST endpoint: " + req.path);
 }
 
 } // namespace astrolabe::web::detail

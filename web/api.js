@@ -144,8 +144,11 @@
   }
 
   async function loadInstState() {
+    const targetCtx = state.ctx;
+    const reqId = ++state.instReqId;
     try {
-      const snap = await apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/state`);
+      const snap = await apiJson('GET', `/api/v1/inst/${encodeURIComponent(targetCtx)}/state`);
+      if (reqId !== state.instReqId || state.ctx !== targetCtx) return;
       state.instState = snap;
       state.calCwOn = Boolean(snap.cal_vsg_cw_active);
       A.renderControlPanel();
@@ -153,14 +156,16 @@
       A.renderDiagnostics();
       A.syncRfIndicator();
     } catch (err) {
-      toast(err.message, true);
+      if (reqId === state.instReqId && state.ctx === targetCtx) toast(err.message, true);
     }
   }
 
-  async function fetchActiveTraceBinaries(reqId) {
+  async function fetchActiveTraceBinaries(reqId, targetCtx, targetStd, targetHistoryId) {
+    const isStale = () => reqId !== state.traceReqId || state.ctx !== targetCtx ||
+      state.std !== targetStd || state.historyId !== targetHistoryId;
     const useStitchedSpec = Boolean(
       (!state.resultObj || state.showingStitchedSpec) &&
-      !state.historyId &&
+      !targetHistoryId &&
       state.instState &&
       state.instState.has_stitched_spectrum
     );
@@ -175,11 +180,11 @@
     const zoomQ = state.specZoom
       ? `&start_hz=${state.specZoom.startHz}&stop_hz=${state.specZoom.stopHz}`
       : '';
-    const stUrl = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/STITCHED/spectrum.bin?max_bins=2048${zoomQ}`;
+    const stUrl = `/api/v1/inst/${encodeURIComponent(targetCtx)}/trace/STITCHED/spectrum.bin?max_bins=2048${zoomQ}`;
 
     if (!state.resultObj) {
       const sb = await apiBinary(stUrl);
-      if (reqId !== state.traceReqId) return;
+      if (isStale()) return;
       const t0 = performance.now();
       state.spec = decodeSpectrumBin(sb);
       state.timeData = null;
@@ -191,14 +196,14 @@
       return;
     }
 
-    const base = `/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/${encodeURIComponent(state.std)}`;
-    const hq = state.historyId ? `history_id=${state.historyId}&` : '';
+    const base = `/api/v1/inst/${encodeURIComponent(targetCtx)}/trace/${encodeURIComponent(targetStd)}`;
+    const hq = targetHistoryId ? `history_id=${targetHistoryId}&` : '';
     const specUrl = useStitchedSpec ? stUrl : `${base}/spectrum.bin?${hq}max_bins=2048${zoomQ}`;
     const tdUrl = `${base}/timedomain.bin?${hq}max_buckets=1024`;
     const consUrl = `${base}/constellation.bin?${hq}mode=${state.constMode}&grid=256&max_points=4096`;
 
     const [sb, tb, cb] = await Promise.all([apiBinary(specUrl), apiBinary(tdUrl), apiBinary(consUrl)]);
-    if (reqId !== state.traceReqId) return;
+    if (isStale()) return;
 
     const t0 = performance.now();
     state.spec = decodeSpectrumBin(sb);
@@ -215,23 +220,34 @@
   async function loadResultsAndTraces() {
     if (document.hidden && state.view === 'results') return;
     const reqId = ++state.traceReqId;
+    const targetCtx = state.ctx;
+    const targetStd = state.std;
+    const targetHistoryId = state.historyId;
+    const isStale = () => reqId !== state.traceReqId || state.ctx !== targetCtx ||
+      state.std !== targetStd || state.historyId !== targetHistoryId;
     try {
-      const q = state.historyId ? `?history_id=${state.historyId}` : '';
+      const q = targetHistoryId ? `?history_id=${targetHistoryId}` : '';
       const [resResp, histResp] = await Promise.all([
-        apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/results/${encodeURIComponent(state.std)}${q}`),
-        apiJson('GET', `/api/v1/inst/${encodeURIComponent(state.ctx)}/history?limit=24`)
+        apiJson('GET', `/api/v1/inst/${encodeURIComponent(targetCtx)}/results/${encodeURIComponent(targetStd)}${q}`),
+        apiJson('GET', `/api/v1/inst/${encodeURIComponent(targetCtx)}/history?limit=24`)
       ]);
-      if (reqId !== state.traceReqId) return;
+      if (isStale()) return;
       state.resultObj = resResp.has_result ? resResp.result : null;
       state.history = histResp.history || [];
       A.renderResultPanel();
-      await fetchActiveTraceBinaries(reqId);
+      await fetchActiveTraceBinaries(reqId, targetCtx, targetStd, targetHistoryId);
     } catch (err) {
-      toast(err.message, true);
+      if (!isStale()) {
+        state.spec = null; state.timeData = null; state.constData = null;
+        state.lastBytes = { spec: 0, td: 0, cons: 0 };
+        A.drawResultsCanvases();
+        toast(err.message, true);
+      }
     }
   }
 
   async function loadCalibrationAndFixtures(preserveDraft = false, fixtureOverride = null) {
+    const reqId = ++state.calReqId;
     try {
       const selFixEl = $('sel-fix');
       const targetFix = fixtureOverride || state.fixtureData.selected_fixture || (selFixEl && selFixEl.value) || 'DEFAULT';
@@ -241,17 +257,24 @@
         apiJson('GET', '/api/v1/cal/status'),
         apiJson('GET', `/api/v1/fixtures?fixture=${fixParam}&port=${portParam}`)
       ]);
+      if (reqId !== state.calReqId) return;
       state.calStatus = cal;
       state.fixtureData = fix;
-      if (!preserveDraft || !state.lossDraftDirty) {
+      const selPort = fix.selected_port || ($('sel-port') && $('sel-port').value) || 'PORT1';
+      const keepDraft = preserveDraft && state.lossDraftDirty &&
+        state.lossDraftFixture === fix.selected_fixture &&
+        state.lossDraftPort === selPort;
+      if (!keepDraft) {
         state.lossDraft = (fix.points || []).map((p) => ({ freq_hz: p.freq_hz, loss_db: p.loss_db }));
         state.lossDraftDirty = false;
+        state.lossDraftFixture = fix.selected_fixture || targetFix;
+        state.lossDraftPort = selPort;
       }
       A.renderCalPanel();
       A.renderFixtureTable();
       if (state.view === 'calibration') A.drawLossCurve();
     } catch (err) {
-      toast(err.message, true);
+      if (reqId === state.calReqId) toast(err.message, true);
     }
   }
 
@@ -266,8 +289,12 @@
   }
 
   async function selectContextAndStandard(nextCtx, nextStd, historyId = null) {
+    const sw = ++state.ctxSwitchSeq;
     const ctxChanged = Boolean(nextCtx && nextCtx !== state.ctx);
     const stdChanged = Boolean(nextStd && nextStd !== state.std);
+    const histChanged = historyId !== state.historyId;
+    ++state.stitchReqId;
+    if (ctxChanged || stdChanged || histChanged || state.showingStitchedSpec || Boolean(state.specZoom)) ++state.traceReqId;
     state.historyId = historyId;
     state.specZoom = null;
     state.showingStitchedSpec = false;
@@ -277,21 +304,27 @@
       state.vsaDirty = false;
       state.vsgDirty = false;
       state.rxParamsDirty = false;
+      clearDriveAlert();
       if ($('ctx-select')) $('ctx-select').value = state.ctx;
       $('res-ctx').textContent = state.ctx;
       $('ctrl-ctx').textContent = state.ctx;
       $('scpi-ctx').textContent = `[${state.ctx}] >`;
-      await loadInstState();
-      if (state.instState && state.instState.effective_fixture) {
-        state.fixtureData.selected_fixture = state.instState.effective_fixture;
-      }
     }
     if (stdChanged) {
       state.std = nextStd;
       state.rxParamsDirty = false;
     }
+    if (ctxChanged) {
+      await loadInstState();
+      if (sw !== state.ctxSwitchSeq) return false;
+      const effFix = state.instState && state.instState.effective_fixture;
+      if (effFix && (!state.lossDraftDirty || state.lossDraftFixture === effFix)) {
+        state.fixtureData.selected_fixture = effFix;
+      }
+    }
     syncStandardTabs();
     A.renderControlPanel();
+    return true;
   }
 
   function syncContextDropdown() {

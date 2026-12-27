@@ -131,16 +131,21 @@
   async function handleCreateFixture() {
     const id = $('in-new-fix').value.trim().toUpperCase();
     if (!id) return;
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) {
+      toast('Invalid fixture ID: use 1..64 of A-Z, 0-9, _, -, .', true);
+      return;
+    }
     const prevSelected = state.fixtureData.selected_fixture || 'DEFAULT';
     const selFix = $('sel-fix');
+    let addedOpt = null;
     // Update selected fixture & dropdown BEFORE awaiting POST so early SSE refreshes stay on id.
     state.fixtureData.selected_fixture = id;
     if (selFix) {
       if (![...selFix.options].some((o) => o.value === id)) {
-        const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = id;
-        selFix.appendChild(opt);
+        addedOpt = document.createElement('option');
+        addedOpt.value = id;
+        addedOpt.textContent = id;
+        selFix.appendChild(addedOpt);
       }
       selFix.value = id;
     }
@@ -155,8 +160,11 @@
       $('in-new-fix').value = '';
       await Promise.all([A.loadCalibrationAndFixtures(false, id), A.loadInfoAndStations(), A.loadInstState()]);
     } catch (err) {
+      if (addedOpt && addedOpt.parentNode) addedOpt.parentNode.removeChild(addedOpt);
       state.fixtureData.selected_fixture = prevSelected;
       if (selFix && [...selFix.options].some((o) => o.value === prevSelected)) selFix.value = prevSelected;
+      // Reload authoritative server state in case fixture switch persisted before retune failed.
+      await Promise.all([A.loadCalibrationAndFixtures(false), A.loadInfoAndStations(), A.loadInstState()]).catch(() => {});
       toast(err.message, true);
     }
   }
@@ -171,6 +179,8 @@
       if (idx >= 0) state.lossDraft[idx] = { freq_hz: fHz, loss_db: l };
       else state.lossDraft.push({ freq_hz: fHz, loss_db: l });
       state.lossDraftDirty = true;
+      state.lossDraftFixture = state.fixtureData.selected_fixture || ($('sel-fix') && $('sel-fix').value) || 'DEFAULT';
+      state.lossDraftPort = ($('sel-port') && $('sel-port').value) || 'PORT1';
       A.renderFixtureTable();
       A.drawLossCurve();
     } catch (err) { toast(err.message, true); }
@@ -180,9 +190,13 @@
     $('sel-fix').addEventListener('change', () => {
       const nextFix = $('sel-fix').value || 'DEFAULT';
       state.fixtureData.selected_fixture = nextFix;
+      state.lossDraftDirty = false;
       A.loadCalibrationAndFixtures(false, nextFix);
     });
-    $('sel-port').addEventListener('change', () => A.loadCalibrationAndFixtures());
+    $('sel-port').addEventListener('change', () => {
+      state.lossDraftDirty = false;
+      A.loadCalibrationAndFixtures();
+    });
     $('btn-set-active-fix').addEventListener('click', async () => {
       try {
         const fid = $('sel-fix').value;
@@ -194,7 +208,10 @@
           toast(`Active fixture -> ${fid}`);
         }
         await Promise.all([A.loadCalibrationAndFixtures(false, fid), A.loadInfoAndStations(), A.loadInstState()]);
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        await Promise.all([A.loadCalibrationAndFixtures(false), A.loadInfoAndStations(), A.loadInstState()]).catch(() => {});
+        toast(err.message, true);
+      }
     });
     $('btn-new-fix').addEventListener('click', handleCreateFixture);
     $('btn-add-loss').addEventListener('click', handleAddLossPoint);
@@ -208,7 +225,10 @@
         state.lossDraftDirty = false;
         toast('Fixture path loss saved & snapshot recompiled');
         await Promise.all([A.loadCalibrationAndFixtures(false), A.loadInstState()]);
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        await Promise.all([A.loadCalibrationAndFixtures(false), A.loadInfoAndStations(), A.loadInstState()]).catch(() => {});
+        toast(err.message, true);
+      }
     });
   }
 
@@ -330,8 +350,17 @@
   }
 
   function mergeRefreshEvent(prev, next) {
-    if (next && next.kind === 'measurement' && next.standard) return next;
-    if (prev && prev.kind === 'measurement' && prev.standard) return prev;
+    const exactCtx = (e) => Boolean(e && e.inst_id === state.ctx);
+    const forCtx = (e) => Boolean(e && (!e.inst_id || e.inst_id === 'GLOBAL' || e.inst_id === state.ctx));
+    const isMeas = (e) => Boolean(e && e.kind === 'measurement' && e.standard);
+    if (exactCtx(next) && isMeas(next)) return next;
+    if (exactCtx(prev) && isMeas(prev)) return prev;
+    if (forCtx(next) && isMeas(next)) return next;
+    if (forCtx(prev) && isMeas(prev)) return prev;
+    if (forCtx(next) && !forCtx(prev)) return next;
+    if (forCtx(prev) && !forCtx(next)) return prev;
+    if (isMeas(next)) return next;
+    if (isMeas(prev)) return prev;
     return next || prev || {};
   }
 

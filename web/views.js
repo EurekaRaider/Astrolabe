@@ -60,8 +60,9 @@
       row.addEventListener('click', async () => {
         const id = row.dataset.inst;
         const nextCtx = [...$('ctx-select').options].some((o) => o.value === id) ? id : state.ctx;
-        await A.selectContextAndStandard(nextCtx, row.dataset.std || state.std, null);
-        A.goView('results');
+        if (await A.selectContextAndStandard(nextCtx, row.dataset.std || state.std, null)) {
+          A.goView('results');
+        }
       });
     });
   }
@@ -285,20 +286,42 @@
 
   function estimateActivePaprDb() {
     const std = String(($('in-rx-std') && $('in-rx-std').value) || state.std || 'GPRF').toUpperCase();
-    const pm = A.parseKvString ? A.parseKvString(($('in-rx-params') && $('in-rx-params').value) || '') : {};
-    if (std === 'GPRF') return Number.isFinite(Number(pm.papr_db)) && Number(pm.papr_db) >= 0 ? Number(pm.papr_db) : 0.0;
-    if (std === 'BT') return /(EDR|2DH|3DH)/i.test(String(pm.mode || '')) ? 3.5 : 0.0;
-    if (std === 'WIFI') return /11B/i.test(String(pm.mode || pm.std || '')) ? 4.5 : 10.5;
+    const rawPm = A.parseKvString ? A.parseKvString(($('in-rx-params') && $('in-rx-params').value) || '') : {};
+    const pm = A.expandPresetFields ? A.expandPresetFields(std, rawPm) : rawPm;
+    if (std === 'GPRF') {
+      const p = Number(pm.papr_db);
+      return Number.isFinite(p) && p >= 0 && p <= 40 ? p : 0.0;
+    }
+    if (std === 'BT') return /(EDR|2-?DH|3-?DH)/i.test(String(pm.mode || '')) ? 3.5 : 0.0;
+    if (std === 'WIFI') {
+      const sRaw = String(pm.std || '').trim().toUpperCase();
+      const mRaw = String(pm.mode || '').trim().toUpperCase();
+      const wMode = (sRaw && sRaw !== 'AUTO') ? sRaw : mRaw;
+      if (/^(11B|802\.11B|B|DSSS|CCK)$/i.test(wMode)) return 4.5;
+      const nssStr = String(pm.nss ?? '').trim();
+      const rawNss = parseInt(nssStr, 10);
+      const validNss = /^\d+$/.test(nssStr) && rawNss >= 1 && rawNss <= 4;
+      let nss = validNss ? rawNss : 1;
+      const mcs = parseInt(pm.mcs || '0', 10) || 0;
+      if (!nssStr && /^(11N|802\.11N|HT)$/i.test(wMode) && mcs >= 8 && mcs <= 31) {
+        nss = Math.min(4, Math.floor(mcs / 8) + 1);
+      }
+      return Math.min(12.0, 10.5 + 0.5 * (nss - 1));
+    }
     const is2cc = ['2CC', 'ON', '2', '1', 'TRUE'].includes(String(pm.ca || '').toUpperCase());
     if (std === 'LTE') return is2cc ? 10.5 : 8.5;
     if (std === 'NR5G') {
       if (is2cc) return 11.5;
-      if (['1', 'ON', 'TRUE', 'DFTSOFDM', 'DFTS'].includes(String(pm.tp || pm.waveform || '').toUpperCase())) {
-        return String(pm.mod || '').toUpperCase() === 'PI2BPSK' ? 6.0 : 8.5;
+      if (A.isNrDftsOfdm ? A.isNrDftsOfdm(pm) : false) {
+        const isExp1cc = ['1CC', 'OFF', '0', 'FALSE'].includes(String(pm.ca || '').trim().toUpperCase());
+        const effMod = (pm.mod !== undefined && pm.mod !== '') ? pm.mod : (!isExp1cc ? pm['cc0.mod'] : '');
+        return String(effMod || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === 'PI2BPSK' ? 6.0 : 8.5;
       }
       return 10.5;
     }
-    return 0.0;
+    const stdInfo = state.info && Array.isArray(state.info.standards)
+      ? state.info.standards.find((s) => String(s.prefix || '').toUpperCase() === std) : null;
+    return (stdInfo && Number.isFinite(Number(stdInfo.default_papr_db))) ? Number(stdInfo.default_papr_db) : 0.0;
   }
 
   function setGuardBar(label, txtColor, barBg, widthPct) {
@@ -313,8 +336,8 @@
     const caps = state.info.capabilities;
     const gainRaw = ($('in-vsa-gain') && $('in-vsa-gain').value.trim()) || '';
     if (gainRaw !== '') {
-      const g = parseFloat(gainRaw), minG = Number(caps.rx_min_gain_db ?? 0), maxG = Number(caps.rx_max_gain_db ?? 60);
-      if (isNaN(g) || g < minG || g > maxG) return setGuardBar(`OUT OF RANGE (${minG}..${maxG} dB)`, 'var(--danger)', 'var(--danger)', 100);
+      const g = Number(gainRaw), minG = Number(caps.rx_min_gain_db ?? 0), maxG = Number(caps.rx_max_gain_db ?? 60);
+      if (!Number.isFinite(g) || g < minG || g > maxG) return setGuardBar(`OUT OF RANGE (${minG}..${maxG} dB)`, 'var(--danger)', 'var(--danger)', 100);
       const pct = Math.max(10, Math.min(94, ((g - minG) / Math.max(1, maxG - minG)) * 100));
       return setGuardBar(`MANUAL GAIN ${g.toFixed(1)} dB (${minG}..${maxG} dB)`, 'var(--ok)', 'var(--brand)', pct.toFixed(0));
     }
@@ -324,11 +347,11 @@
     const maxPeakDbm = Number(caps.rx_max_peak_input_dbm), hasPeakCap = Number.isFinite(maxPeakDbm);
     const maxRStr = `${caps.rx_max_ref_level_dbm >= 0 ? '+' : ''}${caps.rx_max_ref_level_dbm}`;
     if (refl > caps.rx_max_ref_level_dbm) return setGuardBar(`OVERLOAD (> ${maxRStr} dBm)`, 'var(--danger)', 'var(--danger)', 96);
+    if (refl < caps.rx_min_ref_level_dbm) return setGuardBar(`UNDERLOAD (< ${caps.rx_min_ref_level_dbm} dBm)`, 'var(--warn)', 'var(--warn)', 18);
     if (hasPeakCap && (refl + paprDb) > maxPeakDbm) {
       const pkStr = `${maxPeakDbm >= 0 ? '+' : ''}${maxPeakDbm.toFixed(1)}`;
       return setGuardBar(`PEAK OVERLOAD (${(refl + paprDb).toFixed(1)} > ${pkStr} dBm, PAPR ${paprDb.toFixed(1)} dB)`, 'var(--danger)', 'var(--danger)', 96);
     }
-    if (refl < caps.rx_min_ref_level_dbm) return setGuardBar(`UNDERLOAD (< ${caps.rx_min_ref_level_dbm} dBm)`, 'var(--warn)', 'var(--warn)', 18);
     const effMax = hasPeakCap ? Math.min(caps.rx_max_ref_level_dbm, maxPeakDbm - paprDb) : caps.rx_max_ref_level_dbm;
     const pct = Math.max(12, Math.min(92, ((refl - caps.rx_min_ref_level_dbm) / Math.max(1, effMax - caps.rx_min_ref_level_dbm)) * 100));
     setGuardBar(`SAFE (${caps.rx_min_ref_level_dbm}..${effMax >= 0 ? '+' : ''}${effMax.toFixed(1)} dBm)`, 'var(--ok)', 'var(--ok)', pct.toFixed(0));
@@ -400,6 +423,8 @@
       b.addEventListener('click', () => {
         state.lossDraft.splice(Number(b.dataset.dl), 1);
         state.lossDraftDirty = true;
+        state.lossDraftFixture = state.fixtureData.selected_fixture || ($('sel-fix') && $('sel-fix').value) || 'DEFAULT';
+        state.lossDraftPort = ($('sel-port') && $('sel-port').value) || 'PORT1';
         renderFixtureTable();
         A.drawLossCurve();
       });

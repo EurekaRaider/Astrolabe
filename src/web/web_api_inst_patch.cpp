@@ -158,7 +158,7 @@ namespace {
             }
         } else if (auto s = clo->as_string()) {
             bool str_clear = false;
-            if (!parse_pipe_loss_override_str(*s, false, scalar_loss_db, chan_loss_db, str_clear)) {
+            if (!parse_pipe_loss_override_str(*s, true, scalar_loss_db, chan_loss_db, str_clear)) {
                 err_out = bad_arg_json(
                     "channel_loss_override_db string must be pipe-delimited numbers or AUTO");
                 return false;
@@ -340,14 +340,16 @@ namespace {
                                     " frequency range");
         return false;
     }
-    if (patch.sample_rate_hz && *patch.sample_rate_hz > caps.max_sample_rate_hz) {
-        err_out = cap_exceeded_json("Requested VSA sample_rate_hz exceeds " + caps.model_name +
-                                    " max sample rate");
+    if (patch.sample_rate_hz &&
+        (*patch.sample_rate_hz < 1.0e3 || *patch.sample_rate_hz > caps.max_sample_rate_hz)) {
+        err_out = cap_exceeded_json("Requested VSA sample_rate_hz outside " + caps.model_name +
+                                    " sample rate range (min 1 kHz)");
         return false;
     }
-    if (patch.bandwidth_hz && *patch.bandwidth_hz > caps.max_instantaneous_bw_hz) {
-        err_out = cap_exceeded_json("Requested VSA bandwidth_hz exceeds " + caps.model_name +
-                                    " max instantaneous bandwidth");
+    if (patch.bandwidth_hz &&
+        (*patch.bandwidth_hz < 1.0 || *patch.bandwidth_hz > caps.max_instantaneous_bw_hz)) {
+        err_out = cap_exceeded_json("Requested VSA bandwidth_hz outside " + caps.model_name +
+                                    " instantaneous bandwidth range (min 1 Hz)");
         return false;
     }
     if (patch.capture_time_s && *patch.capture_time_s > 1.0) {

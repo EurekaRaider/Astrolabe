@@ -240,10 +240,8 @@ namespace {
     auto body = parse_body_or_error(req, perr);
     if (!body) return perr;
 
-    std::string inst_id = "GLOBAL";
-    if (const auto* v = body->find("inst_id")) {
-        if (auto s = v->as_string(); s && !s->empty()) inst_id = to_upper(*s);
-    }
+    std::string inst_id;
+    if (!parse_optional_inst_id(*body, inst_id, perr)) return perr;
 
     auto& engine = router.engine();
     if (segs.size() == 4 && segs[3] == "commit") {

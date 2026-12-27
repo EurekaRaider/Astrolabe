@@ -91,28 +91,40 @@
     };
   }
 
-  async function persistVsaAndRxParams() {
+  async function persistVsaAndRxParams(ctxOverride = null) {
+    const targetCtx = ctxOverride || state.ctx;
     const vsaPayload = collectVsaPayload();
     const targetStd = ($('in-rx-std') && $('in-rx-std').value) ? $('in-rx-std').value : state.std;
-    state.std = targetStd;
+    if (state.ctx === targetCtx) state.std = targetStd;
     const params = collectRxParams();
-    await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsa`, vsaPayload, true);
-    await A.apiJson('PUT', `/api/v1/inst/${encodeURIComponent(state.ctx)}/standard-params`,
+    await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(targetCtx)}/vsa`, vsaPayload, true);
+    await A.apiJson('PUT', `/api/v1/inst/${encodeURIComponent(targetCtx)}/standard-params`,
       { standard: targetStd, params }, true);
-    state.vsaDirty = false;
-    state.rxParamsDirty = false;
-    await A.loadInstState();
+    if (state.ctx === targetCtx) {
+      state.vsaDirty = false;
+      state.rxParamsDirty = false;
+      await A.loadInstState();
+    }
+    return { targetCtx, targetStd, params };
   }
 
   async function confirmUnlockModal() {
     const candidateTok = $('in-token').value.trim();
-    if (state.tokenRequired) {
+    if (state.tokenRequired || !state.info) {
       try {
         const hdrs = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
         if (candidateTok) hdrs['X-Astrolabe-Token'] = candidateTok;
         const resp = await fetch('/api/v1/auth/verify', { method: 'POST', headers: hdrs, body: '{}' });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        if (!resp.ok) {
+          if (resp.status === 403 || data.code === 'INVALID_TOKEN') {
+            state.tokenRequired = true;
+            $('token-field-wrap').classList.remove('hidden');
+            $('in-token').focus();
+          }
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        if (data.token_required !== undefined) state.tokenRequired = Boolean(data.token_required);
       } catch (err) {
         $('token-err').textContent = err.message;
         $('token-err').classList.remove('hidden');
@@ -162,8 +174,10 @@
       A.applyTheme();
     });
     $('ctx-select').addEventListener('change', async (e) => {
-      await A.selectContextAndStandard(e.target.value, state.std, null);
+      const ok = await A.selectContextAndStandard(e.target.value, state.std, null);
+      if (!ok) return;
       if (state.view === 'results') A.loadResultsAndTraces();
+      else if (state.view === 'calibration') A.loadCalibrationAndFixtures(true);
     });
     bindLockModalEvents();
 
@@ -192,20 +206,27 @@
   }
 
   async function runWideSpectrumStitch() {
+    const stitchId = (state.stitchReqId = (state.stitchReqId || 0) + 1);
+    const targetCtx = state.ctx;
     try {
-      if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
+      if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams(targetCtx);
+      if (stitchId !== state.stitchReqId || state.ctx !== targetCtx) return;
+      const bwHz = state.instState ? state.instState.vsa.bandwidth_hz : 80e6;
+      const mult = (state.std === 'LTE' || state.std === 'NR5G') ? 3.2 : 1.5;
+      const spanHz = Math.min(1.2e9, Math.max(80e6, bwHz * mult));
+      await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/spectrum-stitch`,
+        { span_hz: spanHz, rbw_hz: 100e3 }, true);
+      if (stitchId !== state.stitchReqId || state.ctx !== targetCtx) return;
       state.historyId = null;
       state.specZoom = null;
       state.showingStitchedSpec = true;
       $('btn-spec-zoom-reset').classList.add('hidden');
-      const bwHz = state.instState ? state.instState.vsa.bandwidth_hz : 80e6;
-      const mult = (state.std === 'LTE' || state.std === 'NR5G') ? 3.2 : 1.5;
-      const spanHz = Math.min(1.2e9, Math.max(80e6, bwHz * mult));
-      await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/spectrum-stitch`,
-        { span_hz: spanHz, rbw_hz: 100e3 }, true);
       A.clearDriveAlert();
       await A.loadInstState();
-      const sb = await A.apiBinary(`/api/v1/inst/${encodeURIComponent(state.ctx)}/trace/STITCHED/spectrum.bin?max_bins=2048`);
+      if (stitchId !== state.stitchReqId || state.ctx !== targetCtx) return;
+      const reqId = ++state.traceReqId;
+      const sb = await A.apiBinary(`/api/v1/inst/${encodeURIComponent(targetCtx)}/trace/STITCHED/spectrum.bin?max_bins=2048`);
+      if (reqId !== state.traceReqId || stitchId !== state.stitchReqId || state.ctx !== targetCtx) return;
       const t0 = performance.now();
       state.spec = A.decodeSpectrumBin(sb);
       state.lastBytes.spec = sb.byteLength;
@@ -214,14 +235,16 @@
       A.drawSpectrum();
       A.updatePerfBadges(performance.now() - t0);
       toast(`Wide Spectrum Stitch (${(spanHz / 1e6).toFixed(0)} MHz) OK`);
-    } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      if (stitchId === state.stitchReqId && state.ctx === targetCtx) toast(err.message, true);
+    }
   }
 
   function exportMetricsCsv() {
     if (!state.resultObj) return toast(t('empty_result'), true);
     const rows = [['Metric', 'Value', 'Unit'],
       ...(state.resultObj.metrics || []).map((m) => [m.name, m.value, m.unit || ''])];
-    const csv = rows.map((r) => r.map((x) => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -241,29 +264,30 @@
     $('const-mode-scatter').addEventListener('click', () => setConstMode('scatter'));
     if ($('btn-drive-alert-close')) $('btn-drive-alert-close').addEventListener('click', A.clearDriveAlert);
     $('btn-init-meas').addEventListener('click', async () => {
+      ++state.stitchReqId; const targetCtx = state.ctx, targetStd = state.std, params = collectRxParams();
       try {
-        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
-        state.historyId = null; state.showingStitchedSpec = false;
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/measure`,
-          { standard: state.std, params: collectRxParams() }, true);
-        A.clearDriveAlert();
-        await A.loadResultsAndTraces();
-        toast(`${state.ctx} · ${state.std} OK`);
+        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams(targetCtx);
+        if (state.ctx === targetCtx) { state.historyId = null; state.showingStitchedSpec = false; }
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/measure`,
+          { standard: targetStd, params }, true);
+        if (state.ctx === targetCtx) { A.clearDriveAlert(); await A.loadResultsAndTraces(); }
+        toast(`${targetCtx} · ${targetStd} OK`);
       } catch (err) { toast(err.message, true); }
     });
     if ($('btn-spec-stitch')) $('btn-spec-stitch').addEventListener('click', runWideSpectrumStitch);
     $('btn-mask-stitch').addEventListener('click', async () => {
+      ++state.stitchReqId; const targetCtx = state.ctx, targetStd = state.std, snapParams = collectRxParams(), snapState = state.instState;
       try {
-        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams();
+        if (state.unlocked && (state.vsaDirty || state.rxParamsDirty)) await persistVsaAndRxParams(targetCtx);
+        if (state.ctx !== targetCtx) return;
         state.historyId = null; state.showingStitchedSpec = false;
         const plan = A.resolveMaskStitchPlan
-          ? A.resolveMaskStitchPlan(state.std, collectRxParams(), state.instState)
-          : { params: collectRxParams(), spanHz: 80e6, rbwHz: 100e3 };
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/mask-stitch`,
-          { standard: state.std, span_hz: plan.spanHz, rbw_hz: plan.rbwHz, params: plan.params }, true);
-        A.clearDriveAlert();
-        await A.loadResultsAndTraces();
-        toast(`${state.std} Mask Stitch (${(plan.spanHz / 1e6).toFixed(0)} MHz) OK`);
+          ? A.resolveMaskStitchPlan(targetStd, snapParams, state.instState || snapState)
+          : { params: snapParams, spanHz: 80e6, rbwHz: 100e3 };
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/mask-stitch`,
+          { standard: targetStd, span_hz: plan.spanHz, rbw_hz: plan.rbwHz, params: plan.params }, true);
+        if (state.ctx === targetCtx) { A.clearDriveAlert(); await A.loadResultsAndTraces(); }
+        toast(`${targetStd} Mask Stitch (${(plan.spanHz / 1e6).toFixed(0)} MHz) OK`);
       } catch (err) { toast(err.message, true); }
     });
     $('btn-export-csv').addEventListener('click', exportMetricsCsv);
@@ -383,29 +407,29 @@
       try { await persistVsaAndRxParams(); toast('VSA updated'); } catch (err) { toast(err.message, true); }
     });
     $('btn-apply-vsa').addEventListener('click', async () => {
+      ++state.stitchReqId; const targetCtx = state.ctx;
       try {
-        await persistVsaAndRxParams();
-        state.historyId = null;
-        state.showingStitchedSpec = false;
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/measure`,
-          { standard: state.std, params: collectRxParams() }, true);
-        A.clearDriveAlert();
-        A.goView('results');
+        const saved = await persistVsaAndRxParams(targetCtx);
+        if (state.ctx === targetCtx) { state.historyId = null; state.showingStitchedSpec = false; }
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/measure`,
+          { standard: saved.targetStd, params: saved.params }, true);
+        if (state.ctx === targetCtx) { A.clearDriveAlert(); A.goView('results'); }
       } catch (err) { toast(err.message, true); }
     });
   }
 
   async function toggleRfOutput() {
+    const targetCtx = state.ctx;
     const wasOn = $('btn-rf-toggle').dataset.on === 'true';
     try {
       if (wasOn) {
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg/stop`, {}, true);
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/vsg/stop`, {}, true);
       } else {
-        await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg`, collectVsgPayload(), true);
-        state.vsgDirty = false;
         const params = A.parseKvString ? A.parseKvString($('in-wf-params').value) : {};
         const body = $('wf-gen-btn').dataset.active === 'true' ? { standard: $('in-wf-std').value, params } : {};
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg/play`, body, true);
+        await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(targetCtx)}/vsg`, collectVsgPayload(), true);
+        if (state.ctx === targetCtx) state.vsgDirty = false;
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/vsg/play`, body, true);
       }
       await Promise.all([A.loadInstState(), A.loadInfoAndStations()]);
     } catch (err) { toast(err.message, true); }
@@ -421,12 +445,15 @@
     if ($('in-wf-std')) $('in-wf-std').addEventListener('change', () => { if (A.renderStandardBuilder) A.renderStandardBuilder('tx'); });
     if ($('in-wf-params')) $('in-wf-params').addEventListener('change', () => { if (A.renderStandardBuilder) A.renderStandardBuilder('tx'); });
     $('btn-save-vsg').addEventListener('click', async () => {
+      const targetCtx = state.ctx;
       try {
-        await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg`, collectVsgPayload(), true);
-        state.vsgDirty = false;
-        await A.loadInstState();
+        await A.apiJson('PATCH', `/api/v1/inst/${encodeURIComponent(targetCtx)}/vsg`, collectVsgPayload(), true);
+        if (state.ctx === targetCtx) { state.vsgDirty = false; await A.loadInstState(); }
         toast('VSG updated');
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        if (state.ctx === targetCtx) await Promise.all([A.loadInstState(), A.loadInfoAndStations()]).catch(() => {});
+        toast(err.message, true);
+      }
     });
     const setWfSource = (isGen) => {
       $('wf-gen-box').classList.toggle('hidden', !isGen);
@@ -441,29 +468,27 @@
     $('btn-wf-load').addEventListener('click', async () => {
       try {
         await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/vsg/load`, { path: $('in-wf-path').value.trim() }, true);
-        await A.loadInstState();
-        toast('SigMF waveform loaded');
+        await A.loadInstState(); toast('SigMF waveform loaded');
       } catch (err) { toast(err.message, true); }
     });
     $('btn-rf-toggle').addEventListener('click', toggleRfOutput);
     $('btn-rst').addEventListener('click', async () => {
+      const targetCtx = state.ctx;
       try {
-        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(state.ctx)}/reset`, {}, true);
-        state.vsaDirty = false;
-        state.vsgDirty = false;
-        state.rxParamsDirty = false;
-        await Promise.all([A.loadInstState(), A.loadInfoAndStations()]);
-        toast(`${state.ctx} *RST OK`);
+        await A.apiJson('POST', `/api/v1/inst/${encodeURIComponent(targetCtx)}/reset`, {}, true);
+        if (state.ctx === targetCtx) {
+          ++state.stitchReqId; ++state.traceReqId; state.showingStitchedSpec = false;
+          state.historyId = null; state.specZoom = null; state.vsaDirty = state.vsgDirty = state.rxParamsDirty = false;
+          if ($('btn-spec-zoom-reset')) $('btn-spec-zoom-reset').classList.add('hidden');
+          if (A.clearDriveAlert) A.clearDriveAlert();
+          await Promise.all([A.loadInstState(), A.loadInfoAndStations()]);
+        } else await A.loadInfoAndStations();
+        toast(`${targetCtx} *RST OK`);
       } catch (err) { toast(err.message, true); }
     });
   }
 
-  function bindControlPanelEvents() {
-    bindVsaControlEvents();
-    bindVsgControlEvents();
-  }
+  function bindControlPanelEvents() { bindVsaControlEvents(); bindVsgControlEvents(); }
 
-  Object.assign(A, {
-    collectRxParams, persistVsaAndRxParams, bindNavigationAndResultsEvents, bindControlPanelEvents
-  });
+  Object.assign(A, { collectRxParams, persistVsaAndRxParams, bindNavigationAndResultsEvents, bindControlPanelEvents });
 })();

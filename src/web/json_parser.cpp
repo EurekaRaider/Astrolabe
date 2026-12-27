@@ -233,13 +233,26 @@ private:
         ++pos_;
         std::string out;
         while (pos_ < src_.size()) {
-            const char c = src_[pos_++];
-            if (c == '"') return out;
-            if (static_cast<unsigned char>(c) < 0x20u) {
+            const auto u = static_cast<unsigned char>(src_[pos_]);
+            if (u == '"') {
+                ++pos_;
+                return out;
+            }
+            if (u < 0x20u) {
                 return make_error(ErrorCode::InvalidArgument, "Unescaped control char in JSON string");
             }
-            if (c != '\\') {
-                out.push_back(c);
+            if (u >= 0x80u) {
+                const std::size_t seq_len = detail::utf8_multibyte_len(src_, pos_);
+                if (seq_len == 0) {
+                    return make_error(ErrorCode::InvalidArgument, "Invalid UTF-8 in JSON string");
+                }
+                out.append(src_.substr(pos_, seq_len));
+                pos_ += seq_len;
+                continue;
+            }
+            ++pos_;
+            if (u != '\\') {
+                out.push_back(static_cast<char>(u));
                 continue;
             }
             if (auto r = parse_escape_sequence(out); !r) return std::unexpected(r.error());

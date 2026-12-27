@@ -1,5 +1,7 @@
 #include "web_server_test_helpers.hpp"
 
+#include <astrolabe/core/async_logger.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -174,6 +176,104 @@ TEST(WebServerApiTracesTest, OverdriveBoundsAndCellularMaskGuards) {
     EXPECT_TRUE(lte_mask_1m4.status == 200 && lte_mask_1m4.body.find(",1,") != std::string::npos);
     EXPECT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/measure", uh,
                            R"({"standard":"LTE","params":{"preset":"ETM_3.1"}})").status, 400);
+}
+
+TEST(WebServerApiTracesTest, FixtureIdInstIdParamsValidationAndAtomicLoggerPatch) {
+    WebServerHarness h("astrolabe_web_validation.db");
+    const auto& uh = unlock_headers();
+
+    EXPECT_EQ(http_request(h.port, "GET", "/api/v1/fixtures").status, 200);
+    EXPECT_EQ(http_request(h.port, "GET", "/api/v1/fixtures?fixture=").status, 400);
+    EXPECT_EQ(http_request(h.port, "GET", "/api/v1/fixtures?fixture=BAD;JIG").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/fixtures/active", uh, R"({"fixture_id":"BAD,JIG"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "PUT", "/api/v1/fixtures/losses", uh, R"({"fixture_id":"BAD JIG","port_id":"PORT1","points":[]})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/fixture", uh, R"({"fixture_id":"BAD;JIG"})").status, 400);
+
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/scpi", uh, R"({"inst_id":123,"command":"*IDN?"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/scpi", uh, R"({"inst_id":"","command":"*IDN?"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/scpi", uh, R"({"inst_id":"GLOBAL","command":"*IDN?\n*IDN?"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/scpi", uh, R"({"inst_id":"GLOBAL","command":"*IDN?\u0000"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/cal/freq/measure", uh, R"({"inst_id":42,"expected_offset_hz":0})").status, 400);
+
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/measure", uh, R"({"standard":"GPRF","params":["bad"]})").status, 400);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/vsg/play", uh, R"({"standard":"GPRF","params":"bad"})").status, 400);
+    EXPECT_EQ(http_request(h.port, "PUT", "/api/v1/inst/GLOBAL/standard-params", uh, R"({"standard":"GPRF","params":123})").status, 400);
+
+    const auto before = astrolabe::AsyncLogger::global().stats();
+    const char* other_lvl = (before.level == astrolabe::LogLevel::Debug) ? "WARN" : "DEBUG";
+    EXPECT_EQ(http_request(h.port, "PATCH", "/api/v1/diagnostics/logger", uh,
+                           R"({"directory":"/tmp/astrolabe_never_apply","level":"BOGUS_LVL"})").status, 400);
+    const auto after_dir = astrolabe::AsyncLogger::global().stats();
+    EXPECT_EQ(after_dir.directory, before.directory);
+    EXPECT_EQ(after_dir.level, before.level);
+
+    const std::string bad_en = std::string(R"({"level":")") + other_lvl + R"(","enabled":"yes"})";
+    EXPECT_EQ(http_request(h.port, "PATCH", "/api/v1/diagnostics/logger", uh, bad_en).status, 400);
+    const auto after_lvl = astrolabe::AsyncLogger::global().stats();
+    EXPECT_EQ(after_lvl.level, before.level);
+    EXPECT_EQ(after_lvl.enabled, before.enabled);
+}
+
+TEST(WebServerApiTracesTest, EmergencyStopExactMimeAndFixtureRetuneErrorPropagation) {
+    WebServerHarness h("astrolabe_web_csrf_fixture.db");
+    const auto& uh = unlock_headers();
+
+    // 1. Emergency stop CSRF check requires exact application/json MIME essence when X-Astrolabe-Control is absent.
+    const std::string bad_mime =
+        "Content-Type: text/plain; x=application/json\r\n"
+        "X-Astrolabe-Token: unit-secret\r\n";
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/rf/emergency-stop", bad_mime, "{}").status, 403);
+    const std::string ok_mime =
+        "Content-Type: application/json; charset=utf-8\r\n"
+        "X-Astrolabe-Token: unit-secret\r\n";
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/rf/emergency-stop", ok_mime, "{}").status, 200);
+
+    // 2. PUT /api/v1/fixtures/losses on unrelated fixture must NOT disturb active TX on DEFAULT.
+    EXPECT_EQ(http_request(h.port, "PATCH", "/api/v1/inst/GLOBAL/vsg", uh,
+                           R"({"center_freq_hz":5180000000,"power_dbm":5.0})").status, 200);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/vsg/play", uh,
+                           R"({"standard":"GPRF"})").status, 200);
+    const auto other_fix = http_request(
+        h.port, "PUT", "/api/v1/fixtures/losses", uh,
+        R"({"fixture_id":"OTHER_JIG","port_id":"PORT1","points":[{"freq_hz":5180000000,"loss_db":50.0}]})");
+    EXPECT_EQ(other_fix.status, 200);
+    EXPECT_TRUE(h.engine->device().is_tx_active());
+
+    // 3. PUT /api/v1/fixtures/losses on active fixture DEFAULT must return 422 SIGNAL_OVERDRIVEN & stop TX.
+    const auto over_loss = http_request(
+        h.port, "PUT", "/api/v1/fixtures/losses", uh,
+        R"({"fixture_id":"DEFAULT","port_id":"PORT1","points":[{"freq_hz":5180000000,"loss_db":50.0}]})");
+    EXPECT_EQ(over_loss.status, 422);
+    EXPECT_NE(over_loss.body.find("\"SIGNAL_OVERDRIVEN\""), std::string::npos);
+    EXPECT_FALSE(h.engine->device().is_tx_active());
+
+    // 4. channel_loss_override_db scalar string populates per-channel override vector (not scalar path loss).
+    EXPECT_EQ(http_request(h.port, "PATCH", "/api/v1/inst/GLOBAL/vsa", uh,
+                           R"({"channel_loss_override_db":"3.5"})").status, 200);
+    const auto st_clo = http_request(h.port, "GET", "/api/v1/inst/GLOBAL/state");
+    EXPECT_EQ(st_clo.status, 200);
+    EXPECT_NE(st_clo.body.find("\"channel_loss_override_db\":[3.5]"), std::string::npos);
+    EXPECT_EQ(http_request(h.port, "POST", "/api/v1/rf/emergency-stop", ok_mime, "{}").status, 200);
+}
+
+TEST(WebServerApiTracesTest, FailedActiveTxRetuneStillPublishesStateChange) {
+    WebServerHarness h("astrolabe_web_retune_sse.db");
+    const auto& uh = unlock_headers();
+    ASSERT_EQ(http_request(h.port, "PATCH", "/api/v1/inst/GLOBAL/vsg", uh,
+                           R"({"center_freq_hz":2441000000,"power_dbm":-10,"repeat_count":0})").status, 200);
+    ASSERT_EQ(http_request(h.port, "POST", "/api/v1/inst/GLOBAL/vsg/play", uh,
+                           R"({"standard":"GPRF","params":{"offset_hz":"0"}})").status, 200);
+    ASSERT_TRUE(h.engine->device().is_tx_active());
+
+    const std::uint64_t seq_before = h.router->event_seq();
+    const auto fail_patch = http_request(h.port, "PATCH", "/api/v1/inst/GLOBAL/vsg", uh,
+                                         R"({"power_dbm":90})");
+    EXPECT_EQ(fail_patch.status, 422);
+    EXPECT_FALSE(h.engine->device().is_tx_active());
+    EXPECT_GT(h.router->event_seq(), seq_before);
+    const auto st = http_request(h.port, "GET", "/api/v1/inst/GLOBAL/state");
+    EXPECT_EQ(st.status, 200);
+    EXPECT_NE(st.body.find("\"playing\":false"), std::string::npos);
 }
 
 } // namespace

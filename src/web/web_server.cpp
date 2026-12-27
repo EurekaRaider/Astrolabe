@@ -49,6 +49,7 @@ void handle_sse_stream(std::intptr_t client_fd,
         "Content-Type: text/event-stream; charset=utf-8\r\n"
         "Cache-Control: no-cache\r\n"
         "Connection: keep-alive\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
         "X-Accel-Buffering: no\r\n\r\n";
     if (!scpi::detail::send_exact_bytes(client_fd, hdr.data(), hdr.size())) return;
 
@@ -263,12 +264,10 @@ struct WebServer::Impl {
 
     void serve_sse_endpoint(std::intptr_t fd, const std::atomic<bool>& running) {
         const std::size_t max_sse = std::max<std::size_t>(4, opts_.max_clients / 2);
-        const std::size_t cur_sse = active_sse_.fetch_add(1, std::memory_order_acq_rel);
-        struct SseSlotGuard {
-            std::atomic<std::size_t>& cnt;
-            ~SseSlotGuard() { cnt.fetch_sub(1, std::memory_order_acq_rel); }
-        } sse_guard{active_sse_};
-
+        std::size_t cur_sse = active_sse_.load(std::memory_order_acquire);
+        while (cur_sse < max_sse &&
+               !active_sse_.compare_exchange_weak(cur_sse, cur_sse + 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire)) {}
         if (cur_sse >= max_sse) {
             const auto busy = detail::HttpResponse::error_json(
                 503, "Service Unavailable", "TOO_MANY_SSE_CLIENTS",
@@ -276,6 +275,10 @@ struct WebServer::Impl {
             (void)detail::send_http_response(fd, busy, false, false);
             return;
         }
+        struct SseSlotGuard {
+            std::atomic<std::size_t>& cnt;
+            ~SseSlotGuard() { cnt.fetch_sub(1, std::memory_order_acq_rel); }
+        } sse_guard{active_sse_};
         detail::handle_sse_stream(fd, router_, running, stopping_);
     }
 

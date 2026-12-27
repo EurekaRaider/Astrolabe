@@ -175,10 +175,10 @@ std::pair<int, std::string> send_keepalive_http(std::intptr_t fd,
 }
 
 TEST(WebApiKeepAliveAndCalRoutesTest, HandlesKeepAliveHistoryCalRoutesAndCaptureCountCap) {
-    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_web_keepalive";
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_web_keepalive");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     const auto db_path = (tmp / "cal.db").string();
-    std::filesystem::remove(db_path);
 
     auto store = std::make_shared<SqliteCalibrationStore>(db_path);
     ASSERT_TRUE(store->initialize().has_value());
@@ -226,11 +226,11 @@ TEST(WebApiKeepAliveAndCalRoutesTest, HandlesKeepAliveHistoryCalRoutesAndCapture
 
     scpi::detail::close_socket_fd(fd);
     server.stop();
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(WebCodecsAndHttpTest, InstVsaAndVsgPatchCoversLossOverridesChannelGuardsAndCapabilities) {
-    const auto tmp = unique_temp_path("astrolabe_web_patch_cov");
+    const test::ScopedTempPath tmp_guard("astrolabe_web_patch_cov");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     auto store = std::make_shared<SqliteCalibrationStore>((tmp / "cal.db").string());
     ASSERT_TRUE(store->initialize().has_value());
@@ -258,38 +258,31 @@ TEST(WebCodecsAndHttpTest, InstVsaAndVsgPatchCoversLossOverridesChannelGuardsAnd
                         R"("ref_level_dbm":-8.0,"capture_time_s":0.001,"capture_count":2,)"
                         R"("trigger_source":"RF_BURST","trigger_level_dbm":-25.0,"stitch_mode":"OFF",)"
                         R"("mask_auto_gain":true,"channels":[0,1],"path_loss_override_db":"1.5|AUTO",)"
-                        R"("hw_gain_override_db":25.0})")
-                  .status,
-              200);
+                        R"("hw_gain_override_db":25.0})").status, 200);
     EXPECT_EQ(patch_vsa("GLOBAL",
                         R"({"stitch_mode":"AUTO","channel_loss_override_db":[1.0,null,"AUTO","2.5"],)"
-                        R"("hw_gain_override_db":null})")
-                  .status,
-              200);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"path_loss_override_db":"AUTO|OFF","channel_loss_override_db":[]})").status,
-              200);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"channels":[0,0]})").status, 400);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"channels":[99]})").status, 400);
+                        R"("hw_gain_override_db":null})").status, 200);
+    EXPECT_EQ(patch_vsa("GLOBAL", R"({"path_loss_override_db":"AUTO|OFF","channel_loss_override_db":[]})").status, 200);
+    for (const char* bad400 : {R"({"channels":[0,0]})", R"({"channels":[99]})",
+                               R"({"trigger_source":"BAD"})", R"({"stitch_mode":"BAD"})"}) {
+        EXPECT_EQ(patch_vsa("GLOBAL", bad400).status, 400);
+    }
     EXPECT_EQ(patch_vsa("INST1", R"({"channels":[0]})").status, 400);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"trigger_source":"BAD"})").status, 400);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"stitch_mode":"BAD"})").status, 400);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"center_freq_hz":99e9})").status, 422);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"sample_rate_hz":200e6,"capture_time_s":0.5})").status, 422);
-    EXPECT_EQ(patch_vsa("GLOBAL", R"({"hw_gain_override_db":999.0})").status, 422);
-
+    for (const char* bad422 : {R"({"center_freq_hz":99e9})", R"({"sample_rate_hz":200e6,"capture_time_s":0.5})",
+                               R"({"hw_gain_override_db":999.0})"}) {
+        EXPECT_EQ(patch_vsa("GLOBAL", bad422).status, 422);
+    }
     EXPECT_EQ(patch_vsg("GLOBAL",
                         R"({"center_freq_hz":3.5e9,"power_dbm":-12.0,"repeat_count":4,)"
-                        R"("channels":[0,1],"channel_loss_override_db":"1.2|2.4","hw_gain_override_db":20.0})")
-                  .status,
-              200);
+                        R"("channels":[0,1],"channel_loss_override_db":"1.2|2.4","hw_gain_override_db":20.0})").status, 200);
     EXPECT_EQ(patch_vsg("GLOBAL", R"({"path_loss_override_db":null,"hw_gain_override_db":null})").status, 200);
     EXPECT_EQ(patch_vsg("GLOBAL", R"({"center_freq_hz":99e9})").status, 422);
     EXPECT_EQ(patch_vsg("GLOBAL", R"({"hw_gain_override_db":999.0})").status, 422);
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(WebCodecsAndHttpTest, ScpiCalVsgAndVsgCommandsCoverKvArgsCoherentCwAndErrorBranches) {
-    const auto tmp = unique_temp_path("astrolabe_cal_vsg_cov");
+    const test::ScopedTempPath tmp_guard("astrolabe_cal_vsg_cov");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     auto store = std::make_shared<SqliteCalibrationStore>((tmp / "cal.db").string());
     ASSERT_TRUE(store->initialize().has_value());
@@ -331,11 +324,11 @@ TEST(WebCodecsAndHttpTest, ScpiCalVsgAndVsgCommandsCoverKvArgsCoherentCwAndError
     EXPECT_FALSE(router.execute_line("VSG:WAVE:GEN? \"" + wf_path + "\",GPRF,\"mode=CW\"", "INST1")
                      .value_or("")
                      .empty());
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(WebCodecsAndHttpTest, StitchedSpectrumCoversShoulderAutoGainManualGainAndSpanGuards) {
-    const auto tmp = unique_temp_path("astrolabe_stitch_cov");
+    const test::ScopedTempPath tmp_guard("astrolabe_stitch_cov");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     auto store = std::make_shared<SqliteCalibrationStore>((tmp / "cal.db").string());
     ASSERT_TRUE(store->initialize().has_value());
@@ -362,7 +355,59 @@ TEST(WebCodecsAndHttpTest, StitchedSpectrumCoversShoulderAutoGainManualGainAndSp
                          cfg, 2.44e9, 20e6, 200e3, std::numeric_limits<double>::quiet_NaN())
                      .has_value());
     EXPECT_FALSE(engine.run_stitched_mask("NO_STD", 20e6, 200e3, {}).has_value());
-    std::filesystem::remove_all(tmp);
+}
+
+TEST(JsonCodecUnitTest, EscapesAndRejectsIllFormedUtf8) {
+    JsonWriter jw;
+    jw.begin_object();
+    jw.field_string("ok", "caf\xC3\xA9-\xE4\xB8\xAD-\xF0\x9F\x9A\x80");
+    jw.field_string("bad", "a\xFF\xC0\xAF\xED\xA0\x80\xF4\x90\x80\x80\xE4\xB8z");
+    jw.end_object();
+    const std::string encoded = jw.take();
+    EXPECT_EQ(encoded.find('\xFF'), std::string::npos);
+    EXPECT_NE(encoded.find("\\ufffd"), std::string::npos);
+    const auto parsed = JsonValue::parse(encoded);
+    ASSERT_TRUE(parsed && parsed->is_object());
+    EXPECT_EQ(*parsed->find("ok")->as_string(), "caf\xC3\xA9-\xE4\xB8\xAD-\xF0\x9F\x9A\x80");
+    const auto bad_decoded = parsed->find("bad")->as_string();
+    ASSERT_TRUE(bad_decoded.has_value());
+    EXPECT_TRUE(bad_decoded->front() == 'a' && bad_decoded->back() == 'z');
+    EXPECT_NE(bad_decoded->find("\xEF\xBF\xBD"), std::string::npos);
+
+    for (std::string_view bad_json : {
+             std::string_view("\"\xFF\"", 3), std::string_view("\"\x80\"", 3),
+             std::string_view("\"\xC0\xAF\"", 4), std::string_view("\"\xE0\x9F\xBF\"", 5),
+             std::string_view("\"\xED\xA0\x80\"", 5), std::string_view("\"\xF0\x8F\xBF\xBF\"", 6),
+             std::string_view("\"\xF4\x90\x80\x80\"", 6), std::string_view("\"\xE4\xB8\"", 4),
+         }) {
+        EXPECT_FALSE(JsonValue::parse(bad_json).has_value());
+    }
+}
+
+TEST(JsonCodecUnitTest, ValidatesFixtureIdAndUnicastHostPolicy) {
+    EXPECT_EQ(detail::validate_fixture_id(" jig_1.2-a "), "JIG_1.2-A");
+    EXPECT_TRUE(detail::validate_fixture_id(std::string(64, 'A')).has_value());
+    for (std::string_view bad_fix : {
+             std::string_view(""), std::string_view("   "), std::string_view("A B"),
+             std::string_view("A,B"), std::string_view("A;B"), std::string_view("\"A\""),
+             std::string_view("A\n"), std::string_view("A\0B", 3),
+         }) {
+        EXPECT_FALSE(detail::validate_fixture_id(bad_fix).has_value());
+    }
+    EXPECT_FALSE(detail::validate_fixture_id(std::string(65, 'A')).has_value());
+
+    WebServerOptions unicast_opts;
+    unicast_opts.bind_address = "192.168.10.5";
+    detail::HttpRequest req;
+    req.method = "GET";
+    req.path = "/api/v1/events";
+    req.headers["host"] = "192.168.10.5:8080";
+    EXPECT_TRUE(detail::is_allowed_host_and_origin(unicast_opts, req));
+    req.headers["sec-fetch-site"] = "cross-site";
+    EXPECT_FALSE(detail::is_allowed_host_and_origin(unicast_opts, req));
+    req.headers.erase("sec-fetch-site");
+    req.headers["host"] = "evil.example:8080";
+    EXPECT_FALSE(detail::is_allowed_host_and_origin(unicast_opts, req));
 }
 
 } // namespace
