@@ -23,23 +23,6 @@ using detail::match_leaf;
 
 namespace {
 
-[[nodiscard]] int parse_optional_db_value(std::string_view raw,
-                                          const char* err_msg,
-                                          std::optional<double>& dst_db,
-                                          std::string& err_msg_out) {
-    if (is_auto_loss_mode(raw)) {
-        dst_db.reset();
-        return 0;
-    }
-    const auto val_db = parse_double(raw);
-    if (!val_db) {
-        err_msg_out = err_msg;
-        return -104;
-    }
-    dst_db = *val_db;
-    return 0;
-}
-
 [[nodiscard]] int parse_vsg_cw_kv_token(std::string_view tok,
                                         double& tone_offset_hz,
                                         std::optional<double>& gain_ov_db,
@@ -53,17 +36,18 @@ namespace {
     const std::string_view val = trim_view(tok.substr(eq + 1));
     if (key == "TONE_OFFSET_HZ" || key == "OFFSET_HZ" || key == "FREQ_OFFSET_HZ" ||
         key == "TONE_HZ" || key == "OFFSET") {
-        const auto off_hz = parse_double(val);
+        const auto off_hz = detail::parse_scpi_freq_hz(val);
         if (!off_hz) {
-            err_msg_out = "Invalid tone_offset_hz for CAL:VSG:CW";
-            return -104;
+            err_msg_out = off_hz.scpi_error == -131 ? off_hz.error_msg
+                                                    : "Invalid tone_offset_hz for CAL:VSG:CW";
+            return off_hz.scpi_error;
         }
         tone_offset_hz = *off_hz;
         return 0;
     }
     if (key == "GAIN_DB" || key == "GAIN" || key == "HW_GAIN_DB") {
-        return parse_optional_db_value(val, "Invalid gain_db for CAL:VSG:CW", gain_ov_db,
-                                       err_msg_out);
+        return detail::parse_optional_scpi_db(val, "Invalid gain_db for CAL:VSG:CW", gain_ov_db,
+                                              err_msg_out);
     }
     err_msg_out = "Unrecognized parameter key in CAL:VSG:CW: " + key;
     return -108;
@@ -93,15 +77,16 @@ namespace {
             continue;
         }
         if (pos_idx == 1) {
-            const auto off_hz = parse_double(arg);
+            const auto off_hz = detail::parse_scpi_freq_hz(arg);
             if (!off_hz) {
-                err_msg_out = "Invalid tone_offset_hz for CAL:VSG:CW";
-                return -104;
+                err_msg_out = off_hz.scpi_error == -131 ? off_hz.error_msg
+                                                        : "Invalid tone_offset_hz for CAL:VSG:CW";
+                return off_hz.scpi_error;
             }
             tone_offset_hz = *off_hz;
         } else if (pos_idx == 2) {
-            const int rc = parse_optional_db_value(arg, "Invalid gain_db for CAL:VSG:CW",
-                                                   gain_ov_db, err_msg_out);
+            const int rc = detail::parse_optional_scpi_db(arg, "Invalid gain_db for CAL:VSG:CW",
+                                                          gain_ov_db, err_msg_out);
             if (rc != 0) return rc;
         } else {
             err_msg_out = "Too many arguments for CAL:VSG:CW";
@@ -125,12 +110,12 @@ namespace {
     const std::string_view val = trim_view(tok.substr(eq + 1));
     if (key == "EXT_LOSS_DB" || key == "LOSS_DB" || key == "VSG_LOSS_DB" ||
         key == "EXT_LOSS" || key == "LOSS") {
-        return parse_optional_db_value(val, "Invalid ext_loss_db for CAL:VSG:MEAS", ext_loss_ov_db,
-                                       err_msg_out);
+        return detail::parse_optional_scpi_db(val, "Invalid ext_loss_db for CAL:VSG:MEAS",
+                                              ext_loss_ov_db, err_msg_out);
     }
     if (key == "GAIN_DB" || key == "GAIN" || key == "HW_GAIN_DB") {
-        return parse_optional_db_value(val, "Invalid gain_db for CAL:VSG:MEAS", gain_ov_db,
-                                       err_msg_out);
+        return detail::parse_optional_scpi_db(val, "Invalid gain_db for CAL:VSG:MEAS", gain_ov_db,
+                                              err_msg_out);
     }
     err_msg_out = "Unrecognized parameter key in CAL:VSG:MEAS: " + key;
     return -108;
@@ -160,12 +145,12 @@ namespace {
             continue;
         }
         if (pos_idx == 1) {
-            const int rc = parse_optional_db_value(arg, "Invalid ext_loss_db for CAL:VSG:MEAS",
-                                                   ext_loss_ov_db, err_msg_out);
+            const int rc = detail::parse_optional_scpi_db(arg, "Invalid ext_loss_db for CAL:VSG:MEAS",
+                                                          ext_loss_ov_db, err_msg_out);
             if (rc != 0) return rc;
         } else if (pos_idx == 2) {
-            const int rc = parse_optional_db_value(arg, "Invalid gain_db for CAL:VSG:MEAS",
-                                                   gain_ov_db, err_msg_out);
+            const int rc = detail::parse_optional_scpi_db(arg, "Invalid gain_db for CAL:VSG:MEAS",
+                                                          gain_ov_db, err_msg_out);
             if (rc != 0) return rc;
         } else {
             err_msg_out = "Too many arguments for CAL:VSG:MEAS";
@@ -209,11 +194,13 @@ bool ScpiRouter::handle_cal_vsg_loss(InstContext& ctx,
     };
 
     if (match_leaf(cmd, 3, "EFFective") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         out = fmt_double(engine_.effective_cal_vsg_loss_db_for(get_vsg_config(ctx), get_ov_db()),
                          4);
         return true;
     }
     if (!match_leaf(cmd, 2, "LOSS")) return false;
+    if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
     if (cmd.is_query) {
         const auto ov_db = get_ov_db();
         out = ov_db ? fmt_double(*ov_db, 4) : "AUTO";
@@ -223,8 +210,8 @@ bool ScpiRouter::handle_cal_vsg_loss(InstContext& ctx,
         push_error(ctx, -109, "CAL:VSG:LOSS requires <loss_db> or AUTO|TABLE|OFF");
     } else if (is_auto_loss_mode(cmd.args[0])) {
         set_ov_db(std::nullopt);
-    } else if (const auto loss_db = parse_double(cmd.args[0]); !loss_db) {
-        push_error(ctx, -104, loss_db.error().message);
+    } else if (const auto loss_db = detail::parse_scpi_db(cmd.args[0]); !loss_db) {
+        push_error(ctx, loss_db.scpi_error, loss_db.error_msg);
     } else {
         set_ov_db(*loss_db);
     }
@@ -245,45 +232,109 @@ Result<void> ScpiRouter::set_inst_cal_cw(std::string_view inst_id,
         notify_change("calibration", ctx->inst_id);
         return r;
     }
-    std::uint64_t gen_seq_before = 0;
-    std::uint64_t stop_seq_before = 0;
-    {
-        std::lock_guard<std::mutex> lock(ctx->state_mu);
-        gen_seq_before = ++ctx->tx_generation_seq;
-        stop_seq_before = ctx->tx_stop_seq;
-    }
-    const auto cfg = get_vsg_config(*ctx);
-    auto r = ctx->is_global
-                 ? engine_.start_vsg_cal_cw(tone_offset_hz, hw_gain_override_db)
-                 : engine_.start_vsg_cal_cw_with_config(cfg, tone_offset_hz, hw_gain_override_db);
+    HostEngine::TxStopEpochs start_ep;
+    VsgConfig cfg;
+    const std::uint64_t gen_seq_before = begin_tx_launch(*ctx, start_ep, &cfg, nullptr, /*is_cw=*/true);
+    ScopedTxInflightGuard inflight_guard(*this, *ctx, gen_seq_before, /*recover=*/true);
+    HostEngine::TxLaunchOutcome outcome;
+    auto r = engine_.start_vsg_cal_cw_with_config(cfg, tone_offset_hz, hw_gain_override_db,
+                                                  &start_ep, ctx->is_global, &outcome);
     if (!r) return r;
-    {
-        std::lock_guard<std::mutex> lock(ctx->state_mu);
-        if (ctx->tx_generation_seq == gen_seq_before) {
-            ctx->cal_vsg_cw_active = true;
-            ctx->cal_vsg_cw_tone_offset_hz = tone_offset_hz;
-            ctx->cal_vsg_cw_gain_override_db = hw_gain_override_db;
-            ctx->active_tx_standard = "CAL_CW";
-            ctx->active_tx_params.clear();
-        }
-    }
-    const std::vector<std::size_t> launched_chs =
-        cfg.channels.empty() ? std::vector<std::size_t>{0} : cfg.channels;
-    finalize_tx_launch(*ctx, gen_seq_before, stop_seq_before, cfg, launched_chs, nullptr);
+    inflight_guard.disarm();
+    TxLaunchMeta meta{
+        .update_meta = true,
+        .is_cal_cw = true,
+        .cw_tone_offset_hz = tone_offset_hz,
+        .cw_gain_override_db = hw_gain_override_db,
+        .active_standard = "CAL_CW",
+    };
+    finalize_tx_launch(*ctx, gen_seq_before, start_ep, outcome, std::move(meta), nullptr, nullptr);
     notify_change("calibration", ctx->inst_id);
     return {};
+}
+
+bool ScpiRouter::is_ctx_tx_active(const InstContext& ctx) const {
+    if (!ctx.is_global) {
+        std::vector<std::size_t> owned_chs;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state_mu);
+            const auto own = engine_.snapshot_global_tx_ownership();
+            for (const auto& [ch, seq] : ctx.active_tx_channel_seqs) {
+                if (seq != 0 && ch < own.channel_launch_seqs.size() &&
+                    own.channel_launch_seqs[ch] == seq) {
+                    owned_chs.push_back(ch);
+                }
+            }
+            if (owned_chs.empty() && has_newer_inflight_tx_locked(ctx)) {
+                for (const auto& [ch, prev_seq] : ctx.active_tx_channel_seqs) {
+                    const bool is_glob = std::find(own.global_active_channels.begin(),
+                                                   own.global_active_channels.end(), ch) !=
+                                         own.global_active_channels.end();
+                    if (!is_glob && ch < own.channel_launch_seqs.size() &&
+                        own.channel_launch_seqs[ch] > prev_seq) {
+                        owned_chs.push_back(ch);
+                    }
+                }
+            }
+        }
+        return !owned_chs.empty() && engine_.device().is_tx_active_on_channels(owned_chs);
+    }
+    const auto own = engine_.snapshot_global_tx_ownership();
+    if (!own.global_active_channels.empty()) {
+        return engine_.device().is_tx_active_on_channels(own.global_active_channels);
+    }
+    return engine_.vsg_config().playing;
+}
+
+bool ScpiRouter::is_ctx_cal_cw_live(const InstContext& ctx,
+                                    std::optional<double>* gain_ov_out) const {
+    std::vector<std::size_t> owned_cw_chs;
+    std::optional<double> gain_ov;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state_mu);
+        if (!ctx.vsg_cfg.playing || !ctx.cal_vsg_cw_active) return false;
+        gain_ov = ctx.cal_vsg_cw_gain_override_db;
+        const auto own = engine_.snapshot_global_tx_ownership();
+        for (const auto& [ch, seq] : ctx.active_tx_channel_seqs) {
+            if (seq != 0 && ch < own.channel_launch_seqs.size() &&
+                own.channel_launch_seqs[ch] == seq) {
+                owned_cw_chs.push_back(ch);
+            }
+        }
+        const std::uint64_t high_water =
+            std::max(ctx.tx_last_committed_gen_seq, ctx.tx_last_stop_gen_seq);
+        const bool has_newer_cw_inflight = std::any_of(
+            ctx.tx_inflight_cw_gen_seqs.begin(), ctx.tx_inflight_cw_gen_seqs.end(),
+            [high_water](std::uint64_t s) { return s > high_water; });
+        if (owned_cw_chs.empty() && has_newer_cw_inflight) {
+            for (const auto& [ch, prev_seq] : ctx.active_tx_channel_seqs) {
+                if (ch >= own.channel_launch_seqs.size() ||
+                    own.channel_launch_seqs[ch] <= prev_seq) {
+                    continue;
+                }
+                const bool is_glob = std::find(own.global_active_channels.begin(),
+                                               own.global_active_channels.end(), ch) !=
+                                     own.global_active_channels.end();
+                const bool is_eng = std::find(own.global_engine_channels.begin(),
+                                              own.global_engine_channels.end(), ch) !=
+                                    own.global_engine_channels.end();
+                if (ctx.is_global ? (is_glob && !is_eng) : !is_glob) owned_cw_chs.push_back(ch);
+            }
+        }
+    }
+    if (owned_cw_chs.empty() || !engine_.device().is_tx_active_on_channels(owned_cw_chs)) {
+        return false;
+    }
+    if (gain_ov_out) *gain_ov_out = gain_ov;
+    return true;
 }
 
 bool ScpiRouter::handle_cal_vsg_cw(InstContext& ctx,
                                    const ScpiCommand& cmd,
                                    std::optional<std::string>& out) {
     if (cmd.is_query) {
-        bool flagged = false;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state_mu);
-            flagged = ctx.cal_vsg_cw_active;
-        }
-        out = (flagged && is_ctx_tx_active(ctx)) ? "1" : "0";
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
+        out = is_ctx_cal_cw_live(ctx) ? "1" : "0";
         return true;
     }
     if (cmd.args.empty()) {
@@ -295,6 +346,7 @@ bool ScpiRouter::handle_cal_vsg_cw(InstContext& ctx,
         push_error(ctx, -224, "CAL:VSG:CW requires ON|OFF|1|0, got: " + cmd.args[0]);
         return true;
     }
+    if (!*parsed_en && reject_extra_args(ctx, cmd, 1u)) return true;
     double tone_offset_hz = 0.0;
     std::optional<double> gain_ov_db;
     if (cmd.args.size() > 1) {
@@ -321,22 +373,22 @@ bool ScpiRouter::handle_cal_vsg_measure(InstContext& ctx,
         if (cmd.is_query) out = "ERROR";
         return true;
     }
-    const auto sa_measured_dbm = parse_double(cmd.args[0]);
+    const auto sa_measured_dbm = detail::parse_scpi_dbm(cmd.args[0]);
     if (!sa_measured_dbm) {
-        push_error(ctx, -104, "Invalid sa_measured_dbm for CAL:VSG:MEAS");
+        push_error(ctx, sa_measured_dbm.scpi_error,
+                   sa_measured_dbm.scpi_error == -131 ? sa_measured_dbm.error_msg
+                                                      : "Invalid sa_measured_dbm for CAL:VSG:MEAS");
         if (cmd.is_query) out = "ERROR";
         return true;
     }
     std::optional<double> ext_loss_ov_db = ctx.is_global ? engine_.cal_vsg_loss_override()
                                                          : std::nullopt;
-    std::optional<double> gain_ov_db;
-    {
+    if (!ctx.is_global) {
         std::lock_guard<std::mutex> lock(ctx.state_mu);
-        if (!ctx.is_global) ext_loss_ov_db = ctx.cal_vsg_loss_override_db;
-        if (ctx.cal_vsg_cw_active && ctx.cal_vsg_cw_gain_override_db) {
-            gain_ov_db = ctx.cal_vsg_cw_gain_override_db;
-        }
+        ext_loss_ov_db = ctx.cal_vsg_loss_override_db;
     }
+    std::optional<double> gain_ov_db;
+    (void)is_ctx_cal_cw_live(ctx, &gain_ov_db);
     std::string err_msg;
     const std::span<const std::string> tail(cmd.args.data() + 1, cmd.args.size() - 1);
     if (const int rc = parse_vsg_meas_optional_args(tail, ext_loss_ov_db, gain_ov_db, err_msg);
@@ -373,11 +425,14 @@ bool ScpiRouter::handle_cal_vsg_point(InstContext& ctx, const ScpiCommand& cmd, 
                                       : "Too many arguments for CAL:VSG:POIN");
         return true;
     }
-    const auto freq_hz = parse_double(cmd.args[0]);
-    const auto gain_db = parse_double(cmd.args[1]);
-    const auto ref_db = parse_double(cmd.args[2]);
+    const auto freq_hz = detail::parse_scpi_freq_hz(cmd.args[0]);
+    const auto gain_db = detail::parse_scpi_db(cmd.args[1]);
+    const auto ref_db = is_offs ? detail::parse_scpi_db(cmd.args[2])
+                                : detail::parse_scpi_dbm(cmd.args[2]);
     if (!freq_hz || !gain_db || !ref_db) {
-        push_error(ctx, -104, "Invalid numeric argument for CAL:VSG");
+        const auto& bad = !freq_hz ? freq_hz : (!gain_db ? gain_db : ref_db);
+        push_error(ctx, bad.scpi_error,
+                   bad.scpi_error == -131 ? bad.error_msg : "Invalid numeric argument for CAL:VSG");
         return true;
     }
     if (*freq_hz <= 0.0) {
@@ -393,9 +448,11 @@ bool ScpiRouter::handle_cal_vsg_point(InstContext& ctx, const ScpiCommand& cmd, 
     pt.gain_db = *gain_db;
     pt.reference_value = *ref_db;
     if (!is_offs) {
-        const auto port_meas_dbm = parse_double(cmd.args[3]);
+        const auto port_meas_dbm = detail::parse_scpi_dbm(cmd.args[3]);
         if (!port_meas_dbm) {
-            push_error(ctx, -104, "Invalid port_meas_dbm in CAL:VSG:POIN");
+            push_error(ctx, port_meas_dbm.scpi_error,
+                       port_meas_dbm.scpi_error == -131 ? port_meas_dbm.error_msg
+                                                        : "Invalid port_meas_dbm in CAL:VSG:POIN");
             return true;
         }
         pt.measured_value = *port_meas_dbm;

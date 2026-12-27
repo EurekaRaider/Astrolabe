@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -116,6 +117,12 @@ public:
         std::string_view inst_id = "") const;
     [[nodiscard]] bool has_errors(std::string_view inst_id = "GLOBAL") const;
     [[nodiscard]] std::uint8_t status_byte(std::string_view inst_id = "GLOBAL") const;
+    [[nodiscard]] std::uint8_t read_serial_poll_stb(std::string_view inst_id = "GLOBAL");
+
+    using SrqCallback = std::function<void(std::string_view inst_id, std::uint8_t stb)>;
+    [[nodiscard]] std::uint64_t add_srq_listener(SrqCallback cb);
+    void remove_srq_listener(std::uint64_t listener_id);
+    void report_protocol_error(std::string_view inst_id, int scpi_code, std::string_view msg);
 
     [[nodiscard]] Result<void> patch_inst_vsa(std::string_view inst_id,
                                               const VsaConfigPatch& patch);
@@ -123,7 +130,8 @@ public:
                                               const VsgConfigPatch& patch);
     [[nodiscard]] Result<void> set_inst_fixture(std::string_view inst_id,
                                                 const std::string& fixture_id);
-    [[nodiscard]] Result<void> notify_global_fixture_loss_changed();
+    [[nodiscard]] Result<void> notify_global_fixture_loss_changed(
+        std::string_view fixture_id = "");
     [[nodiscard]] Result<void> set_inst_standard_params(std::string_view inst_id,
                                                         std::string_view std_prefix,
                                                         const ParameterMap& params,
@@ -172,9 +180,17 @@ public:
 
 private:
     struct InstContext;
+    struct TxLaunchMeta;
+    struct ScopedTxStopFence;
+    struct ScopedTxInflightGuard;
 
     [[nodiscard]] std::shared_ptr<InstContext> resolve_context(std::string_view inst_id) const;
+    [[nodiscard]] static std::uint8_t compute_base_stb_locked(const InstContext& ctx) noexcept;
+    [[nodiscard]] static std::optional<std::uint8_t> update_rqs_locked(
+        InstContext& ctx,
+        bool force_new_event) noexcept;
     [[nodiscard]] static std::uint8_t compute_status_byte(const InstContext& ctx);
+    void notify_srq(std::string_view inst_id, std::uint8_t stb);
     [[nodiscard]] bool is_ctx_tx_active(const InstContext& ctx) const;
     [[nodiscard]] std::vector<std::size_t> expand_inst_tx_channels(
         const IdealBasebandWaveform* wf,
@@ -182,25 +198,71 @@ private:
     [[nodiscard]] ParameterMap seed_inst_standard_params(const InstContext& ctx,
                                                          const std::string& std_key,
                                                          const ParameterMap& extra_params) const;
+    [[nodiscard]] std::uint64_t begin_tx_launch(InstContext& ctx,
+                                                HostEngine::TxStopEpochs& eng_ep_out,
+                                                VsgConfig* cfg_out = nullptr,
+                                                std::shared_ptr<const IdealBasebandWaveform>* wf_out =
+                                                    nullptr,
+                                                bool is_cw = false);
+    void clear_all_contexts_tx_state();
+    void prune_other_contexts_tx_channels_locked(const InstContext* exclude,
+                                                 std::span<const std::size_t> chs,
+                                                 std::optional<std::uint64_t> owner_hw_seq);
+    void prune_other_contexts_tx_channels(const InstContext* exclude,
+                                          std::span<const std::size_t> chs,
+                                          std::optional<std::uint64_t> owner_hw_seq = std::nullopt);
     [[nodiscard]] Result<void> launch_ctx_tx_source(
         const InstContext& ctx,
         const VsgConfig& cfg,
         std::shared_ptr<const IdealBasebandWaveform>& wf,
         const std::string& target_std,
         const ParameterMap& params,
-        std::shared_ptr<const IdealBasebandWaveform>& gen_wf_out);
+        const HostEngine::TxStopEpochs& start_ep,
+        std::shared_ptr<const IdealBasebandWaveform>& gen_wf_out,
+        HostEngine::TxLaunchOutcome& outcome_out);
+    enum class PostLaunchRetune : std::uint8_t { None, Deferred, Forced };
+
+    [[nodiscard]] PostLaunchRetune finalize_tx_launch_once(
+        InstContext& ctx,
+        std::uint64_t gen_seq_before,
+        const HostEngine::TxStopEpochs& start_ep,
+        const HostEngine::TxLaunchOutcome& outcome,
+        TxLaunchMeta meta,
+        std::shared_ptr<const IdealBasebandWaveform> active_wf,
+        std::shared_ptr<const IdealBasebandWaveform> generated_wf,
+        std::span<const std::pair<std::size_t, std::uint64_t>> fallback_prev_ch_seqs = {});
     void finalize_tx_launch(InstContext& ctx,
                             std::uint64_t gen_seq_before,
-                            std::uint64_t stop_seq_before,
-                            const VsgConfig& cfg,
-                            const std::vector<std::size_t>& launched_chs,
+                            const HostEngine::TxStopEpochs& start_ep,
+                            const HostEngine::TxLaunchOutcome& outcome,
+                            TxLaunchMeta meta,
+                            std::shared_ptr<const IdealBasebandWaveform> active_wf,
                             std::shared_ptr<const IdealBasebandWaveform> generated_wf);
+    void abort_tx_launch(InstContext& ctx,
+                         std::uint64_t gen_seq_before,
+                         bool allow_recovery = false);
+    [[nodiscard]] bool is_compound_error_safe_query(const ScpiCommand& cmd) const;
+    [[nodiscard]] Result<PostLaunchRetune> retune_active_tx_step(InstContext& ctx,
+                                                                 bool is_recovery,
+                                                                 bool clear_loss_params,
+                                                                 bool clear_fixture_param,
+                                                                 bool sync_cw_gain);
     [[nodiscard]] Result<void> retune_active_tx_if_needed(InstContext& ctx,
                                                           bool clear_loss_params = false,
                                                           bool clear_fixture_param = false,
                                                           bool sync_cw_gain = false);
+    void stop_retune_owner_if_unchanged(
+        InstContext& ctx,
+        std::uint64_t gen_seq_before,
+        std::span<const std::pair<std::size_t, std::uint64_t>> fallback_prev_ch_seqs);
     [[nodiscard]] Result<void> retune_after_fixture_change(InstContext& ctx);
+    [[nodiscard]] Result<void> retune_contexts_for_fixture_loss(std::string_view target_fixture,
+                                                                bool all_fixtures);
     [[nodiscard]] Result<void> stop_ctx_tx(InstContext& ctx);
+    [[nodiscard]] bool reject_extra_args(InstContext& ctx,
+                                         const ScpiCommand& cmd,
+                                         std::size_t max_args,
+                                         std::optional<std::string>* out = nullptr);
     [[nodiscard]] bool resolve_cal_channel_arg(InstContext& ctx,
                                                std::string_view raw_arg,
                                                bool is_tx,
@@ -212,6 +274,8 @@ private:
     void patch_vsa_config(InstContext& ctx, const VsaConfigPatch& patch);
     [[nodiscard]] VsgConfig get_vsg_config(const InstContext& ctx) const;
     void patch_vsg_config(InstContext& ctx, const VsgConfigPatch& patch);
+    [[nodiscard]] bool is_ctx_cal_cw_live(const InstContext& ctx,
+                                          std::optional<double>* gain_ov_out = nullptr) const;
     [[nodiscard]] std::string effective_fixture(const InstContext& ctx) const;
     [[nodiscard]] std::string format_inst_summary(const InstContext& ctx) const;
     [[nodiscard]] Result<std::vector<std::size_t>> resolve_inst_channels(
@@ -241,7 +305,9 @@ private:
     bool handle_system_log(InstContext& ctx,
                            const ScpiCommand& cmd,
                            std::optional<std::string>& out);
-    bool handle_hw_queries(const ScpiCommand& cmd, std::optional<std::string>& out);
+    bool handle_hw_queries(InstContext& ctx,
+                           const ScpiCommand& cmd,
+                           std::optional<std::string>& out);
 
     bool handle_route(InstContext& ctx, const ScpiCommand& cmd, std::optional<std::string>& out);
     bool handle_route_fixture_select(InstContext& ctx,
@@ -367,6 +433,18 @@ private:
     mutable std::condition_variable event_cv_;
     std::atomic<std::uint64_t> event_seq_{0};
     std::deque<RouterChangeEvent> event_ring_;
+
+    mutable std::mutex srq_mu_;
+    std::condition_variable srq_cv_;
+    std::uint64_t next_srq_listener_id_{1};
+    std::size_t active_srq_callbacks_{0};
+    std::vector<std::pair<std::uint64_t, SrqCallback>> srq_listeners_;
+
+    // Lock hierarchy: tx_fence_mu_ -> {HostEngine::state_mu_, contexts_mu_ -> InstContext::state_mu};
+    // never reversed and never held across DSP, waveform synthesis, or hardware TX start/stop calls.
+    mutable std::mutex tx_fence_mu_;
+    std::condition_variable tx_fence_cv_;
+    std::uint32_t tx_stops_in_flight_{0}; // Guarded by tx_fence_mu_.
 };
 
 } // namespace astrolabe::scpi

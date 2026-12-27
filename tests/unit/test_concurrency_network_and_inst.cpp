@@ -130,7 +130,7 @@ void verify_hislip_per_inst_clear_isolation(astrolabe::scpi::ScpiRouter& router,
     EXPECT_TRUE(send_hislip(s2_sync, 7, 0, 2u, "VSG:PLAY:STAT?\n"));
     EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "1\n");
 
-    EXPECT_TRUE(send_hislip(s1_sync, 7, 0, 3u, "BOGUS:UNKNOWN?\n"));
+    EXPECT_TRUE(send_hislip(s1_sync, 7, 1, 3u, "BOGUS:UNKNOWN?\n"));
     EXPECT_TRUE(recv_hislip(s1_sync, rtype, rpayload) && rpayload == "ERROR\n");
     EXPECT_TRUE(send_hislip(s2_sync, 7, 0, 3u, "VSG:PLAY:STAT OFF; :VSG:PLAY:STAT?\n"));
     EXPECT_TRUE(recv_hislip(s2_sync, rtype, rpayload) && rpayload == "0\n");
@@ -160,10 +160,8 @@ void run_abrupt_tcp_disconnect_storm(std::uint16_t tcp_port) {
 }
 
 TEST(ConcurrencyAndVsgRaceTest, LiveTcpAndHislipConcurrentRace) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_net_race.db").string();
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_net_race.db");
+    const auto db_path = db_guard.string();
 
     auto vdev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-NET-0001");
@@ -214,7 +212,6 @@ TEST(ConcurrencyAndVsgRaceTest, LiveTcpAndHislipConcurrentRace) {
     EXPECT_LT(shutdown_ms, 500);
     close_fd(hs_fd);
     close_fd(c1);
-    fs::remove(db_path, ec);
 }
 
 struct InstWorkload {
@@ -291,10 +288,8 @@ void run_per_inst_concurrent_job(const InstWorkload& job) {
 }
 
 TEST(ConcurrencyAndVsgRaceTest, PerInstTcpPortsIsolationAndConcurrency) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_inst_ports.db").string();
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_inst_ports.db");
+    const auto db_path = db_guard.string();
 
     astrolabe::hal::VirtualHwImpairments clean_imp;
     clean_imp.rx_gain_error_db = 0.0;
@@ -336,7 +331,6 @@ TEST(ConcurrencyAndVsgRaceTest, PerInstTcpPortsIsolationAndConcurrency) {
     for (auto& w : workers) w.join();
     for (auto& srv : servers) srv->stop();
     EXPECT_FALSE(engine.device().is_tx_active());
-    fs::remove(db_path, ec);
 }
 
 void run_cellular_inst_worker(std::uint16_t port, const std::string& std_pfx,
@@ -357,10 +351,8 @@ void run_cellular_inst_worker(std::uint16_t port, const std::string& std_pfx,
 }
 
 TEST(ConcurrencyAndVsgRaceTest, CellularMultiDutAndHotCalRace) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_cell_race.db").string();
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_cell_race.db");
+    const auto db_path = db_guard.string();
 
     astrolabe::hal::VirtualHwImpairments clean_imp;
     clean_imp.rx_gain_error_db = 0.0;
@@ -415,7 +407,56 @@ TEST(ConcurrencyAndVsgRaceTest, CellularMultiDutAndHotCalRace) {
 
     for (auto& srv : servers) srv->stop();
     EXPECT_FALSE(engine.device().is_tx_active());
-    fs::remove(db_path, ec);
+}
+
+TEST(ConcurrencyAndVsgRaceTest, HislipDeadPeerLockWaitExitsPromptly) {
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_hs_dead_lock.db");
+    const auto db_path = db_guard.string();
+
+    auto vdev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::B200, "SIM-HS-DEAD");
+    auto cal_store = std::make_shared<astrolabe::SqliteCalibrationStore>(db_path);
+    ASSERT_TRUE(cal_store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(vdev), cal_store, 2);
+    ASSERT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    ASSERT_TRUE(engine.initialize().has_value());
+
+    astrolabe::scpi::ScpiRouter router(engine);
+    astrolabe::scpi::HislipServer hislip(router, "127.0.0.1", 0);
+    ASSERT_TRUE(hislip.start().has_value());
+    const std::uint16_t port = hislip.bound_port();
+
+    auto open_pair = [&](TestSock& sy, TestSock& as) {
+        sy = connect_loopback(port);
+        as = connect_loopback(port);
+        ASSERT_TRUE(sy != kInvalidSock && as != kInvalidSock);
+        std::uint8_t rt = 0;
+        std::string rp;
+        std::uint32_t param = 0;
+        ASSERT_TRUE(send_hislip(sy, 0, 0, 0x01010000u, "hislip0") && recv_hislip(sy, rt, rp, &param));
+        ASSERT_TRUE(send_hislip(as, 17, 0, param & 0xFFFFu) && recv_hislip(as, rt, rp) && rt == 18u);
+    };
+
+    TestSock s1 = kInvalidSock, a1 = kInvalidSock, s2 = kInvalidSock, a2 = kInvalidSock;
+    open_pair(s1, a1);
+    open_pair(s2, a2);
+    std::uint8_t rt = 0;
+    std::string rp;
+    ASSERT_TRUE(send_hislip(a1, 4, 1, 500u) && recv_hislip(a1, rt, rp) && rt == 5u);
+    // Session 2 blocks on infinite lock timeout, then abruptly drops its Async socket.
+    ASSERT_TRUE(send_hislip(a2, 4, 1, 0xFFFFFFFFu));
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    close_fd(a2);
+    close_fd(s2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    close_fd(a1);
+    close_fd(s1);
+    hislip.stop();
+    const auto stop_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(stop_ms, 500);
 }
 
 } // namespace

@@ -105,13 +105,45 @@ public:
     [[nodiscard]] static const char* dsp_simd_arch_name() noexcept;
 
     // VSA & VSG configuration (pure value-type atomic patchers; never invoke external callbacks under lock)
+    struct TxStopEpochs {
+        std::uint64_t global_epoch{0};
+        std::vector<std::uint64_t> channel_epochs;
+        const std::atomic<std::uint64_t>* ctx_abort_epoch{nullptr};
+        std::uint64_t expected_ctx_abort_epoch{0};
+    };
+
+    struct TxLaunchOutcome {
+        std::vector<std::size_t> launched_channels;
+        bool hw_committed{false};
+        bool hw_rolled_back{false};
+        std::uint64_t hw_launch_seq{0};
+    };
+
     [[nodiscard]] VsaConfig vsa_config() const;
     void set_vsa_config(const VsaConfig& cfg);
     void patch_vsa_config(const VsaConfigPatch& patch);
 
     [[nodiscard]] VsgConfig vsg_config() const;
+    [[nodiscard]] VsgConfig vsg_config_snapshot() const;
     void set_vsg_config(const VsgConfig& cfg);
     void patch_vsg_config(const VsgConfigPatch& patch);
+    struct GlobalTxOwnershipSnapshot {
+        std::vector<std::size_t> global_active_channels;
+        std::vector<std::size_t> global_engine_channels;
+        std::vector<std::uint64_t> channel_launch_seqs;
+        bool engine_originated{false};
+    };
+
+    [[nodiscard]] std::vector<std::size_t> global_active_tx_channels() const;
+    [[nodiscard]] std::vector<std::size_t> global_engine_tx_channels() const;
+    [[nodiscard]] GlobalTxOwnershipSnapshot snapshot_global_tx_ownership() const;
+    [[nodiscard]] bool global_tx_is_engine_originated() const;
+    [[nodiscard]] bool global_tx_is_engine_originated_snapshot() const;
+    [[nodiscard]] TxStopEpochs snapshot_tx_stop_epochs() const;
+    [[nodiscard]] bool tx_stop_epochs_advanced(const TxStopEpochs& snap,
+                                               std::span<const std::size_t> target_chs) const;
+    [[nodiscard]] std::vector<std::pair<std::size_t, std::uint64_t>> tx_channel_launch_seqs(
+        std::span<const std::size_t> channels) const;
 
     void reset();
 
@@ -162,10 +194,14 @@ public:
     [[nodiscard]] Result<void> start_vsg_cal_cw_with_config(
         VsgConfig cfg,
         double tone_offset_hz = 0.0,
-        std::optional<double> hw_gain_override_db = std::nullopt);
+        std::optional<double> hw_gain_override_db = std::nullopt,
+        const TxStopEpochs* external_stop_epochs = nullptr,
+        bool update_global_playing = false,
+        TxLaunchOutcome* outcome_out = nullptr);
     [[nodiscard]] Result<void> start_vsg_cal_cw(
         double tone_offset_hz = 0.0,
-        std::optional<double> hw_gain_override_db = std::nullopt);
+        std::optional<double> hw_gain_override_db = std::nullopt,
+        const TxStopEpochs* external_stop_epochs = nullptr);
     [[nodiscard]] Result<VsgCalMeasureReport> calibrate_vsg_measure_with_config(
         VsgConfig cfg,
         double sa_measured_dbm,
@@ -253,22 +289,35 @@ public:
     [[nodiscard]] Result<void> load_waveform_file(const std::string& path_or_stem);
     [[nodiscard]] Result<std::shared_ptr<const IdealBasebandWaveform>> load_waveform_file_isolated(
         const std::string& path_or_stem);
-    [[nodiscard]] Result<void> play_loaded_waveform(const ParameterMap& play_params = {});
+    [[nodiscard]] Result<void> play_loaded_waveform(
+        const ParameterMap& play_params = {},
+        const TxStopEpochs* external_stop_epochs = nullptr);
     [[nodiscard]] Result<void> start_tx_with_config(
         std::shared_ptr<const IdealBasebandWaveform> waveform,
         VsgConfig cfg,
-        const ParameterMap& play_params = {});
-    [[nodiscard]] Result<void> generate_and_play(const std::string& standard_prefix,
-                                                 const ParameterMap& gen_params);
+        const ParameterMap& play_params = {},
+        const TxStopEpochs* external_stop_epochs = nullptr,
+        bool update_global_playing = false,
+        TxLaunchOutcome* outcome_out = nullptr);
+    [[nodiscard]] Result<void> generate_and_play(
+        const std::string& standard_prefix,
+        const ParameterMap& gen_params,
+        const TxStopEpochs* external_stop_epochs = nullptr);
     [[nodiscard]] Result<std::shared_ptr<const IdealBasebandWaveform>> generate_and_play_with_config(
         VsgConfig cfg,
         const std::string& standard_prefix,
-        const ParameterMap& gen_params);
+        const ParameterMap& gen_params,
+        const TxStopEpochs* external_stop_epochs = nullptr,
+        bool update_global_playing = false,
+        TxLaunchOutcome* outcome_out = nullptr);
     [[nodiscard]] Result<void> stop_tx();
     [[nodiscard]] Result<void> stop_tx_channels(std::span<const std::size_t> channels);
+    [[nodiscard]] Result<void> stop_tx_channels_if_owned(
+        std::span<const std::pair<std::size_t, std::uint64_t>> expected_ch_seqs);
     [[nodiscard]] bool has_loaded_waveform() const;
     [[nodiscard]] std::optional<IdealBasebandWaveform> loaded_waveform() const;
     [[nodiscard]] std::shared_ptr<const IdealBasebandWaveform> loaded_waveform_ptr() const;
+    void set_loaded_waveform_ptr(std::shared_ptr<const IdealBasebandWaveform> wf);
 
     // Multi-DUT virtual station bindings & LO-conflict-aware parallel execution
     static constexpr std::size_t kMaxStations = 64;
@@ -322,14 +371,56 @@ private:
         double rbw_hz,
         const std::optional<double>& loss_override_db,
         double* primary_hw_gain_db_out);
+    [[nodiscard]] TxStopEpochs snapshot_tx_stop_epochs_locked() const;
+    [[nodiscard]] bool is_global_tx_active_on_hw(
+        const VsgConfig& cfg,
+        std::span<const std::size_t> active_chs) const;
+    [[nodiscard]] std::vector<std::pair<std::size_t, std::uint64_t>> snapshot_ch_seqs_locked(
+        std::span<const std::size_t> channels) const;
+    void reconcile_global_tx_liveness(
+        std::span<const std::pair<std::size_t, std::uint64_t>> rem_ch_seqs,
+        std::uint64_t start_seq,
+        bool had_tracked_chs,
+        const VsgConfig& cfg_copy);
+    void reconcile_global_tx_after_channel_stop(
+        std::span<const std::size_t> stopped_chs);
+    void reconcile_global_tx_after_failed_start(
+        std::span<const std::size_t> target_chs,
+        bool update_global_playing);
+    void finish_tx_stop_fence() noexcept;
+    [[nodiscard]] Result<std::shared_ptr<const IdealBasebandWaveform>> generate_tx_waveform_for_std(
+        const std::string& standard_prefix,
+        const ParameterMap& gen_params,
+        VsgConfig& cfg);
+    void clear_global_tx_state_locked() noexcept;
+    std::size_t erase_global_tx_channels_locked(std::span<const std::size_t> chs);
+    [[nodiscard]] bool global_tx_is_engine_originated_locked() const noexcept;
+    [[nodiscard]] bool tx_stop_epochs_advanced_locked(
+        const TxStopEpochs& snap,
+        std::span<const std::size_t> target_chs,
+        bool& global_stopped_out) const noexcept;
     [[nodiscard]] std::vector<std::size_t> expand_target_tx_channels(
         const IdealBasebandWaveform* wf,
         const VsgConfig& cfg) const;
+    [[nodiscard]] bool commit_tx_launch_state_locked(
+        std::shared_ptr<const IdealBasebandWaveform> wf,
+        const std::vector<std::size_t>& target_chs,
+        const TxStopEpochs& start_epochs,
+        bool update_global_playing,
+        bool store_loaded_wf,
+        bool engine_originated,
+        TxLaunchOutcome* outcome_out,
+        bool& global_stopped_out,
+        std::vector<std::pair<std::size_t, std::uint64_t>>& takeover_rem_out,
+        std::uint64_t& takeover_start_seq_out);
     [[nodiscard]] Result<void> launch_tx_waveform_checked(
         std::shared_ptr<const IdealBasebandWaveform> wf,
         const VsgConfig& cfg,
+        const TxStopEpochs& start_epochs,
         bool update_global_playing,
-        bool store_loaded_wf);
+        bool store_loaded_wf,
+        bool engine_originated = false,
+        TxLaunchOutcome* outcome_out = nullptr);
     [[nodiscard]] Result<std::vector<std::pair<std::string, MeasurementResult>>>
     run_parallel_wideband_stations(engine_detail::ParallelSchedulePlan& sched,
                                    const VsaConfig& base_cfg);
@@ -355,8 +446,16 @@ private:
     mutable std::mutex tx_op_mu_;
     mutable std::mutex cal_op_mu_;
     mutable std::mutex state_mu_;
+    std::condition_variable tx_stop_cv_;
     VsaConfig vsa_cfg_;                                              // Guarded by state_mu_.
     VsgConfig vsg_cfg_;                                              // Guarded by state_mu_.
+    std::vector<std::size_t> global_active_tx_channels_;             // Guarded by state_mu_.
+    std::vector<std::size_t> global_engine_tx_channels_;             // Subset of global_active_tx_channels_; guarded by state_mu_.
+    bool global_tx_engine_untracked_{false};                         // Fallback when playing=true with empty tracked channels; guarded by state_mu_.
+    std::uint64_t tx_global_start_seq_{0};                           // Guarded by state_mu_.
+    std::uint64_t tx_hw_launch_seq_{0};                              // Guarded by state_mu_.
+    std::vector<std::uint64_t> tx_channel_launch_seq_;               // Guarded by state_mu_.
+    std::size_t tx_stops_in_flight_{0};                              // Guarded by state_mu_.
     std::uint64_t tx_global_stop_epoch_{0};                          // Guarded by state_mu_.
     std::vector<std::uint64_t> tx_channel_stop_epoch_;               // Guarded by state_mu_.
     std::optional<double> cal_vsa_loss_override_db_;                 // Guarded by state_mu_.

@@ -48,11 +48,21 @@ namespace {
     }
     pts_out.reserve(args.size() / 2);
     for (std::size_t i = 0; i < args.size(); i += 2) {
-        const auto freq_hz = parse_double(args[i]);
-        const auto loss_db = parse_double(args[i + 1]);
-        if (!freq_hz || !loss_db || *freq_hz < 0.0) {
-            err_msg_out = std::string("Invalid numeric pair for ") + cmd_label;
-            return -104;
+        const auto freq_hz = detail::parse_scpi_freq_hz(args[i]);
+        if (!freq_hz) {
+            err_msg_out = freq_hz.scpi_error == -131 ? freq_hz.error_msg
+                                                     : std::string("Invalid numeric pair for ") + cmd_label;
+            return freq_hz.scpi_error;
+        }
+        const auto loss_db = detail::parse_scpi_db(args[i + 1]);
+        if (!loss_db) {
+            err_msg_out = loss_db.scpi_error == -131 ? loss_db.error_msg
+                                                     : std::string("Invalid numeric pair for ") + cmd_label;
+            return loss_db.scpi_error;
+        }
+        if (*freq_hz < 0.0) {
+            err_msg_out = std::string("Frequency out of range for ") + cmd_label;
+            return -222;
         }
         pts_out.push_back(FixturePathLossPoint{port_id, fixture_id, *freq_hz, *loss_db});
     }
@@ -115,6 +125,7 @@ Result<MultiDutRunReport> ScpiRouter::run_parallel_stations_and_record() {
         {
             std::lock_guard<std::mutex> lock(ctx->state_mu);
             ctx->last_results[std_key] = shared_res;
+            ctx->last_results[ctx->inst_id] = shared_res;
             if (!st_res.spectrum.power_dbm.empty()) ctx->last_spectrum = st_res.spectrum;
         }
         record_history(st_name, std_key, shared_res);
@@ -127,12 +138,17 @@ Result<MultiDutRunReport> ScpiRouter::run_parallel_stations_and_record() {
 bool ScpiRouter::handle_route_fixture_select(InstContext& ctx,
                                              const ScpiCommand& cmd,
                                              std::optional<std::string>& out) {
+    if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
     if (cmd.is_query) {
         out = effective_fixture(ctx);
         return true;
     }
     if (cmd.args.empty()) {
         push_error(ctx, -109, "ROUT:FIXT requires <fixture_id>");
+        return true;
+    }
+    if (detail::contains_ascii_control(cmd.args[0])) {
+        push_error(ctx, -104, "Fixture ID cannot contain control characters");
         return true;
     }
     const std::string norm_fix = to_upper(trim(cmd.args[0]));
@@ -165,6 +181,7 @@ bool ScpiRouter::handle_route_fixture(InstContext& ctx,
         return handle_route_fixture_select(ctx, cmd, out);
     }
     if (match_leaf(cmd, 2, "LIST") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         auto list = engine_.list_fixtures();
         if (!list) {
             push_error(ctx, -200, list.error().message);
@@ -185,6 +202,11 @@ bool ScpiRouter::handle_route_fixture(InstContext& ctx,
         return true;
     }
     if (match_leaf(cmd, 2, "CLEar") && !cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 1u)) return true;
+        if (!cmd.args.empty() && detail::contains_ascii_control(cmd.args[0])) {
+            push_error(ctx, -104, "Fixture ID cannot contain control characters");
+            return true;
+        }
         const std::string target_fix =
             cmd.args.empty() ? effective_fixture(ctx) : to_upper(trim(cmd.args[0]));
         if (target_fix.empty()) {
@@ -193,7 +215,7 @@ bool ScpiRouter::handle_route_fixture(InstContext& ctx,
         }
         if (auto r = engine_.clear_fixture_losses("", target_fix); !r) {
             push_error(ctx, -200, r.error().message);
-        } else if (auto rt = retune_after_fixture_change(ctx); !rt) {
+        } else if (auto rt = retune_contexts_for_fixture_loss(target_fix, false); !rt) {
             push_error(ctx, detail::map_tx_scpi_err(rt.error().code), rt.error().message);
         }
         notify_change("fixture", ctx.inst_id);
@@ -207,6 +229,7 @@ bool ScpiRouter::handle_route_port_loss_mutate(InstContext& ctx,
                                                const std::string& port_id,
                                                const std::string& active_fix) {
     Result<void> mut_res;
+    bool clear_all = false;
     if (match_leaf(cmd, 3, "TABLe") || match_leaf(cmd, 3, "ADD")) {
         const bool is_replace = match_leaf(cmd, 3, "TABLe");
         std::vector<FixturePathLossPoint> pts;
@@ -221,12 +244,22 @@ bool ScpiRouter::handle_route_port_loss_mutate(InstContext& ctx,
         mut_res = is_replace ? engine_.replace_fixture_losses(port_id, active_fix, pts)
                              : engine_.upsert_fixture_losses(pts);
     } else {
-        const bool clear_all = !cmd.args.empty() && to_upper(trim(cmd.args[0])) == "ALL";
+        if (reject_extra_args(ctx, cmd, 1u)) return true;
+        if (!cmd.args.empty()) {
+            const std::string arg_u = to_upper(trim(cmd.args[0]));
+            if (arg_u != "ALL") {
+                push_error(ctx, -224,
+                           "ROUT:PORT:LOSS:CLE accepts only optional ALL: " + cmd.args[0]);
+                return true;
+            }
+            clear_all = true;
+        }
         mut_res = engine_.clear_fixture_losses(port_id, clear_all ? "" : active_fix);
     }
     if (!mut_res) {
         push_error(ctx, -200, mut_res.error().message);
-    } else if (auto rt = retune_after_fixture_change(ctx); !rt) {
+    } else if (auto rt = retune_contexts_for_fixture_loss(clear_all ? "" : active_fix, clear_all);
+               !rt) {
         push_error(ctx, detail::map_tx_scpi_err(rt.error().code), rt.error().message);
     }
     notify_change("fixture", ctx.inst_id);
@@ -263,9 +296,14 @@ bool ScpiRouter::handle_route_port_loss(InstContext& ctx,
     if (!cmd.is_query) return handle_route_port_loss_mutate(ctx, cmd, port_id, active_fix);
 
     if (match_leaf(cmd, 2, "LOSS") && !cmd.args.empty()) {
-        const auto freq_hz = parse_double(cmd.args[0]);
+        if (reject_extra_args(ctx, cmd, 1u, &out)) return true;
+        const auto freq_hz = detail::parse_scpi_freq_hz(cmd.args[0]);
         if (!freq_hz || *freq_hz < 0.0) {
-            push_error(ctx, -104, "Invalid frequency argument for ROUT:PORT:LOSS?");
+            push_error(ctx, !freq_hz ? freq_hz.scpi_error : -222,
+                       (!freq_hz && freq_hz.scpi_error == -131)
+                           ? freq_hz.error_msg
+                           : (!freq_hz ? "Invalid frequency argument for ROUT:PORT:LOSS?"
+                                       : "Frequency out of range for ROUT:PORT:LOSS?"));
             out = "NAN";
             return true;
         }
@@ -273,6 +311,7 @@ bool ScpiRouter::handle_route_port_loss(InstContext& ctx,
                          4);
         return true;
     }
+    if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
     auto pts = engine_.load_fixture_losses(port_id, active_fix);
     if (!pts) {
         push_error(ctx, -200, pts.error().message);
@@ -293,9 +332,10 @@ bool ScpiRouter::handle_route_inst_bind(InstContext& ctx,
     std::vector<std::size_t> chs;
     chs.reserve(cmd.args.size());
     for (const auto& a : cmd.args) {
-        const auto ch = parse_int(a);
+        const auto ch = detail::parse_scpi_int(a);
         if (!ch) {
-            push_error(ctx, -104, "Invalid channel index in ROUT:INST:BIND");
+            push_error(ctx, ch.scpi_error,
+                       ch.scpi_error == -131 ? ch.error_msg : "Invalid channel index in ROUT:INST:BIND");
             return true;
         }
         if (*ch < 0) {
@@ -328,9 +368,17 @@ bool ScpiRouter::handle_route_inst_conf(InstContext& ctx,
         push_error(ctx, -109, "ROUT:INST:CONF requires <STD>,<freq_hz>[,\"<k=v;...>\"]");
         return true;
     }
-    const auto freq_hz = parse_double(cmd.args[1]);
+    for (const auto& a : cmd.args) {
+        if (detail::contains_ascii_control(a)) {
+            push_error(ctx, -104, "ROUT:INST:CONF parameter cannot contain control characters");
+            return true;
+        }
+    }
+    const auto freq_hz = detail::parse_scpi_freq_hz(cmd.args[1]);
     if (!freq_hz) {
-        push_error(ctx, -104, "Invalid frequency in ROUT:INST:CONF");
+        push_error(ctx, freq_hz.scpi_error,
+                   freq_hz.scpi_error == -131 ? freq_hz.error_msg
+                                              : "Invalid frequency in ROUT:INST:CONF");
         return true;
     }
     if (*freq_hz <= 0.0) {
@@ -366,6 +414,7 @@ bool ScpiRouter::handle_route_inst(InstContext& ctx,
         return handle_route_inst_conf(ctx, inst_tok, cmd);
     }
     if (is_generic_inst && match_leaf(cmd, 2, "LIST") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto sts = engine_.list_stations();
         std::ostringstream oss;
         for (std::size_t i = 0; i < sts.size(); ++i) {
@@ -377,6 +426,7 @@ bool ScpiRouter::handle_route_inst(InstContext& ctx,
         return true;
     }
     if (is_generic_inst && match(cmd, 2, "PARallel") && match_leaf(cmd, 3, "RUN")) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         auto rep = run_parallel_stations_and_record();
         if (!rep) {
             push_error(ctx, detail::map_cal_scpi_err(rep.error().code), rep.error().message);
@@ -397,7 +447,7 @@ bool ScpiRouter::handle_route(InstContext& ctx,
                               std::optional<std::string>& out) {
     if (!match(cmd, 0, "ROUTe")) return false;
     if (match_leaf(cmd, 1, "INSTance") && cmd.is_query) {
-        out = format_inst_summary(ctx);
+        if (!reject_extra_args(ctx, cmd, 0u, &out)) out = format_inst_summary(ctx);
         return true;
     }
     if (match(cmd, 1, "FIXTure")) return handle_route_fixture(ctx, cmd, out);

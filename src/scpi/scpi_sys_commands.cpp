@@ -172,6 +172,12 @@ namespace {
 
 } // namespace
 
+bool ScpiRouter::is_compound_error_safe_query(const ScpiCommand& cmd) const {
+    if (!cmd.is_query) return false;
+    if (cmd.syntax_error || cmd.header_nodes.empty()) return true;
+    return !detail::is_mutating_scpi_query(cmd, engine_.standards().find_by_prefix(cmd.header_nodes[0]) != nullptr);
+}
+
 bool ScpiRouter::is_read_only_line(std::string_view line) const {
     const auto cmds = ScpiParser::resolve_compound_commands(ScpiParser::parse_line(line));
     for (const auto& resolved : cmds) {
@@ -181,77 +187,79 @@ bool ScpiRouter::is_read_only_line(std::string_view line) const {
 }
 
 void ScpiRouter::reset_all_contexts_global() {
+    ScopedTxStopFence fence(*this);
     std::vector<std::shared_ptr<InstContext>> all_ctxs;
     {
         std::lock_guard<std::mutex> lock(contexts_mu_);
         all_ctxs.reserve(contexts_.size());
         for (const auto& [_, c] : contexts_) all_ctxs.push_back(c);
     }
+    std::vector<std::pair<std::string, std::vector<std::size_t>>> rebind_list;
     for (auto& c : all_ctxs) {
         std::lock_guard<std::mutex> st_lock(c->state_mu);
-        ++c->tx_generation_seq;
-        ++c->tx_stop_seq;
-        c->vsg_cfg.playing = false;
-        c->cal_vsg_cw_active = false;
-        c->cal_vsg_cw_tone_offset_hz = 0.0;
-        c->cal_vsg_cw_gain_override_db.reset();
-        c->active_tx_channels.clear();
-        c->active_tx_standard.clear();
-        c->active_tx_params.clear();
-        if (c->is_global) {
-            c->cal_vsa_loss_override_db.reset();
-            c->cal_vsg_loss_override_db.reset();
-            c->last_spectrum.reset();
-            c->standard_params.clear();
+        c->tx_last_stop_gen_seq = ++c->tx_generation_seq;
+        c->tx_stale_overwrite_seq = 0;
+        c->tx_stale_hw_channel_seqs.clear();
+        c->fixture_id.clear();
+        c->vsa_cfg = VsaConfig{};
+        c->vsa_explicitly_modified = false;
+        c->vsg_cfg = VsgConfig{};
+        c->vsg_cfg.channels_explicit = !c->physical_channels.empty();
+        if (!c->is_global && !c->physical_channels.empty()) {
+            c->vsa_cfg.channels = c->physical_channels;
+            c->vsg_cfg.channels = c->physical_channels;
+            rebind_list.emplace_back(c->inst_id, c->physical_channels);
         }
+        reset_ctx_tx_fields_locked(*c);
+        c->cal_vsa_loss_override_db.reset();
+        c->cal_vsg_loss_override_db.reset();
+        c->loaded_waveform.reset();
+        c->last_results.clear();
+        c->last_spectrum.reset();
+        c->standard_params.clear();
     }
     engine_.reset();
+    for (const auto& [id, chs] : rebind_list) (void)engine_.bind_station(id, chs);
 }
 
 void ScpiRouter::reset_isolated_context(InstContext& ctx) {
-    std::vector<std::size_t> chs_to_stop;
+    Result<void> stop_res;
     {
-        std::lock_guard<std::mutex> lock(ctx.state_mu);
-        ++ctx.tx_generation_seq;
-        ++ctx.tx_stop_seq;
-        auto add_unique = [&](const std::vector<std::size_t>& src) {
-            for (std::size_t ch : src) {
-                if (std::find(chs_to_stop.begin(), chs_to_stop.end(), ch) == chs_to_stop.end()) {
-                    chs_to_stop.push_back(ch);
-                }
+        ScopedTxStopFence fence(*this);
+        std::vector<std::size_t> chs_to_stop;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state_mu);
+            ctx.tx_last_stop_gen_seq = ++ctx.tx_generation_seq;
+            ctx.tx_stale_overwrite_seq = 0;
+            append_unique_channels(chs_to_stop, ctx.physical_channels);
+            append_unique_channels(chs_to_stop, ctx.vsg_cfg.channels);
+            append_unique_channels(chs_to_stop, ctx.active_tx_channels);
+            append_unique_channels_from_seqs(chs_to_stop, ctx.tx_stale_hw_channel_seqs);
+            for (const auto& [_, chs] : ctx.tx_inflight_launches) append_unique_channels(chs_to_stop, chs);
+            ctx.tx_stale_hw_channel_seqs.clear();
+            ctx.fixture_id.clear();
+            ctx.vsa_cfg = VsaConfig{};
+            ctx.vsa_explicitly_modified = false;
+            ctx.vsg_cfg = VsgConfig{};
+            ctx.vsg_cfg.channels_explicit = !ctx.physical_channels.empty();
+            reset_ctx_tx_fields_locked(ctx);
+            ctx.cal_vsa_loss_override_db.reset();
+            ctx.cal_vsg_loss_override_db.reset();
+            if (!ctx.physical_channels.empty()) {
+                ctx.vsa_cfg.channels = ctx.physical_channels;
+                ctx.vsg_cfg.channels = ctx.physical_channels;
             }
-        };
-        add_unique(ctx.physical_channels);
-        add_unique(ctx.vsg_cfg.channels);
-        add_unique(ctx.active_tx_channels);
-
-        ctx.fixture_id.clear();
-        ctx.vsa_cfg = VsaConfig{};
-        ctx.vsa_explicitly_modified = false;
-        ctx.vsg_cfg = VsgConfig{};
-        ctx.vsg_cfg.channels_explicit = !ctx.physical_channels.empty();
-        ctx.active_tx_channels.clear();
-        ctx.active_tx_standard.clear();
-        ctx.active_tx_params.clear();
-        ctx.cal_vsa_loss_override_db.reset();
-        ctx.cal_vsg_loss_override_db.reset();
-        ctx.cal_vsg_cw_gain_override_db.reset();
-        ctx.cal_vsg_cw_tone_offset_hz = 0.0;
-        ctx.cal_vsg_cw_active = false;
-        if (!ctx.physical_channels.empty()) {
-            ctx.vsa_cfg.channels = ctx.physical_channels;
-            ctx.vsg_cfg.channels = ctx.physical_channels;
+            ctx.loaded_waveform.reset();
+            ctx.last_results.clear();
+            ctx.last_spectrum.reset();
+            ctx.standard_params.clear();
         }
-        ctx.loaded_waveform.reset();
-        ctx.last_results.clear();
-        ctx.last_spectrum.reset();
-        ctx.standard_params.clear();
-    }
-    if (!chs_to_stop.empty()) {
-        if (auto r = engine_.stop_tx_channels(chs_to_stop); !r) {
-            push_error(ctx, -200, r.error().message);
+        if (!chs_to_stop.empty()) {
+            stop_res = engine_.stop_tx_channels(chs_to_stop);
+            prune_other_contexts_tx_channels(&ctx, chs_to_stop);
         }
     }
+    if (!stop_res) push_error(ctx, -200, stop_res.error().message);
 }
 
 bool ScpiRouter::handle_enable_register_cmd(InstContext& ctx,
@@ -277,19 +285,26 @@ bool ScpiRouter::handle_enable_register_cmd(InstContext& ctx,
         push_error(ctx, -108, std::string("Too many arguments for ") + name);
         return true;
     }
-    const auto mask = parse_int(cmd.args[0]);
+    const auto mask = detail::parse_scpi_int(cmd.args[0]);
     if (!mask) {
-        push_error(ctx, -104, std::string("Invalid integer mask for ") + name);
+        push_error(ctx, mask.scpi_error,
+                   mask.scpi_error == -131 ? mask.error_msg
+                                           : std::string("Invalid integer mask for ") + name);
     } else if (*mask < 0 || *mask > 255) {
         push_error(ctx, -222, std::string(name) + " mask must be in [0, 255]");
     } else {
-        std::lock_guard<std::mutex> lock(ctx.err_mu);
-        if (is_ese) {
-            ctx.ese = static_cast<std::uint8_t>(*mask);
-        } else {
-            // IEEE 488.2 §11.3.2: bit 6 (0x40, MSS/RQS) of *SRE is unused and always masked to 0.
-            ctx.sre = static_cast<std::uint8_t>(*mask & 0xBFu);
+        std::optional<std::uint8_t> srq_stb;
+        {
+            std::lock_guard<std::mutex> lock(ctx.err_mu);
+            if (is_ese) {
+                ctx.ese = static_cast<std::uint8_t>(*mask);
+            } else {
+                // IEEE 488.2 §11.3.2: bit 6 (0x40, MSS/RQS) of *SRE is unused and masked to 0.
+                ctx.sre = static_cast<std::uint8_t>(*mask & 0xBFu);
+            }
+            srq_stb = update_rqs_locked(ctx, /*force_new_event=*/false);
         }
+        if (srq_stb) notify_srq(ctx.inst_id, *srq_stb);
     }
     return true;
 }
@@ -331,12 +346,15 @@ bool ScpiRouter::handle_ieee488_common(InstContext& ctx,
         std::lock_guard<std::mutex> lock(ctx.err_mu);
         out = std::to_string(ctx.esr);
         ctx.esr = 0;
+        (void)update_rqs_locked(ctx, /*force_new_event=*/false);
     }
     if (is_cls) {
         {
             std::lock_guard<std::mutex> lock(ctx.err_mu);
             ctx.error_queue.clear();
             ctx.esr = 0;
+            ctx.rqs_latched = false;
+            ctx.prev_enabled_stb = 0;
         }
         notify_change("errors", ctx.inst_id);
     } else if (is_rst) {
@@ -344,8 +362,13 @@ bool ScpiRouter::handle_ieee488_common(InstContext& ctx,
     } else if (is_opc && cmd.is_query) {
         out = "1";
     } else if (is_opc) {
-        std::lock_guard<std::mutex> lock(ctx.err_mu);
-        ctx.esr = static_cast<std::uint8_t>(ctx.esr | 0x01u);
+        std::optional<std::uint8_t> srq_stb;
+        {
+            std::lock_guard<std::mutex> lock(ctx.err_mu);
+            ctx.esr = static_cast<std::uint8_t>(ctx.esr | 0x01u);
+            srq_stb = update_rqs_locked(ctx, /*force_new_event=*/true);
+        }
+        if (srq_stb) notify_srq(ctx.inst_id, *srq_stb);
     }
     return true;
 }
@@ -355,6 +378,7 @@ bool ScpiRouter::handle_system_log(InstContext& ctx,
                                    std::optional<std::string>& out) {
     auto& logger = AsyncLogger::global();
     if (match_leaf(cmd, 1, "LOG") || match_leaf(cmd, 2, "STATe")) {
+        if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
         if (cmd.is_query) {
             out = logger.is_enabled() ? "1" : "0";
             return true;
@@ -369,6 +393,7 @@ bool ScpiRouter::handle_system_log(InstContext& ctx,
         return true;
     }
     if (match_leaf(cmd, 2, "LEVel")) {
+        if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
         if (cmd.is_query) {
             out = AsyncLogger::level_to_string(logger.level());
             return true;
@@ -383,28 +408,34 @@ bool ScpiRouter::handle_system_log(InstContext& ctx,
         return true;
     }
     if (match_leaf(cmd, 2, "DIRectory")) {
+        if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
         if (cmd.is_query) {
             out = logger.stats().directory;
         } else if (cmd.args.empty()) {
             push_error(ctx, -109, "SYST:LOG:DIR requires <path>");
+        } else if (detail::contains_ascii_control(cmd.args[0])) {
+            push_error(ctx, -104, "SYST:LOG:DIR path cannot contain control characters");
         } else if (auto r = logger.set_directory(cmd.args[0]); !r) {
             push_error(ctx, -200, r.error().message);
         }
         return true;
     }
     if (match_leaf(cmd, 2, "ROTate") && !cmd.is_query) {
-        logger.force_rotate();
+        if (!reject_extra_args(ctx, cmd, 0u)) logger.force_rotate();
         return true;
     }
     if (match_leaf(cmd, 2, "STATus") && cmd.is_query) {
-        out = format_logger_status(logger);
+        if (!reject_extra_args(ctx, cmd, 0u, &out)) out = format_logger_status(logger);
         return true;
     }
     return false;
 }
 
-bool ScpiRouter::handle_hw_queries(const ScpiCommand& cmd, std::optional<std::string>& out) {
+bool ScpiRouter::handle_hw_queries(InstContext& ctx,
+                                   const ScpiCommand& cmd,
+                                   std::optional<std::string>& out) {
     if (match_leaf(cmd, 1, "CAPabilities") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto& c = engine_.device().capabilities();
         std::ostringstream oss;
         oss << "backend=" << c.backend_type << ",model=" << c.model_name << ",serial=" << c.serial
@@ -421,7 +452,7 @@ bool ScpiRouter::handle_hw_queries(const ScpiCommand& cmd, std::optional<std::st
         return true;
     }
     if ((match_leaf(cmd, 1, "STANdards") || match_leaf(cmd, 1, "LIST")) && cmd.is_query) {
-        out = join_standard_prefixes(engine_.standards());
+        if (!reject_extra_args(ctx, cmd, 0u, &out)) out = join_standard_prefixes(engine_.standards());
         return true;
     }
     return false;
@@ -433,21 +464,21 @@ bool ScpiRouter::handle_system_and_hw(InstContext& ctx,
     if (handle_ieee488_common(ctx, cmd, out)) return true;
     if (match(cmd, 0, "SYSTem")) {
         if (match_leaf(cmd, 1, "ERRor") && cmd.is_query) {
-            out = pop_error(ctx);
+            if (!reject_extra_args(ctx, cmd, 0u, &out)) out = pop_error(ctx);
             return true;
         }
         if (match_leaf(cmd, 1, "INSTance") && cmd.is_query) {
-            out = format_inst_summary(ctx);
+            if (!reject_extra_args(ctx, cmd, 0u, &out)) out = format_inst_summary(ctx);
             return true;
         }
         if (match(cmd, 1, "STD") && match_leaf(cmd, 2, "LIST") && cmd.is_query) {
-            out = join_standard_prefixes(engine_.standards());
+            if (!reject_extra_args(ctx, cmd, 0u, &out)) out = join_standard_prefixes(engine_.standards());
             return true;
         }
         if (match(cmd, 1, "LOG")) return handle_system_log(ctx, cmd, out);
         return false;
     }
-    if (match(cmd, 0, "HW")) return handle_hw_queries(cmd, out);
+    if (match(cmd, 0, "HW")) return handle_hw_queries(ctx, cmd, out);
     return false;
 }
 

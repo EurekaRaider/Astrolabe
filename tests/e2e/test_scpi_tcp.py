@@ -121,10 +121,13 @@ def _verify_wavegen_cli(wavegen_bin: str, tmpdir: str) -> None:
     mimo_stem = os.path.join(tmpdir, "cli_wifi_2x2")
     subprocess.run([wavegen_bin, "--standard", "wifi", "--params", "std=11ac;bw=20;mcs=7;nss=2;len=256;srate=20e6;idle_us=20", "--out", mimo_stem], check=True)
     insp_mimo = subprocess.run([wavegen_bin, "--inspect", mimo_stem], check=True, capture_output=True, text=True)
+    found_dur = False
     for line in insp_mimo.stdout.splitlines():
-        if "Samples" in line and " ms)" in line:
-            dur_ms = float(line.split("(")[1].split(" ms)")[0])
-            assert 0.05 < dur_ms < 0.25, f"Unexpected 2x2 MIMO duration {dur_ms} ms"
+        if "Samples/Ch" in line and " us)" in line:
+            dur_us = float(line.split("(")[1].split(" us)")[0])
+            assert 50.0 < dur_us < 250.0, f"Unexpected 2x2 MIMO duration {dur_us} us"
+            found_dur = True
+    assert found_dur, f"Missing Samples/Ch duration line in --inspect output:\n{insp_mimo.stdout}"
 
     lte_stem = os.path.join(tmpdir, "cli_lte_rmc")
     subprocess.run([wavegen_bin, "--standard", "lte", "--params", "preset=R.9;bw=20", "--out", lte_stem], check=True)
@@ -144,7 +147,9 @@ def _verify_b200_tcp_cal_and_stitch(sock: socket.socket, log_dir: str, plugins_d
     if plugins_dir:
         assert "ZIGB" in stds
         send_cmd(sock, "VSA:FREQ 5.18e9; :VSA:SRAT 8e6; :VSA:BW 8e6; :VSA:REFL -10; :VSA:TIME 0.001; :ZIGB:INIT")
-        _ = query(sock, "FETC:ZIGB:ALL?")
+        zigb_all = query(sock, "FETC:ZIGB:ALL?")
+        assert "POWER_RMS" in zigb_all and "EVM_RMS_PCT" in zigb_all, f"Unexpected ZIGB metrics: {zigb_all}"
+        assert query(sock, "SYST:ERR?").startswith("0,")
 
     assert query(sock, "SYST:LOG:STAT?") == "0"
     send_cmd(sock, f'SYST:LOG:DIR "{log_dir}"; :SYST:LOG:STAT ON')
@@ -179,6 +184,7 @@ def _verify_b200_tcp_cal_and_stitch(sock: socket.socket, log_dir: str, plugins_d
     send_cmd(sock, "GPRF:INIT req_evm_db=-45.0")
     assert query(sock, "SYST:ERR?").startswith("-222,")
     send_cmd(sock, "SYST:LOG:STAT OFF")
+    assert query(sock, "SYST:LOG:STAT?") == "0"
     assert os.path.isdir(log_dir) and len(os.listdir(log_dir)) >= 1
 
 

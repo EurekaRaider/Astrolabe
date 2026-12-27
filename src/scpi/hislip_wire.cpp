@@ -147,27 +147,33 @@ void reject_and_drain_socket(std::intptr_t fd,
     }
 }
 
-bool recv_hislip_header(std::intptr_t fd,
-                        std::array<std::uint8_t, kHeaderBytes>& hdr,
-                        const std::atomic<bool>& running,
-                        std::chrono::steady_clock::time_point phase_deadline,
-                        const std::atomic<bool>* peer_closed) noexcept {
+RecvHeaderStatus recv_hislip_header(std::intptr_t fd,
+                                    std::array<std::uint8_t, kHeaderBytes>& hdr,
+                                    const std::atomic<bool>& running,
+                                    std::chrono::steady_clock::time_point phase_deadline,
+                                    const std::atomic<bool>* peer_closed,
+                                    bool initialized) noexcept {
     while (running.load(std::memory_order_acquire)) {
         if (peer_closed != nullptr && peer_closed->load(std::memory_order_acquire)) {
-            return false;
+            return RecvHeaderStatus::ClosedOrError;
         }
         const int rem_ms = remaining_ms_until(phase_deadline);
-        if (rem_ms <= 0) return false;
+        if (rem_ms <= 0) return RecvHeaderStatus::Timeout;
         const int step_ms = std::min(rem_ms, 250);
         const long n = detail::recv_some_bytes_timeout(fd, hdr.data(), 1, step_ms);
         if (n == detail::kRecvTimeout) continue;
-        if (n <= 0) return false;
+        if (n <= 0) return RecvHeaderStatus::ClosedOrError;
 
-        const int tail_timeout_ms = std::min(remaining_ms_until(phase_deadline), 15000);
-        if (tail_timeout_ms <= 0) return false;
-        return detail::recv_exact_bytes_timeout(fd, hdr.data() + 1, hdr.size() - 1, tail_timeout_ms);
+        const int rem_ms_after = remaining_ms_until(phase_deadline);
+        if (!initialized && rem_ms_after <= 0) return RecvHeaderStatus::Timeout;
+        const int tail_timeout_ms =
+            initialized ? ((rem_ms_after > 15000) ? 15000 : std::max(rem_ms_after, 1000))
+                        : std::clamp(rem_ms_after, 1, 15000);
+        return detail::recv_exact_bytes_timeout(fd, hdr.data() + 1, hdr.size() - 1, tail_timeout_ms)
+                   ? RecvHeaderStatus::Ok
+                   : RecvHeaderStatus::ClosedOrError;
     }
-    return false;
+    return RecvHeaderStatus::ClosedOrError;
 }
 
 bool recv_hislip_payload_chunked(std::intptr_t fd,

@@ -93,12 +93,19 @@ void reject_and_drain_socket(std::intptr_t fd,
                              std::uint8_t ctrl_code,
                              int max_drain_ms = 25) noexcept;
 
-[[nodiscard]] bool recv_hislip_header(
+enum class RecvHeaderStatus : std::uint8_t {
+    Ok,
+    Timeout,
+    ClosedOrError,
+};
+
+[[nodiscard]] RecvHeaderStatus recv_hislip_header(
     std::intptr_t fd,
     std::array<std::uint8_t, kHeaderBytes>& hdr,
     const std::atomic<bool>& running,
     std::chrono::steady_clock::time_point phase_deadline,
-    const std::atomic<bool>* peer_closed) noexcept;
+    const std::atomic<bool>* peer_closed,
+    bool initialized) noexcept;
 
 [[nodiscard]] bool recv_hislip_payload_chunked(
     std::intptr_t fd,

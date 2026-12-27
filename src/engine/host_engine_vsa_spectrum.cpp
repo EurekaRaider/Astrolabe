@@ -118,6 +118,7 @@ namespace {
 }
 
 [[nodiscard]] Result<void> maybe_replan_for_coerced_rate(
+    const VsaConfig& base_cfg,
     const HardwareCapabilities& caps,
     double center_freq_hz,
     double total_span_hz,
@@ -130,13 +131,43 @@ namespace {
     if (!(act_fs > 0.0) || std::abs(act_fs - plan.segments[0].sample_rate_hz) <= 1.0) return {};
     auto coerced = dsp::SegmentedSpectrumStitcher::plan_segments(
         center_freq_hz, total_span_hz, std::min(caps.usable_flat_bw_hz, act_fs * 0.8), act_fs,
-        rbw_hz);
+        rbw_hz, /*lock_sample_rate=*/true);
     if (!coerced) return std::unexpected(coerced.error());
+    if (base_cfg.stitch_mode == StitchMode::Off && coerced->segments.size() > 1) {
+        return make_error(ErrorCode::HardwareCapabilityExceeded,
+                          "Coerced hardware sample rate cannot cover requested span while "
+                          "VSA:MASK:STITCH is OFF");
+    }
     out_need_recapture =
         std::abs(coerced->segments[0].center_freq_hz - plan.segments[0].center_freq_hz) > 1.0 ||
         burst0.meta.samples_per_channel < coerced->fft_size;
     plan = std::move(*coerced);
     return {};
+}
+
+template <typename CaptureFn>
+[[nodiscard]] Result<CalibratedIqBurst> capture_stitched_segment_with_fallback(
+    const VsaConfig& base_cfg,
+    const HardwareCapabilities& caps,
+    const IRfDevice& device,
+    const dsp::SegmentSpec& seg,
+    std::size_t fft_size,
+    std::size_t primary_ch,
+    const std::optional<double>& loss_override_db,
+    CaptureFn&& capture_fn) {
+    const VsaConfig unboost =
+        build_segment_vsa_config(base_cfg, caps, seg, fft_size, primary_ch, loss_override_db);
+    const bool boost = base_cfg.mask_auto_gain && seg.is_outer_shoulder;
+    auto burst = capture_fn(
+        boost ? apply_outer_shoulder_auto_gain(unboost, base_cfg, caps, device, primary_ch)
+              : unboost);
+    const bool need_unboost_retry =
+        boost && ((burst && burst->meta.is_saturated) ||
+                  (!burst && burst.error().code == ErrorCode::DynamicRangeOverload));
+    if (need_unboost_retry) {
+        burst = capture_fn(unboost);
+    }
+    return burst;
 }
 
 } // namespace
@@ -164,27 +195,25 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
     double best_dist_hz = std::numeric_limits<double>::infinity();
     double selected_gain_db = 0.0;
 
+    const auto capture_seg = [&](const dsp::SegmentSpec& seg) {
+        return capture_stitched_segment_with_fallback(
+            base_cfg, caps, *device_, seg, plan_res->fft_size, primary_ch, loss_override_db,
+            [&](const VsaConfig& c) { return capture_calibrated_burst_arbitrated(c); });
+    };
+
     for (std::size_t i = 0; i < plan_res->segments.size(); ++i) {
-        const auto& s0 = plan_res->segments[i];
-        const VsaConfig unboost = build_segment_vsa_config(
-            base_cfg, caps, s0, plan_res->fft_size, primary_ch, loss_override_db);
-        const bool boost = base_cfg.mask_auto_gain && s0.is_outer_shoulder;
-        auto burst = capture_calibrated_burst_arbitrated(
-            boost ? apply_outer_shoulder_auto_gain(unboost, base_cfg, caps, *device_, primary_ch)
-                  : unboost);
-        if (burst && burst->meta.is_saturated && boost) burst = capture_calibrated_burst_arbitrated(unboost);
+        auto burst = capture_seg(plan_res->segments[i]);
         if (!burst) return std::unexpected(burst.error());
-        bool recap = false;
         if (i == 0) {
-            if (auto r = maybe_replan_for_coerced_rate(caps, center_freq_hz, total_span_hz, rbw_hz,
-                                                       *plan_res, recap, *burst);
+            bool recap = false;
+            if (auto r = maybe_replan_for_coerced_rate(base_cfg, caps, center_freq_hz,
+                                                       total_span_hz, rbw_hz, *plan_res, recap,
+                                                       *burst);
                 !r) {
                 return std::unexpected(r.error());
             }
             if (recap) {
-                burst = capture_calibrated_burst_arbitrated(build_segment_vsa_config(
-                    base_cfg, caps, plan_res->segments[0], plan_res->fft_size, primary_ch,
-                    loss_override_db));
+                burst = capture_seg(plan_res->segments[0]);
                 if (!burst) return std::unexpected(burst.error());
             }
         }

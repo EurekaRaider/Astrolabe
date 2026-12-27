@@ -163,53 +163,92 @@ bool ScpiRouter::wait_for_event(std::uint64_t last_seq,
     return false;
 }
 
+std::uint8_t ScpiRouter::compute_base_stb_locked(const InstContext& ctx) noexcept {
+    std::uint8_t stb = 0;
+    if (!ctx.error_queue.empty()) stb = static_cast<std::uint8_t>(stb | 0x04u); // EAV
+    if ((ctx.esr & ctx.ese) != 0) stb = static_cast<std::uint8_t>(stb | 0x20u); // ESB
+    return stb;
+}
+
+std::optional<std::uint8_t> ScpiRouter::update_rqs_locked(InstContext& ctx,
+                                                          bool force_new_event) noexcept {
+    const std::uint8_t base = compute_base_stb_locked(ctx);
+    const auto enabled = static_cast<std::uint8_t>(base & ctx.sre);
+    if (enabled == 0) {
+        ctx.rqs_latched = false;
+        ctx.prev_enabled_stb = 0;
+        return std::nullopt;
+    }
+    const bool newly_enabled = (enabled & static_cast<std::uint8_t>(~ctx.prev_enabled_stb)) != 0;
+    ctx.prev_enabled_stb = enabled;
+    if (!ctx.rqs_latched && (newly_enabled || force_new_event)) {
+        ctx.rqs_latched = true;
+        return static_cast<std::uint8_t>(base | 0x40u);
+    }
+    return std::nullopt;
+}
+
 std::uint8_t ScpiRouter::compute_status_byte(const InstContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.err_mu);
-    std::uint8_t stb = 0;
-    if (!ctx.error_queue.empty()) {
-        stb = static_cast<std::uint8_t>(stb | 0x04u); // EAV
-    }
-    if ((ctx.esr & ctx.ese) != 0) {
-        stb = static_cast<std::uint8_t>(stb | 0x20u); // ESB
-    }
-    if ((stb & ctx.sre) != 0) {
-        stb = static_cast<std::uint8_t>(stb | 0x40u); // MSS / RQS
-    }
-    return stb;
+    const std::uint8_t base = compute_base_stb_locked(ctx);
+    return ((base & ctx.sre) != 0) ? static_cast<std::uint8_t>(base | 0x40u) : base;
 }
 
 bool ScpiRouter::has_errors(std::string_view inst_id) const {
     auto ctx = resolve_context(inst_id);
-    if (!ctx) {
-        return false;
-    }
+    if (!ctx) return false;
     std::lock_guard<std::mutex> lock(ctx->err_mu);
     return !ctx->error_queue.empty();
 }
 
 std::uint8_t ScpiRouter::status_byte(std::string_view inst_id) const {
     auto ctx = resolve_context(inst_id);
-    if (!ctx) {
-        return 0;
-    }
-    return compute_status_byte(*ctx);
+    return ctx ? compute_status_byte(*ctx) : 0;
 }
 
-bool ScpiRouter::is_ctx_tx_active(const InstContext& ctx) const {
-    const auto cfg = get_vsg_config(ctx);
-    std::vector<std::size_t> active_chs;
+std::uint8_t ScpiRouter::read_serial_poll_stb(std::string_view inst_id) {
+    auto ctx = resolve_context(inst_id);
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> lock(ctx->err_mu);
+    const std::uint8_t base = compute_base_stb_locked(*ctx);
+    const bool rqs = ctx->rqs_latched;
+    ctx->rqs_latched = false;
+    return rqs ? static_cast<std::uint8_t>(base | 0x40u) : base;
+}
+
+std::uint64_t ScpiRouter::add_srq_listener(SrqCallback cb) {
+    std::lock_guard<std::mutex> lock(srq_mu_);
+    const std::uint64_t id = next_srq_listener_id_++;
+    srq_listeners_.emplace_back(id, std::move(cb));
+    return id;
+}
+
+void ScpiRouter::remove_srq_listener(std::uint64_t listener_id) {
+    std::unique_lock<std::mutex> lock(srq_mu_);
+    std::erase_if(srq_listeners_,
+                  [listener_id](const auto& entry) { return entry.first == listener_id; });
+    srq_cv_.wait(lock, [this]() { return active_srq_callbacks_ == 0; });
+}
+
+void ScpiRouter::notify_srq(std::string_view inst_id, std::uint8_t stb) {
+    std::vector<SrqCallback> cbs;
     {
-        std::lock_guard<std::mutex> lock(ctx.state_mu);
-        active_chs = ctx.active_tx_channels;
+        std::lock_guard<std::mutex> lock(srq_mu_);
+        if (srq_listeners_.empty()) return;
+        ++active_srq_callbacks_;
+        cbs.reserve(srq_listeners_.size());
+        for (const auto& [_, cb] : srq_listeners_) cbs.push_back(cb);
     }
-    if (ctx.is_global && !cfg.channels_explicit && active_chs.empty()) {
-        return engine_.device().is_tx_active();
+    struct Guard {
+        ScpiRouter& self;
+        ~Guard() {
+            std::lock_guard<std::mutex> lock(self.srq_mu_);
+            if (--self.active_srq_callbacks_ == 0) self.srq_cv_.notify_all();
+        }
+    } guard{*this};
+    for (const auto& cb : cbs) {
+        if (cb) cb(inst_id, stb);
     }
-    const auto& check_chs = !active_chs.empty() ? active_chs : cfg.channels;
-    if (check_chs.empty()) {
-        return ctx.is_global ? engine_.device().is_tx_active() : false;
-    }
-    return engine_.device().is_tx_active_on_channels(check_chs);
 }
 
 Result<InstStateSnapshot> ScpiRouter::snapshot_inst(std::string_view inst_id) const {
@@ -227,16 +266,21 @@ Result<InstStateSnapshot> ScpiRouter::snapshot_inst(std::string_view inst_id) co
     snap.effective_vsa_loss_db = engine_.effective_vsa_loss_db_for(snap.vsa_cfg, 0);
     snap.effective_vsg_loss_db = engine_.effective_vsg_loss_db_for(snap.vsg_cfg, 0);
     snap.tx_active = is_ctx_tx_active(*ctx);
+    snap.vsg_cfg.playing = snap.tx_active;
 
+    std::optional<double> cw_gain_ov;
+    snap.cal_vsg_cw_active = is_ctx_cal_cw_live(*ctx, &cw_gain_ov);
+    if (snap.cal_vsg_cw_active) {
+        snap.tx_active = true;
+        snap.vsg_cfg.playing = true;
+    }
+    snap.cal_vsg_cw_gain_override_db = snap.cal_vsg_cw_active ? cw_gain_ov : std::nullopt;
     std::shared_ptr<const IdealBasebandWaveform> wf;
     std::vector<std::pair<std::string, std::shared_ptr<const MeasurementResult>>> results_copy;
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);
         snap.physical_channels = ctx->physical_channels;
         snap.bound_port = ctx->bound_port;
-        snap.cal_vsg_cw_active = ctx->cal_vsg_cw_active && snap.tx_active;
-        snap.cal_vsg_cw_gain_override_db =
-            snap.cal_vsg_cw_active ? ctx->cal_vsg_cw_gain_override_db : std::nullopt;
         snap.has_stitched_spectrum = ctx->last_spectrum.has_value();
         snap.standard_params = ctx->standard_params;
         if (!ctx->is_global) {
@@ -245,7 +289,7 @@ Result<InstStateSnapshot> ScpiRouter::snapshot_inst(std::string_view inst_id) co
             wf = ctx->loaded_waveform;
             results_copy.reserve(ctx->last_results.size());
             for (const auto& [k, v] : ctx->last_results) {
-                if (v) results_copy.emplace_back(k, v);
+                if (v && k != ctx->inst_id) results_copy.emplace_back(k, v);
             }
         }
     }
@@ -355,11 +399,10 @@ Result<void> ScpiRouter::patch_inst_vsg(std::string_view inst_id, const VsgConfi
     const bool fix_mutated = resolved.fixture_id.has_value();
     const bool gain_mutated =
         resolved.clear_hw_gain_override || resolved.hw_gain_override_db.has_value();
-    if (auto r = retune_active_tx_if_needed(*ctx, loss_mutated, fix_mutated, gain_mutated); !r) {
-        return r;
-    }
+    auto r = retune_active_tx_if_needed(*ctx, loss_mutated, fix_mutated, gain_mutated);
+    // Always notify SSE: the VSG config was persisted (and RF may have been halted on failure).
     notify_change("vsg", ctx->inst_id);
-    return {};
+    return r;
 }
 
 Result<void> ScpiRouter::set_inst_fixture(std::string_view inst_id,
@@ -368,6 +411,9 @@ Result<void> ScpiRouter::set_inst_fixture(std::string_view inst_id,
     if (!ctx) {
         return make_error(ErrorCode::InvalidArgument,
                           "Unknown INST context: " + std::string(inst_id));
+    }
+    if (detail::contains_ascii_control(fixture_id)) {
+        return make_error(ErrorCode::InvalidArgument, "Fixture ID cannot contain control characters");
     }
     const std::string norm = to_upper(trim(fixture_id));
     if (norm.empty()) {
@@ -383,15 +429,15 @@ Result<void> ScpiRouter::set_inst_fixture(std::string_view inst_id,
         ctx->vsa_cfg.fixture_id = norm;
         ctx->vsg_cfg.fixture_id = norm;
     }
-    if (auto r = retune_after_fixture_change(*ctx); !r) {
-        return r;
-    }
+    auto r = retune_after_fixture_change(*ctx);
+    // Always notify SSE: the active fixture changed (and RF may have been halted on failure).
     notify_change("fixture", ctx->inst_id);
-    return {};
+    return r;
 }
 
-Result<void> ScpiRouter::notify_global_fixture_loss_changed() {
-    auto r = retune_after_fixture_change(*global_ctx_);
+Result<void> ScpiRouter::notify_global_fixture_loss_changed(std::string_view fixture_id) {
+    const std::string norm_fix = to_upper(trim(fixture_id));
+    auto r = retune_contexts_for_fixture_loss(norm_fix, norm_fix.empty());
     notify_change("fixture", "GLOBAL");
     return r;
 }
@@ -409,6 +455,12 @@ Result<void> ScpiRouter::set_inst_standard_params(std::string_view inst_id,
     auto mod = engine_.standards().find_by_prefix(std_key);
     if (!mod) {
         return make_error(ErrorCode::StandardNotFound, "Unknown standard: " + std_key);
+    }
+    for (const auto& [k, v] : params) {
+        if (detail::contains_ascii_control(k) || detail::contains_ascii_control(v)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Standard parameter key/value cannot contain ASCII control characters");
+        }
     }
     {
         std::lock_guard<std::mutex> lock(ctx->state_mu);

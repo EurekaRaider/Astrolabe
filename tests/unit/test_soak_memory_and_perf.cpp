@@ -177,8 +177,8 @@ std::vector<StandardFixture> prepare_standard_fixtures(StandardRegistry& reg) {
         {"GPRF", {{"mode", "CONT"}}, 2.44e9, 2500.0},
         {"BT", {{"mode", "EDR3"}, {"len", "40"}}, 2.441e9, 6000.0},
         {"WIFI", {{"mode", "11AG"}, {"mcs", "2"}, {"len", "64"}}, 5.18e9, 12000.0},
-        {"LTE", {{"bw_mhz", "5"}, {"mcs", "6"}, {"rb_num", "12"}}, 1.95e9, 25000.0},
-        {"NR5G", {{"bw_mhz", "20"}, {"scs_khz", "30"}, {"mcs", "4"}, {"rb_num", "16"}}, 3.5e9, 35000.0},
+        {"LTE", {{"bw", "5"}, {"mcs", "6"}, {"rb_num", "12"}}, 1.95e9, 25000.0},
+        {"NR5G", {{"bw", "20"}, {"scs", "30"}, {"mcs", "4"}, {"rb_num", "16"}}, 3.5e9, 35000.0},
         {"ZIGB", {{"chan", "11"}}, 2.405e9, 6000.0},
     }};
 
@@ -301,9 +301,9 @@ void register_all_soak_standards(HostEngine& engine) {
 }
 
 TEST(SoakMemoryAndPerfTest, ZeroRssDriftAndDeterministicDemodLatencyAcrossAllStandards) {
-    const auto tmp = unique_temp_path("astrolabe_soak_gate");
-    std::filesystem::create_directories(tmp);
-    auto store = std::make_shared<SqliteCalibrationStore>((tmp / "cal.db").string());
+    const ScopedTempPath tmp("astrolabe_soak_gate");
+    std::filesystem::create_directories(tmp.path());
+    auto store = std::make_shared<SqliteCalibrationStore>((tmp.path() / "cal.db").string());
     ASSERT_TRUE(store->initialize().has_value());
     auto dev = std::make_unique<hal::VirtualRfDevice>(hal::VirtualUsrpProfile::X410, "VIRT-SOAK-1");
     HostEngine engine(std::move(dev), store, 2);
@@ -343,7 +343,6 @@ TEST(SoakMemoryAndPerfTest, ZeroRssDriftAndDeterministicDemodLatencyAcrossAllSta
 
     verify_soak_rss_and_latency(total_iters, rss_baseline_bytes, current_process_rss_bytes(),
                                 fixtures);
-    std::filesystem::remove_all(tmp);
 }
 
 } // namespace

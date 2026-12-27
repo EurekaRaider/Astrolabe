@@ -1,5 +1,7 @@
 #pragma once
 
+#include "scpi_numeric.hpp"
+
 #include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/core/types.hpp>
 #include <astrolabe/plugin/standard_module.hpp>
@@ -19,6 +21,13 @@
 #include <vector>
 
 namespace astrolabe::scpi::detail {
+
+[[nodiscard]] inline bool contains_ascii_control(std::string_view sv) noexcept {
+    for (unsigned char c : sv) {
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
+    return false;
+}
 
 [[nodiscard]] inline std::string fmt_double(double val, int prec = 6) {
     const int clamped_prec = std::clamp(prec, 0, 12);
@@ -49,6 +58,23 @@ namespace astrolabe::scpi::detail {
 [[nodiscard]] inline bool is_auto_loss_mode(std::string_view raw) {
     const std::string mode = to_upper(trim(raw));
     return mode == "AUTO" || mode == "TABLE" || mode == "TABL" || mode == "OFF";
+}
+
+[[nodiscard]] inline int parse_optional_scpi_db(std::string_view raw,
+                                                const char* err_msg,
+                                                std::optional<double>& dst_db,
+                                                std::string& err_msg_out) {
+    if (is_auto_loss_mode(raw)) {
+        dst_db.reset();
+        return 0;
+    }
+    const auto val_db = parse_scpi_db(raw);
+    if (!val_db) {
+        err_msg_out = (val_db.scpi_error == -131) ? val_db.error_msg : std::string(err_msg);
+        return val_db.scpi_error;
+    }
+    dst_db = *val_db;
+    return 0;
 }
 
 [[nodiscard]] inline bool match(const ScpiCommand& cmd,
@@ -162,6 +188,9 @@ struct BinaryBlockSpan {
         return {BinaryBlockScan::Incomplete, 0};
     }
     const char digit_ch = sv[hash_pos + 1];
+    if (digit_ch == '0') {
+        return {BinaryBlockScan::Malformed, 0};
+    }
     if (digit_ch < '1' || digit_ch > '9') {
         return {BinaryBlockScan::NotBlock, 0};
     }
@@ -273,6 +302,29 @@ struct StreamFrameResult {
         return {StreamFrameStatus::LineReady, line_end, buf.size(), last_block_end};
     }
     return {StreamFrameStatus::Incomplete, 0, 0, 0};
+}
+
+// Queries that mutate hardware/calibration/file/measurement state must NOT execute after a prior
+// error on the same compound SCPI line; non-mutating and undefined queries still dispatch safely.
+[[nodiscard]] inline bool is_mutating_scpi_query(const ScpiCommand& cmd,
+                                                 bool is_std_prefix) noexcept {
+    if (!cmd.is_query || cmd.syntax_error || cmd.header_nodes.empty()) return false;
+    if (match(cmd, 0, "CALibration")) {
+        if (match_leaf(cmd, 1, "COMMit")) return true;
+        return (match(cmd, 1, "VSA") || match(cmd, 1, "VSG") || match(cmd, 1, "FREQuency")) &&
+               match_leaf(cmd, 2, "MEASure");
+    }
+    if (match(cmd, 0, "ROUTe") && match(cmd, 1, "INSTance") && match(cmd, 2, "PARallel") &&
+        match_leaf(cmd, 3, "RUN")) {
+        return true;
+    }
+    if (match(cmd, 0, "VSG") && match(cmd, 1, "WAVEform") && match_leaf(cmd, 2, "GENerate")) {
+        return true;
+    }
+    if (match(cmd, 0, "VSA") && match(cmd, 1, "SPECtrum") && match_leaf(cmd, 2, "STITch")) {
+        return true;
+    }
+    return is_std_prefix && match(cmd, 1, "MASK") && match_leaf(cmd, 2, "STITch");
 }
 
 } // namespace astrolabe::scpi::detail

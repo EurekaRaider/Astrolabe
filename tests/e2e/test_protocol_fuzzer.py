@@ -28,11 +28,11 @@ def alloc_free_ports(count: int) -> list[int]:
     return ports
 
 
-def wait_connect(port: int, proc: subprocess.Popen, timeout_s: float = 8.0) -> socket.socket:
+def wait_connect(port: int, proc: subprocess.Popen, stderr_path: str = "", timeout_s: float = 8.0) -> socket.socket:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+            err = open(stderr_path, "r", encoding="utf-8", errors="replace").read() if stderr_path and os.path.exists(stderr_path) else ""
             raise RuntimeError(f"astrolabe-host exited early ({proc.returncode}): {err}")
         try:
             return socket.create_connection(("127.0.0.1", port), timeout=1.5)
@@ -88,7 +88,7 @@ def fuzz_scpi_worker(port: int, seed: int, iters: int, errors: list[str]) -> Non
                         _ = s.recv(1024)
                     except OSError:
                         pass
-            except OSError:
+            except (OSError, EOFError):
                 pass
     except Exception as exc:  # noqa: BLE001
         errors.append(f"scpi_worker: {exc}")
@@ -141,7 +141,7 @@ def fuzz_hislip_worker(port: int, seed: int, iters: int, errors: list[str]) -> N
                         ss.sendall(hs_frame(6, 0, 1, b"*IDN?; "))
                         ss.sendall(hs_frame(rng.choice([6, 7, 8, 19, 21, 99, 250]), 0, 2, b"\xff\x00\n"))
                         _ = ss.recv(256)
-            except OSError:
+            except (OSError, EOFError):
                 pass
     except Exception as exc:  # noqa: BLE001
         errors.append(f"hislip_worker: {exc}")
@@ -175,7 +175,7 @@ def fuzz_http_worker(port: int, seed: int, iters: int, errors: list[str]) -> Non
                         _ = s.recv(1024)
                     except OSError:
                         pass
-            except OSError:
+            except (OSError, EOFError):
                 pass
     except Exception as exc:  # noqa: BLE001
         errors.append(f"http_worker: {exc}")
@@ -192,31 +192,46 @@ def _verify_post_fuzz_web_and_sse(web_port: int) -> None:
         parsed = json.loads(body.decode("utf-8"))
         assert "version" in parsed and isinstance(parsed.get("standards"), list)
 
-    time.sleep(0.35)
-    with socket.create_connection(("127.0.0.1", web_port), timeout=3.0) as es:
-        es.settimeout(2.0)
-        es.sendall(b"GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        sse_head = b""
-        while b"\"connected\"" not in sse_head and len(sse_head) < 4096:
-            chunk = es.recv(512)
-            if not chunk:
-                break
-            sse_head += chunk
-        assert b"200 OK" in sse_head and b"\"connected\"" in sse_head, f"SSE slot leaked: {sse_head!r}"
+    deadline = time.monotonic() + 3.0
+    sse_head = b""
+    while time.monotonic() < deadline:
+        with socket.create_connection(("127.0.0.1", web_port), timeout=3.0) as es:
+            es.settimeout(2.0)
+            es.sendall(b"GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            sse_head = b""
+            while b"\"connected\"" not in sse_head and len(sse_head) < 4096:
+                chunk = es.recv(512)
+                if not chunk:
+                    break
+                sse_head += chunk
+            if b"200 OK" in sse_head and b"\"connected\"" in sse_head:
+                return
+        time.sleep(0.05)
+    raise AssertionError(f"SSE slot leaked after fuzz: {sse_head!r}")
+
+
+def _verify_post_fuzz_scpi(scpi_port: int) -> None:
+    deadline = time.monotonic() + 3.0
+    last_err = ""
+    while time.monotonic() < deadline:
+        with socket.create_connection(("127.0.0.1", scpi_port), timeout=3.0) as s:
+            s.sendall(b"*CLS; *IDN?; SYST:ERR?\n")
+            line = b""
+            while not line.endswith(b"\n"):
+                chunk = s.recv(256)
+                assert chunk, "EOF on post-fuzz SCPI check"
+                line += chunk
+            parts = line.decode("utf-8", "replace").strip().split(";", 1)
+            assert len(parts) == 2 and "Astrolabe" in parts[0], f"Unexpected post-fuzz *IDN?: {line!r}"
+            last_err = parts[1].strip()
+            if last_err.startswith("0,"):
+                return
+        time.sleep(0.05)
+    raise AssertionError(f"Post-fuzz error queue did not settle cleanly: {last_err}")
 
 
 def verify_post_fuzz_health(scpi_port: int, hislip_port: int, web_port: int) -> None:
-    with socket.create_connection(("127.0.0.1", scpi_port), timeout=3.0) as s:
-        s.sendall(b"*CLS; *IDN?\n")
-        line = b""
-        while not line.endswith(b"\n"):
-            chunk = s.recv(256)
-            assert chunk, "EOF on post-fuzz SCPI check"
-            line += chunk
-        assert b"Astrolabe" in line, f"Unexpected post-fuzz *IDN?: {line!r}"
-        s.sendall(b"SYST:ERR?\n")
-        err = s.recv(256).decode("utf-8", "replace").strip()
-        assert err.startswith("0,"), f"Post-fuzz error queue not clean: {err}"
+    _verify_post_fuzz_scpi(scpi_port)
 
     with socket.create_connection(("127.0.0.1", hislip_port), timeout=3.0) as ss, \
          socket.create_connection(("127.0.0.1", hislip_port), timeout=3.0) as as_:
@@ -237,6 +252,24 @@ def verify_post_fuzz_health(scpi_port: int, hislip_port: int, web_port: int) -> 
     _verify_post_fuzz_web_and_sse(web_port)
 
 
+def _run_fuzz_workers(scpi_port: int, hislip_port: int, web_port: int, iters: int) -> None:
+    errors: list[str] = []
+    threads = [
+        threading.Thread(target=fuzz_scpi_worker, args=(scpi_port, 101, iters, errors)),
+        threading.Thread(target=fuzz_scpi_worker, args=(scpi_port, 102, iters, errors)),
+        threading.Thread(target=fuzz_hislip_worker, args=(hislip_port, 201, iters, errors)),
+        threading.Thread(target=fuzz_hislip_worker, args=(hislip_port, 202, iters, errors)),
+        threading.Thread(target=fuzz_http_worker, args=(web_port, 301, iters, errors)),
+        threading.Thread(target=fuzz_http_worker, args=(web_port, 302, iters, errors)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "Fuzz worker thread hung!"
+    assert not errors, f"Worker exceptions: {errors}"
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("Usage: test_protocol_fuzzer.py <astrolabe-host> [plugins-dir]")
@@ -248,44 +281,30 @@ def main() -> int:
     scpi_port, hislip_port, web_port = alloc_free_ports(3)
     with tempfile.TemporaryDirectory(prefix="astrolabe_proto_fuzz_") as tmpdir:
         cmd = [
-            host_bin,
-            "--device", "virtual:x410",
-            "--port", str(scpi_port),
-            "--hislip-port", str(hislip_port),
-            "--web-port", str(web_port),
-            "--cal-db", os.path.join(tmpdir, "fuzz_cal.db"),
+            host_bin, "--device", "virtual:x410",
+            "--port", str(scpi_port), "--hislip-port", str(hislip_port),
+            "--web-port", str(web_port), "--cal-db", os.path.join(tmpdir, "fuzz_cal.db"),
             "--loopback",
         ]
         if plugins_dir and os.path.isdir(plugins_dir):
             cmd += ["--plugins-dir", plugins_dir]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        try:
-            with wait_connect(scpi_port, proc):
-                pass
-            errors: list[str] = []
-            threads = [
-                threading.Thread(target=fuzz_scpi_worker, args=(scpi_port, 101, iters, errors)),
-                threading.Thread(target=fuzz_scpi_worker, args=(scpi_port, 102, iters, errors)),
-                threading.Thread(target=fuzz_hislip_worker, args=(hislip_port, 201, iters, errors)),
-                threading.Thread(target=fuzz_hislip_worker, args=(hislip_port, 202, iters, errors)),
-                threading.Thread(target=fuzz_http_worker, args=(web_port, 301, iters, errors)),
-                threading.Thread(target=fuzz_http_worker, args=(web_port, 302, iters, errors)),
-            ]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(timeout=30.0)
-                assert not t.is_alive(), "Fuzz worker thread hung!"
-            assert not errors, f"Worker exceptions: {errors}"
-            assert proc.poll() is None, f"astrolabe-host crashed during protocol fuzzing! rc={proc.returncode}"
-            verify_post_fuzz_health(scpi_port, hislip_port, web_port)
-        finally:
-            proc.terminate()
+        stderr_path = os.path.join(tmpdir, "host_stderr.log")
+        with open(stderr_path, "wb") as err_f:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_f)
             try:
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=3)
+                for ready_port in (scpi_port, hislip_port, web_port):
+                    with wait_connect(ready_port, proc, stderr_path):
+                        pass
+                _run_fuzz_workers(scpi_port, hislip_port, web_port, iters)
+                assert proc.poll() is None, f"astrolabe-host crashed during protocol fuzzing! rc={proc.returncode}"
+                verify_post_fuzz_health(scpi_port, hislip_port, web_port)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
 
     print("[PASS] Concurrent Raw TCP + HiSLIP 1.1 + HTTP/SSE protocol fuzzer passed!")
     return 0

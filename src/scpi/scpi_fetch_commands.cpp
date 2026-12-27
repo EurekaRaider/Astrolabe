@@ -134,11 +134,13 @@ bool ScpiRouter::handle_fetch(InstContext& ctx,
                               std::optional<std::string>& out) {
     if (!match(cmd, 0, "FETCh") || !cmd.is_query) return false;
     if (match(cmd, 1, "SPECtrum") && match_leaf(cmd, 2, "BINary")) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         return handle_fetch_spectrum_bin(ctx, out);
     }
 
     const bool is_constellation = match(cmd, 2, "TRACe") && match_leaf(cmd, 3, "CONStellation");
     if (cmd.header_nodes.size() != 3 && !is_constellation) return false;
+    if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
 
     std::string std_prefix = cmd.header_nodes[1];
     bool is_indexed_inst = false;

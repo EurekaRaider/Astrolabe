@@ -21,23 +21,6 @@ using detail::match_leaf;
 
 namespace {
 
-[[nodiscard]] int parse_optional_db_value(std::string_view raw,
-                                          const char* err_msg,
-                                          std::optional<double>& dst_db,
-                                          std::string& err_msg_out) {
-    if (is_auto_loss_mode(raw)) {
-        dst_db.reset();
-        return 0;
-    }
-    const auto val_db = parse_double(raw);
-    if (!val_db) {
-        err_msg_out = err_msg;
-        return -104;
-    }
-    dst_db = *val_db;
-    return 0;
-}
-
 [[nodiscard]] int parse_vsa_meas_kv_token(std::string_view tok,
                                           std::optional<double>& ext_loss_ov_db,
                                           std::optional<double>& gain_ov_db,
@@ -51,12 +34,12 @@ namespace {
     const std::string_view val = trim_view(tok.substr(eq + 1));
     if (key == "EXT_LOSS_DB" || key == "LOSS_DB" || key == "VSA_LOSS_DB" ||
         key == "EXT_LOSS" || key == "LOSS") {
-        return parse_optional_db_value(val, "Invalid ext_loss_db for CAL:VSA:MEAS", ext_loss_ov_db,
-                                       err_msg_out);
+        return detail::parse_optional_scpi_db(val, "Invalid ext_loss_db for CAL:VSA:MEAS",
+                                              ext_loss_ov_db, err_msg_out);
     }
     if (key == "GAIN_DB" || key == "GAIN" || key == "HW_GAIN_DB") {
-        return parse_optional_db_value(val, "Invalid gain_db for CAL:VSA:MEAS", gain_ov_db,
-                                       err_msg_out);
+        return detail::parse_optional_scpi_db(val, "Invalid gain_db for CAL:VSA:MEAS", gain_ov_db,
+                                              err_msg_out);
     }
     err_msg_out = "Unrecognized parameter key in CAL:VSA:MEAS: " + key;
     return -108;
@@ -86,12 +69,12 @@ namespace {
             continue;
         }
         if (pos_idx == 1) {
-            const int rc = parse_optional_db_value(arg, "Invalid ext_loss_db for CAL:VSA:MEAS",
-                                                   ext_loss_ov_db, err_msg_out);
+            const int rc = detail::parse_optional_scpi_db(arg, "Invalid ext_loss_db for CAL:VSA:MEAS",
+                                                          ext_loss_ov_db, err_msg_out);
             if (rc != 0) return rc;
         } else if (pos_idx == 2) {
-            const int rc = parse_optional_db_value(arg, "Invalid gain_db for CAL:VSA:MEAS",
-                                                   gain_ov_db, err_msg_out);
+            const int rc = detail::parse_optional_scpi_db(arg, "Invalid gain_db for CAL:VSA:MEAS",
+                                                          gain_ov_db, err_msg_out);
             if (rc != 0) return rc;
         } else {
             err_msg_out = "Too many arguments for CAL:VSA:MEAS";
@@ -135,11 +118,13 @@ bool ScpiRouter::handle_cal_vsa_loss(InstContext& ctx,
     };
 
     if (match_leaf(cmd, 3, "EFFective") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         out = fmt_double(engine_.effective_cal_vsa_loss_db_for(get_vsa_config(ctx), get_ov_db()),
                          4);
         return true;
     }
     if (!match_leaf(cmd, 2, "LOSS")) return false;
+    if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
     if (cmd.is_query) {
         const auto ov_db = get_ov_db();
         out = ov_db ? fmt_double(*ov_db, 4) : "AUTO";
@@ -149,8 +134,8 @@ bool ScpiRouter::handle_cal_vsa_loss(InstContext& ctx,
         push_error(ctx, -109, "CAL:VSA:LOSS requires <loss_db> or AUTO|TABLE|OFF");
     } else if (is_auto_loss_mode(cmd.args[0])) {
         set_ov_db(std::nullopt);
-    } else if (const auto loss_db = parse_double(cmd.args[0]); !loss_db) {
-        push_error(ctx, -104, loss_db.error().message);
+    } else if (const auto loss_db = detail::parse_scpi_db(cmd.args[0]); !loss_db) {
+        push_error(ctx, loss_db.scpi_error, loss_db.error_msg);
     } else {
         set_ov_db(*loss_db);
     }
@@ -165,9 +150,11 @@ bool ScpiRouter::handle_cal_vsa_measure(InstContext& ctx,
         if (cmd.is_query) out = "ERROR";
         return true;
     }
-    const auto sg_power_dbm = parse_double(cmd.args[0]);
+    const auto sg_power_dbm = detail::parse_scpi_dbm(cmd.args[0]);
     if (!sg_power_dbm) {
-        push_error(ctx, -104, "Invalid sg_power_dbm for CAL:VSA:MEAS");
+        push_error(ctx, sg_power_dbm.scpi_error,
+                   sg_power_dbm.scpi_error == -131 ? sg_power_dbm.error_msg
+                                                   : "Invalid sg_power_dbm for CAL:VSA:MEAS");
         if (cmd.is_query) out = "ERROR";
         return true;
     }
@@ -214,11 +201,14 @@ bool ScpiRouter::handle_cal_vsa_point(InstContext& ctx, const ScpiCommand& cmd, 
                                       : "Too many arguments for CAL:VSA:POIN");
         return true;
     }
-    const auto freq_hz = parse_double(cmd.args[0]);
-    const auto gain_db = parse_double(cmd.args[1]);
-    const auto ref_db = parse_double(cmd.args[2]);
+    const auto freq_hz = detail::parse_scpi_freq_hz(cmd.args[0]);
+    const auto gain_db = detail::parse_scpi_db(cmd.args[1]);
+    const auto ref_db = is_offs ? detail::parse_scpi_db(cmd.args[2])
+                                : detail::parse_scpi_dbm(cmd.args[2]);
     if (!freq_hz || !gain_db || !ref_db) {
-        push_error(ctx, -104, "Invalid numeric argument for CAL:VSA");
+        const auto& bad = !freq_hz ? freq_hz : (!gain_db ? gain_db : ref_db);
+        push_error(ctx, bad.scpi_error,
+                   bad.scpi_error == -131 ? bad.error_msg : "Invalid numeric argument for CAL:VSA");
         return true;
     }
     if (*freq_hz <= 0.0) {
@@ -234,9 +224,11 @@ bool ScpiRouter::handle_cal_vsa_point(InstContext& ctx, const ScpiCommand& cmd, 
     pt.gain_db = *gain_db;
     pt.reference_value = *ref_db;
     if (!is_offs) {
-        const auto raw_meas_dbm = parse_double(cmd.args[3]);
+        const auto raw_meas_dbm = detail::parse_scpi_dbm(cmd.args[3]);
         if (!raw_meas_dbm) {
-            push_error(ctx, -104, "Invalid raw_meas_dbm in CAL:VSA:POIN");
+            push_error(ctx, raw_meas_dbm.scpi_error,
+                       raw_meas_dbm.scpi_error == -131 ? raw_meas_dbm.error_msg
+                                                       : "Invalid raw_meas_dbm in CAL:VSA:POIN");
             return true;
         }
         pt.measured_value = *raw_meas_dbm;
@@ -268,11 +260,14 @@ bool ScpiRouter::handle_cal_freq(InstContext& ctx,
                                  const ScpiCommand& cmd,
                                  std::optional<std::string>& out) {
     if (match_leaf(cmd, 2, "MEASure")) {
+        if (reject_extra_args(ctx, cmd, 1u, &out)) return true;
         double expected_offset_hz = 0.0;
         if (!cmd.args.empty()) {
-            const auto off_hz = parse_double(cmd.args[0]);
+            const auto off_hz = detail::parse_scpi_freq_hz(cmd.args[0]);
             if (!off_hz) {
-                push_error(ctx, -104, "Invalid expected_offset_hz for CAL:FREQ:MEAS");
+                push_error(ctx, off_hz.scpi_error,
+                           off_hz.scpi_error == -131 ? off_hz.error_msg
+                                                     : "Invalid expected_offset_hz for CAL:FREQ:MEAS");
                 if (cmd.is_query) out = "ERROR";
                 return true;
             }
@@ -292,13 +287,16 @@ bool ScpiRouter::handle_cal_freq(InstContext& ctx,
         return true;
     }
     if (!match_leaf(cmd, 2, "PPM") || cmd.is_query) return false;
+    if (reject_extra_args(ctx, cmd, 1u)) return true;
     if (cmd.args.empty()) {
         push_error(ctx, -109, "CAL:FREQ:PPM requires <ppm>");
         return true;
     }
-    const auto freq_ppm = parse_double(cmd.args[0]);
+    const auto freq_ppm = detail::parse_scpi_ppm(cmd.args[0]);
     if (!freq_ppm) {
-        push_error(ctx, -104, "Invalid numeric argument for CAL:FREQ:PPM");
+        push_error(ctx, freq_ppm.scpi_error,
+                   freq_ppm.scpi_error == -131 ? freq_ppm.error_msg
+                                               : "Invalid numeric argument for CAL:FREQ:PPM");
         return true;
     }
     CalibrationPoint pt;
@@ -338,9 +336,12 @@ bool ScpiRouter::handle_cal_iqdc(InstContext& ctx, const ScpiCommand& cmd, bool 
     }
     double freq_hz = is_tx ? vsg_cfg.center_freq_hz : vsa_cfg.center_freq_hz;
     if (cmd.args.size() == 6) {
-        const auto parsed_freq = parse_double(cmd.args[5]);
+        const auto parsed_freq = detail::parse_scpi_freq_hz(cmd.args[5]);
         if (!parsed_freq) {
-            push_error(ctx, -104, std::string("Invalid freq_hz argument for ") + label);
+            push_error(ctx, parsed_freq.scpi_error,
+                       parsed_freq.scpi_error == -131 ? parsed_freq.error_msg
+                                                      : std::string("Invalid freq_hz argument for ") +
+                                                            label);
             return true;
         }
         if (*parsed_freq < 0.0) {
@@ -373,10 +374,11 @@ bool ScpiRouter::handle_calibration(InstContext& ctx,
         return true;
     }
     if (match_leaf(cmd, 1, "STATus") && cmd.is_query) {
-        out = engine_.device().active_calibration_summary();
+        if (!reject_extra_args(ctx, cmd, 0u, &out)) out = engine_.device().active_calibration_summary();
         return true;
     }
     if (match_leaf(cmd, 1, "CLEar") && !cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u)) return true;
         if (auto r = engine_.clear_staged_calibration(); !r) push_error(ctx, -200, r.error().message);
         notify_change("calibration", ctx.inst_id);
         return true;
@@ -387,6 +389,7 @@ bool ScpiRouter::handle_calibration(InstContext& ctx,
     if (match_leaf(cmd, 1, "IQDC") && !cmd.is_query) return handle_cal_iqdc(ctx, cmd, false);
     if (match_leaf(cmd, 1, "TXIQdc") && !cmd.is_query) return handle_cal_iqdc(ctx, cmd, true);
     if (match_leaf(cmd, 1, "COMMit")) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         auto r = engine_.commit_calibration();
         if (!r) {
             push_error(ctx, -200, r.error().message);
@@ -398,10 +401,12 @@ bool ScpiRouter::handle_calibration(InstContext& ctx,
         return true;
     }
     if (match_leaf(cmd, 1, "ACTivate") && !cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 1u)) return true;
         if (cmd.args.empty()) {
             push_error(ctx, -109, "CAL:ACT requires <version>");
-        } else if (const auto ver = parse_u64(cmd.args[0]); !ver) {
-            push_error(ctx, -104, "Invalid version in CAL:ACT");
+        } else if (const auto ver = detail::parse_scpi_u64(cmd.args[0]); !ver) {
+            push_error(ctx, ver.scpi_error,
+                       ver.scpi_error == -131 ? ver.error_msg : "Invalid version in CAL:ACT");
         } else if (auto r = engine_.activate_calibration_version(*ver); !r) {
             push_error(ctx, -200, r.error().message);
         } else {

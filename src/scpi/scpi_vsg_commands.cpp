@@ -36,38 +36,28 @@ namespace {
     return scalar_loss_db ? fmt_double(*scalar_loss_db, 4) : "AUTO";
 }
 
-[[nodiscard]] bool parse_vsg_loss_override_patch(const std::vector<std::string>& args,
-                                                 VsgConfigPatch& patch_out,
-                                                 std::string& err_msg_out) {
-    if (args.size() == 1) {
-        if (is_auto_loss_mode(args[0])) {
-            patch_out.clear_path_loss_override = true;
-            return true;
-        }
-        const auto loss_db = parse_double(args[0]);
-        if (!loss_db) {
-            err_msg_out = loss_db.error().message;
-            return false;
-        }
-        patch_out.path_loss_override_db = *loss_db;
-        return true;
+[[nodiscard]] int parse_vsg_loss_override_patch(const std::vector<std::string>& args,
+                                                VsgConfigPatch& patch_out,
+                                                std::string& err_msg_out) {
+    if (args.size() == 1 && is_auto_loss_mode(args[0])) {
+        patch_out.clear_path_loss_override = true;
+        return 0;
     }
     std::vector<std::optional<double>> ch_ov_db;
     ch_ov_db.reserve(args.size());
     for (const auto& a : args) {
         if (is_auto_loss_mode(a)) {
             ch_ov_db.emplace_back(std::nullopt);
-            continue;
+        } else if (const auto loss_db = detail::parse_scpi_db(a)) {
+            ch_ov_db.emplace_back(*loss_db);
+        } else {
+            err_msg_out = loss_db.error_msg;
+            return loss_db.scpi_error;
         }
-        const auto loss_db = parse_double(a);
-        if (!loss_db) {
-            err_msg_out = loss_db.error().message;
-            return false;
-        }
-        ch_ov_db.emplace_back(*loss_db);
     }
-    patch_out.channel_loss_override_db = std::move(ch_ov_db);
-    return true;
+    if (args.size() == 1) patch_out.path_loss_override_db = *ch_ov_db[0];
+    else patch_out.channel_loss_override_db = std::move(ch_ov_db);
+    return 0;
 }
 
 } // namespace
@@ -77,6 +67,10 @@ Result<void> ScpiRouter::load_inst_waveform(std::string_view inst_id, const std:
     if (!ctx) {
         return make_error(ErrorCode::InvalidArgument,
                           "Unknown INST context: " + std::string(inst_id));
+    }
+    if (detail::contains_ascii_control(path)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Waveform path cannot contain ASCII control characters");
     }
     if (ctx->is_global) {
         auto r = engine_.load_waveform_file(path);
@@ -98,6 +92,7 @@ bool ScpiRouter::handle_vsg_basic_rf(InstContext& ctx,
                                      std::optional<std::string>& out) {
     if (match_leaf(cmd, 1, "FREQuency") ||
         (match(cmd, 1, "FREQuency") && match_leaf(cmd, 2, "CENTer"))) {
+        if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
         if (cmd.is_query) {
             out = fmt_double(get_vsg_config(ctx).center_freq_hz, 2);
             return true;
@@ -106,10 +101,10 @@ bool ScpiRouter::handle_vsg_basic_rf(InstContext& ctx,
             push_error(ctx, -109, "Missing VSG freq");
             return true;
         }
-        const auto freq_hz = parse_double(cmd.args[0]);
+        const auto freq_hz = detail::parse_scpi_freq_hz(cmd.args[0]);
         const auto& caps = engine_.device().capabilities();
         if (!freq_hz) {
-            push_error(ctx, -104, freq_hz.error().message);
+            push_error(ctx, freq_hz.scpi_error, freq_hz.error_msg);
         } else if (*freq_hz <= 0.0 || *freq_hz < caps.min_freq_hz || *freq_hz > caps.max_freq_hz) {
             push_error(ctx, -222, "VSG:FREQ outside hardware frequency range");
         } else {
@@ -126,12 +121,13 @@ bool ScpiRouter::handle_vsg_basic_rf(InstContext& ctx,
         !(match(cmd, 1, "POWer") && match_leaf(cmd, 2, "LEVel"))) {
         return false;
     }
+    if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
     if (cmd.is_query) {
         out = fmt_double(get_vsg_config(ctx).power_dbm, 3);
     } else if (cmd.args.empty()) {
         push_error(ctx, -109, "Missing VSG power");
-    } else if (const auto power_dbm = parse_double(cmd.args[0]); !power_dbm) {
-        push_error(ctx, -104, power_dbm.error().message);
+    } else if (const auto power_dbm = detail::parse_scpi_dbm(cmd.args[0]); !power_dbm) {
+        push_error(ctx, power_dbm.scpi_error, power_dbm.error_msg);
     } else {
         VsgConfigPatch p;
         p.power_dbm = *power_dbm;
@@ -147,6 +143,7 @@ bool ScpiRouter::handle_vsg_gain(InstContext& ctx,
                                  const ScpiCommand& cmd,
                                  std::optional<std::string>& out) {
     if (match_leaf(cmd, 2, "EFFective") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto cfg = get_vsg_config(ctx);
         const double eff_gain_db =
             cfg.hw_gain_override_db
@@ -157,6 +154,7 @@ bool ScpiRouter::handle_vsg_gain(InstContext& ctx,
         return true;
     }
     if (!match_leaf(cmd, 1, "GAIN")) return false;
+    if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
     if (cmd.is_query) {
         const auto cfg = get_vsg_config(ctx);
         out = cfg.hw_gain_override_db ? fmt_double(*cfg.hw_gain_override_db, 2) : "AUTO";
@@ -171,10 +169,10 @@ bool ScpiRouter::handle_vsg_gain(InstContext& ctx,
     if (mode == "AUTO" || mode == "OFF") {
         p.clear_hw_gain_override = true;
     } else {
-        const auto gain_db = parse_double(cmd.args[0]);
+        const auto gain_db = detail::parse_scpi_db(cmd.args[0]);
         const auto& caps = engine_.device().capabilities();
         if (!gain_db) {
-            push_error(ctx, -104, gain_db.error().message);
+            push_error(ctx, gain_db.scpi_error, gain_db.error_msg);
             return true;
         }
         if (*gain_db < caps.tx_min_gain_db || *gain_db > caps.tx_max_gain_db) {
@@ -194,6 +192,7 @@ bool ScpiRouter::handle_vsg_channels(InstContext& ctx,
                                      const ScpiCommand& cmd,
                                      std::optional<std::string>& out) {
     if (cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto cfg = get_vsg_config(ctx);
         std::ostringstream oss;
         for (std::size_t i = 0; i < cfg.channels.size(); ++i) {
@@ -210,9 +209,9 @@ bool ScpiRouter::handle_vsg_channels(InstContext& ctx,
     std::vector<std::size_t> chs;
     chs.reserve(cmd.args.size());
     for (const auto& a : cmd.args) {
-        const auto ch = parse_int(a);
+        const auto ch = detail::parse_scpi_int(a);
         if (!ch) {
-            push_error(ctx, -104, ch.error().message);
+            push_error(ctx, ch.scpi_error, ch.error_msg);
             return true;
         }
         if (*ch < 0) {
@@ -240,6 +239,7 @@ bool ScpiRouter::handle_vsg_loss(InstContext& ctx,
                                  const ScpiCommand& cmd,
                                  std::optional<std::string>& out) {
     if (match_leaf(cmd, 2, "EFFective") && cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto cfg = get_vsg_config(ctx);
         const std::size_t n = std::max<std::size_t>(1, cfg.channels.size());
         std::ostringstream oss;
@@ -252,6 +252,7 @@ bool ScpiRouter::handle_vsg_loss(InstContext& ctx,
     }
     if (!match_leaf(cmd, 1, "LOSS")) return false;
     if (cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 0u, &out)) return true;
         const auto cfg = get_vsg_config(ctx);
         out =
             format_vsg_loss_override_query(cfg.path_loss_override_db, cfg.channel_loss_override_db);
@@ -263,8 +264,8 @@ bool ScpiRouter::handle_vsg_loss(InstContext& ctx,
     }
     VsgConfigPatch p;
     std::string err_msg;
-    if (!parse_vsg_loss_override_patch(cmd.args, p, err_msg)) {
-        push_error(ctx, -104, err_msg);
+    if (const int rc = parse_vsg_loss_override_patch(cmd.args, p, err_msg); rc != 0) {
+        push_error(ctx, rc, err_msg);
         return true;
     }
     patch_vsg_config(ctx, p);
@@ -278,8 +279,11 @@ bool ScpiRouter::handle_vsg_waveform(InstContext& ctx,
                                      const ScpiCommand& cmd,
                                      std::optional<std::string>& out) {
     if (match_leaf(cmd, 2, "LOAD") && !cmd.is_query) {
+        if (reject_extra_args(ctx, cmd, 1u)) return true;
         if (cmd.args.empty()) {
             push_error(ctx, -109, "VSG:WAVE:LOAD requires \"<path>\"");
+        } else if (detail::contains_ascii_control(cmd.args[0])) {
+            push_error(ctx, -104, "VSG:WAVE:LOAD path cannot contain control characters");
         } else if (auto r = load_inst_waveform(ctx.inst_id, cmd.args[0]); !r) {
             push_error(ctx, -200, r.error().message);
         }
@@ -290,6 +294,13 @@ bool ScpiRouter::handle_vsg_waveform(InstContext& ctx,
         push_error(ctx, -109, "VSG:WAVE:GEN requires \"<path>\",<STD>[,\"<k=v;...>\"]");
         if (cmd.is_query) out = "ERROR";
         return true;
+    }
+    for (const auto& a : cmd.args) {
+        if (detail::contains_ascii_control(a)) {
+            push_error(ctx, -104, "VSG:WAVE:GEN arguments cannot contain control characters");
+            if (cmd.is_query) out = "ERROR";
+            return true;
+        }
     }
     const std::string target_std = to_upper(trim(cmd.args[1]));
     const auto mod = engine_.standards().find_by_prefix(target_std);
@@ -329,6 +340,7 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
                                  const ScpiCommand& cmd,
                                  std::optional<std::string>& out) {
     if (match_leaf(cmd, 2, "COUNt")) {
+        if (reject_extra_args(ctx, cmd, cmd.is_query ? 0u : 1u, &out)) return true;
         if (cmd.is_query) {
             out = std::to_string(get_vsg_config(ctx).repeat_count);
             return true;
@@ -339,11 +351,13 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
         }
         const auto trimmed = trim_view(cmd.args[0]);
         if (!trimmed.empty() && trimmed.front() == '-') {
-            push_error(ctx, parse_int(trimmed) ? -222 : -104, "Repeat count must be >= 0");
+            const auto neg = detail::parse_scpi_int(trimmed);
+            push_error(ctx, neg ? -222 : neg.scpi_error,
+                       neg ? "Repeat count must be >= 0" : neg.error_msg);
             return true;
         }
-        if (const auto count = parse_u64(trimmed); !count) {
-            push_error(ctx, -104, count.error().message);
+        if (const auto count = detail::parse_scpi_u64(trimmed); !count) {
+            push_error(ctx, count.scpi_error, count.error_msg);
         } else {
             VsgConfigPatch p;
             p.repeat_count = *count;
@@ -353,7 +367,7 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
     }
     if (!match_leaf(cmd, 1, "PLAY") && !match_leaf(cmd, 2, "STATe")) return false;
     if (cmd.is_query) {
-        out = is_ctx_tx_active(ctx) ? "1" : "0";
+        if (!reject_extra_args(ctx, cmd, 0u, &out)) out = is_ctx_tx_active(ctx) ? "1" : "0";
         return true;
     }
     if (cmd.args.empty()) {
@@ -366,6 +380,7 @@ bool ScpiRouter::handle_vsg_play(InstContext& ctx,
         return true;
     }
     if (!*enable) {
+        if (reject_extra_args(ctx, cmd, 1u)) return true;
         if (auto r = stop_inst_vsg(ctx.inst_id); !r) push_error(ctx, -200, r.error().message);
         return true;
     }
@@ -396,6 +411,73 @@ bool ScpiRouter::handle_vsg(InstContext& ctx,
     if (match(cmd, 1, "WAVEform")) return handle_vsg_waveform(ctx, cmd, out);
     if (match(cmd, 1, "PLAY")) return handle_vsg_play(ctx, cmd, out);
     return false;
+}
+
+Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
+                                        std::string_view std_prefix,
+                                        const ParameterMap& params) {
+    auto ctx = resolve_context(inst_id);
+    if (!ctx) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Unknown INST context: " + std::string(inst_id));
+    }
+    HostEngine::TxStopEpochs start_ep;
+    VsgConfig cfg;
+    std::shared_ptr<const IdealBasebandWaveform> wf;
+    const std::uint64_t gen_seq_before = begin_tx_launch(*ctx, start_ep, &cfg, &wf);
+    ScopedTxInflightGuard inflight_guard(*this, *ctx, gen_seq_before, /*recover=*/true);
+
+    const std::string std_arg = to_upper(trim(std_prefix));
+    const std::string target_std = !std_arg.empty() ? std_arg : (wf ? std::string{} : "GPRF");
+    bool has_inline_std_params = false;
+    for (const auto& [k, _] : params) {
+        if (k != "vsg_loss_db" && k != "tx_loss_db") {
+            has_inline_std_params = true;
+            break;
+        }
+    }
+    ParameterMap effective_params = params;
+    if (!target_std.empty()) {
+        if (!has_inline_std_params) {
+            effective_params = seed_inst_standard_params(*ctx, target_std, params);
+        } else if (const auto mod = engine_.standards().find_by_prefix(target_std)) {
+            effective_params.clear();
+            mod->merge_param_map(effective_params, params);
+        }
+    }
+
+    std::shared_ptr<const IdealBasebandWaveform> generated_wf;
+    HostEngine::TxLaunchOutcome outcome;
+    if (auto r = launch_ctx_tx_source(*ctx, cfg, wf, target_std, effective_params, start_ep,
+                                      generated_wf, outcome);
+        !r) {
+        inflight_guard.disarm();
+        abort_tx_launch(*ctx, gen_seq_before, /*allow_recovery=*/true);
+        push_error(*ctx, detail::map_tx_scpi_err(r.error().code), r.error().message);
+        return r;
+    }
+    inflight_guard.disarm();
+    TxLaunchMeta meta{
+        .update_meta = true,
+        .is_cal_cw = false,
+        .active_standard = target_std,
+        .active_params = std::move(effective_params),
+    };
+    finalize_tx_launch(*ctx, gen_seq_before, start_ep, outcome, std::move(meta), wf,
+                       std::move(generated_wf));
+    notify_change("vsg", ctx->inst_id, std_arg);
+    return {};
+}
+
+Result<void> ScpiRouter::stop_inst_vsg(std::string_view inst_id) {
+    auto ctx = resolve_context(inst_id);
+    if (!ctx) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Unknown INST context: " + std::string(inst_id));
+    }
+    auto r = stop_ctx_tx(*ctx);
+    notify_change("vsg", ctx->inst_id);
+    return r;
 }
 
 } // namespace astrolabe::scpi

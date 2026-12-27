@@ -51,7 +51,9 @@ enum class AggKind {
 [[nodiscard]] AggKind classify_metric(const MetricEntry& me) {
     const std::string nu = to_upper(me.name);
     if (is_peak_metric_name(nu)) return AggKind::MaxPeak;
-    if (nu.find("MARGIN") != std::string::npos || nu == "MASK_PASS") return AggKind::MinMargin;
+    if (nu.find("MARGIN") != std::string::npos || nu == "MASK_PASS" || nu.ends_with("_PASS")) {
+        return AggKind::MinMargin;
+    }
     if (nu.rfind("DETECTED_", 0) == 0 || nu == "STITCHED_SEGMENTS" || nu == "BURST_COUNT") {
         return AggKind::Discrete;
     }

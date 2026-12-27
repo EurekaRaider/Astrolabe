@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -165,7 +166,12 @@ struct ResolvedVsgCalGain {
 Result<void> HostEngine::start_vsg_cal_cw_with_config(
     VsgConfig cfg,
     double tone_offset_hz,
-    std::optional<double> hw_gain_override_db) {
+    std::optional<double> hw_gain_override_db,
+    const TxStopEpochs* external_stop_epochs,
+    bool update_global_playing,
+    TxLaunchOutcome* outcome_out) {
+    const TxStopEpochs start_ep =
+        external_stop_epochs ? *external_stop_epochs : snapshot_tx_stop_epochs();
     if (hw_gain_override_db) {
         cfg.hw_gain_override_db = hw_gain_override_db;
     }
@@ -180,12 +186,21 @@ Result<void> HostEngine::start_vsg_cal_cw_with_config(
     cfg.path_loss_override_db.reset();
     cfg.channel_loss_override_db.clear();
 
-    return launch_tx_waveform_checked(std::move(*wf_res), cfg, false, false);
+    const bool eng_orig = !external_stop_epochs || external_stop_epochs->ctx_abort_epoch == nullptr;
+    return launch_tx_waveform_checked(std::move(*wf_res), cfg, start_ep, update_global_playing,
+                                      false, eng_orig, outcome_out);
 }
 
 Result<void> HostEngine::start_vsg_cal_cw(double tone_offset_hz,
-                                          std::optional<double> hw_gain_override_db) {
-    VsgConfig cfg = vsg_config();
+                                          std::optional<double> hw_gain_override_db,
+                                          const TxStopEpochs* external_stop_epochs) {
+    TxStopEpochs start_ep;
+    VsgConfig cfg;
+    {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        start_ep = external_stop_epochs ? *external_stop_epochs : snapshot_tx_stop_epochs_locked();
+        cfg = vsg_cfg_;
+    }
     if (hw_gain_override_db) {
         cfg.hw_gain_override_db = hw_gain_override_db;
     }
@@ -200,7 +215,8 @@ Result<void> HostEngine::start_vsg_cal_cw(double tone_offset_hz,
     cfg.path_loss_override_db.reset();
     cfg.channel_loss_override_db.clear();
 
-    return launch_tx_waveform_checked(std::move(*wf_res), cfg, true, false);
+    const bool eng_orig = !external_stop_epochs || external_stop_epochs->ctx_abort_epoch == nullptr;
+    return launch_tx_waveform_checked(std::move(*wf_res), cfg, start_ep, true, false, eng_orig);
 }
 
 Result<VsgCalMeasureReport> HostEngine::calibrate_vsg_measure_with_config(

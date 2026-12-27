@@ -143,6 +143,8 @@ struct FuzzEngineHarness {
         EXPECT_TRUE(engine->standards().register_module(standards::create_nr_module()).has_value());
         EXPECT_TRUE(engine->initialize().has_value());
         router = std::make_unique<scpi::ScpiRouter>(*engine);
+        const std::string log_dir = (tmp_dir / "logs").generic_string();
+        (void)router->execute_line("SYST:LOG:DIR \"" + log_dir + "\"; :SYST:LOG:STAT OFF");
     }
 
     ~FuzzEngineHarness() {
@@ -166,7 +168,7 @@ TEST(FuzzParsersAndCodecsTest, ScpiParserAndRouterSurviveAdversarialMutations) {
         std::string(2048, ';'),
         "VSG:WAVE:DATA #9999999999abc",
         "VSG:WAVE:DATA #0",
-        std::string("VSA:FREQ\02.4e9\0; *IDN?", 22),
+        std::string("VSA:FREQ\0" "2.4e9\0; *IDN?", 22),
         "\"" + std::string(8192, 'A'),
         "*SRE 99999999999999999999999; *ESE -99999999999; *STB?",
         "INST1:VSA:FREQ 1e309; VSA:SRAT -5; VSA:BW NaN; VSA:TIME Inf",
@@ -218,12 +220,39 @@ void verify_json_nesting_and_nonfinite_trace_encoders() {
     td.min_dbm = {qnan, -fmax};
     td.avg_dbm = {pinf};
     td.max_dbm = {fmax, pinf, -pinf};
-    EXPECT_GE(web::encode_timedomain_binary(td).size(), 40u);
+    EXPECT_GE(web::encode_timedomain_binary(td).size(), 48u);
 
     const std::vector<ComplexF> cpts{{qnan, 0.0f}, {pinf, -pinf}, {fmax, -fmax}, {1.0f, -1.0f}};
     EXPECT_GE(web::encode_constellation_binary(cpts, true, 256, 2048).size(), 32u);
     EXPECT_GE(web::encode_constellation_binary(cpts, false, 64, 0).size(), 32u);
 }
+
+constexpr std::array<std::string_view, 12> kWebFuzzSeedJson{{
+    R"({"center_freq_hz":2.412e9,"sample_rate_hz":20e6,"bandwidth_hz":20e6,"ref_level_dbm":0})",
+    R"({"command":"*IDN?","inst_id":"GLOBAL"})",
+    R"({"standard":"GPRF","params":{"mode":"CONT","rbw":"1e100"}})",
+    R"({"power_dbm":-120.5,"center_freq_hz":1e308,"repeat_count":0})",
+    R"({"escape":"\uD83D\uDE80\u0000\n\t\"\\"})",
+    R"({"fixture_id":"F1","port_id":"VSA1","points":[{"freq_hz":1e9,"loss_db":1.5}]})",
+    R"([1, -2.5e-10, true, false, null, {"nested":[[]]}])",
+    R"({"enabled":false,"level":"WARN"})",
+    R"({"inst_id":"INST99","fixture_id":"DEFAULT"})",
+    R"({"version":9999999999999})",
+    R"({"standard":"WIFI","params":{"mode":"AUTO","bw":"20"}})",
+    R"({})",
+}};
+
+constexpr std::array<std::string_view, 18> kWebFuzzRoutes{{
+    "/api/v1/info", "/api/v1/scpi", "/api/v1/rf/emergency-stop",
+    "/api/v1/inst/GLOBAL/state", "/api/v1/inst/GLOBAL/vsa", "/api/v1/inst/GLOBAL/vsg",
+    "/api/v1/inst/GLOBAL/vsg/play", "/api/v1/inst/GLOBAL/standard-params",
+    "/api/v1/inst/GLOBAL/measure", "/api/v1/inst/GLOBAL/trace/GPRF/spectrum.bin",
+    "/api/v1/inst/GLOBAL/history", "/api/v1/stations", "/api/v1/cal/status",
+    "/api/v1/fixtures", "/api/v1/fixtures/active", "/api/v1/fixtures/losses",
+    "/api/v1/diagnostics/logger", "/%2e%2e/%2e%2e/CMakeLists.txt%00.html",
+}};
+
+constexpr std::array<std::string_view, 6> kWebFuzzMethods{{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}};
 
 TEST(FuzzParsersAndCodecsTest, JsonHttpWebApiAndBinaryTraceEncodersSurviveNestingAndHavoc) {
     FuzzEngineHarness h;
@@ -234,29 +263,16 @@ TEST(FuzzParsersAndCodecsTest, JsonHttpWebApiAndBinaryTraceEncodersSurviveNestin
     web::WebServerOptions opts;
     opts.bind_address = "127.0.0.1";
     opts.port = 8080;
-    static constexpr std::array<std::string_view, 12> kSeedJson{{
-        R"({"freq_hz":2.412e9,"srate_hz":20e6,"bw_hz":20e6,"rlev_dbm":0})", R"({"command":"*IDN?"})",
-        R"({"standard":"GPRF","params":{"mode":"CONT","rbw":"1e100"}})", R"({"play":false,"pow_dbm":-120.5,"freq_hz":1e308})",
-        R"({"escape":"\uD83D\uDE80\u0000\n\t\"\\"})", R"({"fixture":"F1","port":"VSA1","points":[{"freq_hz":1e9,"loss_db":1.5}]})",
-        R"([1, -2.5e-10, true, false, null, {"nested":[[]]}])", R"({"log_enabled":false})",
-        R"({"inst":"INST99"})", R"({"version":9999999999999})", R"({"mode":"AUTO","extra":[1,2,3,4]})", R"({})",
-    }};
-    static constexpr std::array<std::string_view, 12> kRoutes{{
-        "/api/v1/info", "/api/v1/scpi", "/api/v1/inst/GLOBAL/state", "/api/v1/inst/GLOBAL/vsa",
-        "/api/v1/inst/GLOBAL/vsg", "/api/v1/inst/GLOBAL/measure/GPRF", "/api/v1/inst/GLOBAL/traces/spectrum",
-        "/api/v1/inst/GLOBAL/history", "/api/v1/stations", "/api/v1/cal/versions",
-        "/api/v1/fixtures", "/%2e%2e/%2e%2e/CMakeLists.txt%00.html",
-    }};
-    static constexpr std::array<std::string_view, 5> kMethods{{"GET", "POST", "PATCH", "DELETE", "OPTIONS"}};
 
     for (std::size_t i = 0; i < iters; ++i) {
-        const std::string jtxt = (i % 3 == 0) ? random_bytes(rng, 192)
-                                              : mutate_string(rng, std::string(kSeedJson[i % kSeedJson.size()]));
+        const std::string jtxt =
+            (i % 3 == 0) ? random_bytes(rng, 192)
+                         : mutate_string(rng, std::string(kWebFuzzSeedJson[i % kWebFuzzSeedJson.size()]));
         if (const auto jv = web::JsonValue::parse(jtxt); jv && jv->as_number()) {
             EXPECT_TRUE(std::isfinite(*jv->as_number()));
         }
         const std::string raw_head = mutate_string(
-            rng, "POST " + std::string(kRoutes[i % kRoutes.size()]) +
+            rng, "POST " + std::string(kWebFuzzRoutes[i % kWebFuzzRoutes.size()]) +
                      "?inst=GLOBAL&max_bins=999999999 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n"
                      "Content-Length: 12\r\nX-Astrolabe-Control: UNLOCK\r\n\r\n");
         web::detail::HttpRequest parsed_req;
@@ -267,10 +283,12 @@ TEST(FuzzParsersAndCodecsTest, JsonHttpWebApiAndBinaryTraceEncodersSurviveNestin
         (void)web::detail::split_path_segments(jtxt);
         (void)web::detail::extract_host_without_port(jtxt);
 
-        const std::string route = std::string(kRoutes[rng() % kRoutes.size()]);
-        if (route.find("..") != std::string::npos) EXPECT_NE(web::detail::serve_static_asset(opts, route).status, 200);
+        const std::string route = std::string(kWebFuzzRoutes[rng() % kWebFuzzRoutes.size()]);
+        if (route.find("..") != std::string::npos || route.find("%2e") != std::string::npos) {
+            EXPECT_NE(web::detail::serve_static_asset(opts, route).status, 200);
+        }
         web::detail::HttpRequest api_req;
-        api_req.method = std::string(kMethods[rng() % kMethods.size()]);
+        api_req.method = std::string(kWebFuzzMethods[rng() % kWebFuzzMethods.size()]);
         api_req.raw_target = route;
         api_req.path = route;
         api_req.headers["host"] = "127.0.0.1:8080";
@@ -305,21 +323,17 @@ std::string prepare_sigmf_seed_and_verify_nan_rejection(const std::filesystem::p
         .write(reinterpret_cast<const char*>(bad_iq.data()),
                static_cast<std::streamsize>(bad_iq.size() * sizeof(ComplexF)));
 
-    if (const auto loaded_nan = waveform::SigMfCodec::load(poison_stem); loaded_nan.has_value()) {
-        EXPECT_TRUE(dsp::all_finite_iq(loaded_nan->samples));
-    }
-    if (const auto imp_nan = waveform::SigMfCodec::import_raw(poison_stem + ".sigmf-data", 10e6); imp_nan.has_value()) {
-        EXPECT_TRUE(dsp::all_finite_iq(imp_nan->samples));
-    }
+    EXPECT_FALSE(waveform::SigMfCodec::load(poison_stem).has_value());
+    EXPECT_FALSE(waveform::SigMfCodec::import_raw(poison_stem + ".sigmf-data", 10e6).has_value());
     return seed_meta;
 }
 
 TEST(FuzzParsersAndCodecsTest, SigMfAndLinearCalCodecsEnforceFiniteBasebandInvariants) {
-    const auto tmp = unique_temp_path("astrolabe_fuzz_sigmf_cal");
-    std::filesystem::create_directories(tmp);
+    const ScopedTempPath tmp("astrolabe_fuzz_sigmf_cal");
+    std::filesystem::create_directories(tmp.path());
     std::mt19937_64 rng(fuzz_seed() ^ 0xD1B54A32D192ED03ULL);
     const std::size_t iters = fuzz_iters(600);
-    const std::string seed_meta = prepare_sigmf_seed_and_verify_nan_rejection(tmp);
+    const std::string seed_meta = prepare_sigmf_seed_and_verify_nan_rejection(tmp.path());
 
     hal::LinearIqCalState cal_seed;
     cal_seed.freq_ppm = 1.25;
@@ -328,7 +342,7 @@ TEST(FuzzParsersAndCodecsTest, SigMfAndLinearCalCodecsEnforceFiniteBasebandInvar
                                    .gain_db = 30.0, .reference_value = -10.0, .measured_value = -12.5});
     const std::string seed_blob = hal::serialize_linear_iq_cal_state(cal_seed);
 
-    const auto fuzz_stem = (tmp / "fuzz").string();
+    const auto fuzz_stem = (tmp.path() / "fuzz").string();
     for (std::size_t i = 0; i < iters; ++i) {
         const std::string f_meta = (i % 4 == 0) ? random_bytes(rng, 256) : mutate_string(rng, seed_meta);
         const std::string f_data = random_bytes(rng, 320);
@@ -353,8 +367,6 @@ TEST(FuzzParsersAndCodecsTest, SigMfAndLinearCalCodecsEnforceFiniteBasebandInvar
             EXPECT_TRUE(hal::parse_linear_iq_cal_state(hal::serialize_linear_iq_cal_state(*st)).has_value());
         }
     }
-    std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
 }
 
 } // namespace

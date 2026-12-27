@@ -85,12 +85,21 @@ constexpr std::array<HostStringFlagDesc, 7> kStringFlags{{
     if (auto r = claim(opts.hislip_port, "--hislip-port"); !r) return r;
     if (auto r = claim(opts.web_port, "--web-port"); !r) return r;
     if (opts.inst_ports_explicit) {
+        const std::string_view trimmed_arg = trim_view(opts.inst_ports_arg);
+        if (trimmed_arg.empty() || trimmed_arg.front() == ',' || trimmed_arg.back() == ',') {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Empty or malformed entry in --inst-ports: '" + opts.inst_ports_arg +
+                                  "'");
+        }
         std::istringstream iss(opts.inst_ports_arg);
         std::string item;
         std::size_t idx = 0;
         while (std::getline(iss, item, ',')) {
             item = trim(item);
-            if (item.empty()) continue;
+            if (item.empty()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "Empty entry in --inst-ports: '" + opts.inst_ports_arg + "'");
+            }
             ++idx;
             const auto colon = item.find(':');
             const std::string port_str = (colon == std::string::npos) ? item : item.substr(0, colon);
@@ -274,6 +283,11 @@ Result<HostCliOptions> parse_host_cli_args(int argc, char** argv) {
 
 Result<std::vector<InstPortSpec>> parse_inst_ports_arg(const std::string& spec,
                                                        std::size_t num_rx_channels) {
+    const std::string_view trimmed_spec = trim_view(spec);
+    if (trimmed_spec.empty() || trimmed_spec.front() == ',' || trimmed_spec.back() == ',') {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Empty or malformed entry in --inst-ports: '" + spec + "'");
+    }
     std::vector<InstPortSpec> out;
     std::vector<bool> global_used(num_rx_channels, false);
     std::istringstream iss(spec);
@@ -282,7 +296,10 @@ Result<std::vector<InstPortSpec>> parse_inst_ports_arg(const std::string& spec,
 
     while (std::getline(iss, item, ',')) {
         item = trim(item);
-        if (item.empty()) continue;
+        if (item.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Empty entry in --inst-ports: '" + spec + "'");
+        }
         ++idx;
         auto entry = parse_single_inst_port_entry(item, idx, num_rx_channels, global_used);
         if (!entry) return std::unexpected(entry.error());

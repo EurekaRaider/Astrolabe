@@ -277,8 +277,11 @@ bool ManagedTcpListener::try_spawn_session(std::intptr_t client_fd) {
                 auto sess = std::make_shared<ClientSession>();
                 sess->fd = client_fd;
                 sess->worker = std::thread([this, sess, client_fd]() {
-                    if (handler_) {
-                        handler_(client_fd, running_);
+                    try {
+                        if (handler_) {
+                            handler_(client_fd, running_);
+                        }
+                    } catch (...) {
                     }
                     std::intptr_t to_close = -1;
                     {

@@ -164,6 +164,11 @@ bool decode_argument_token(const SplitSegment& seg,
         err_out = "Unquoted SCPI parameter contains unexpected quote character";
         return false;
     }
+    if (seg.protected_tail_end > 0) {
+        block_err_out = true;
+        err_out = "Binary block cannot be embedded inside an unquoted SCPI parameter";
+        return false;
+    }
     out_arg = seg.text;
     return true;
 }
@@ -287,12 +292,20 @@ ScpiCommand parse_single_segment(const SplitSegment& part, bool trailing_untermi
 
 std::vector<ScpiCommand> ScpiParser::parse_line(std::string_view line) {
     std::vector<ScpiCommand> commands;
+    if (trim_view(line).empty()) {
+        return commands;
+    }
     bool line_unterminated = false;
     const auto parts = split_preserving_quotes_and_blocks(
-        line, ';', /*keep_empty_segments=*/false, &line_unterminated);
+        line, ';', /*keep_empty_segments=*/true, &line_unterminated);
 
     for (std::size_t p_idx = 0; p_idx < parts.size(); ++p_idx) {
         if (parts[p_idx].text.empty() && !parts[p_idx].malformed_block) {
+            ScpiCommand bad;
+            bad.syntax_error = true;
+            bad.error_detail = "Empty SCPI compound command unit";
+            bad.header_nodes.emplace_back("<INVALID>");
+            commands.push_back(std::move(bad));
             continue;
         }
         const bool is_last = (p_idx + 1 == parts.size());

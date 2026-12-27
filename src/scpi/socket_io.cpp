@@ -277,6 +277,7 @@ bool send_exact_bytes(std::intptr_t fd, const void* src, std::size_t len_bytes) 
     const auto deadline = std::chrono::steady_clock::now() + kMaxSendDuration;
 
     while (sent_bytes < len_bytes) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
         const std::size_t rem_bytes = len_bytes - sent_bytes;
 #ifdef _WIN32
         const int chunk_bytes = static_cast<int>(std::min<std::size_t>(

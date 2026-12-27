@@ -3,6 +3,7 @@
 #include <astrolabe/scpi/visa_transport.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -50,15 +51,30 @@ private:
     [[nodiscard]] bool wait_for_lock_access(std::uint16_t sid,
                                             std::intptr_t client_fd,
                                             std::uint64_t arrival_epoch,
-                                            const SessionState& sess,
+                                            SessionState& sess,
                                             const std::atomic<bool>& running,
-                                            bool& cleared_out);
+                                            bool& cleared_out,
+                                            bool& in_flight_acquired_out);
     [[nodiscard]] std::uint8_t handle_lock_request(std::uint16_t sid,
+                                                   std::intptr_t client_fd,
                                                    std::uint8_t ctrl,
                                                    std::uint32_t timeout_ms,
                                                    const std::string& key,
                                                    const SessionState& sess,
                                                    const std::atomic<bool>& running);
+
+    void on_srq(std::string_view inst_id, std::uint8_t stb);
+    [[nodiscard]] static bool send_async_frame(SessionState& sess,
+                                               std::uint8_t msg_type,
+                                               std::uint8_t ctrl,
+                                               std::uint32_t param,
+                                               const void* payload = nullptr,
+                                               std::uint64_t len = 0) noexcept;
+    static void reject_client_socket(std::intptr_t client_fd,
+                                     ChannelRole role,
+                                     const std::shared_ptr<SessionState>& sess,
+                                     std::uint8_t msg_type,
+                                     std::uint8_t ctrl_code) noexcept;
 
     [[nodiscard]] bool try_append_pending_data_locked(SessionState& sess, std::string_view chunk);
     void clear_pending_data_locked(SessionState& sess) noexcept;
@@ -83,13 +99,35 @@ private:
                                                 std::uint16_t bound_sid,
                                                 SessionState& sess,
                                                 const std::atomic<bool>& running);
+    [[nodiscard]] bool handle_async_device_clear_msg(std::uint16_t bound_sid, SessionState& sess);
+    [[nodiscard]] bool can_continue_after_header_timeout(
+        bool initialized,
+        bool unpaired_idle_sync,
+        const std::shared_ptr<SessionState>& sess,
+        const std::atomic<bool>& running,
+        std::chrono::steady_clock::time_point& last_activity) const noexcept;
+    [[nodiscard]] bool process_client_header(std::intptr_t client_fd,
+                                             const std::uint8_t* hdr,
+                                             bool initialized,
+                                             std::chrono::steady_clock::time_point hs_deadline,
+                                             ChannelRole& role,
+                                             std::uint16_t& bound_sid,
+                                             std::shared_ptr<SessionState>& sess,
+                                             const std::atomic<bool>& running);
     [[nodiscard]] bool handle_sync_data_msg(std::intptr_t client_fd,
                                             std::uint8_t msg_type,
+                                            std::uint8_t ctrl,
                                             std::uint32_t param,
                                             const std::string& payload,
                                             std::uint16_t bound_sid,
                                             SessionState& sess,
                                             const std::atomic<bool>& running);
+    [[nodiscard]] bool execute_sync_data_end(std::intptr_t client_fd,
+                                             std::uint32_t param,
+                                             const std::string& payload,
+                                             std::uint16_t bound_sid,
+                                             std::uint64_t arrival_epoch,
+                                             SessionState& sess);
     [[nodiscard]] bool dispatch_client_frame(std::intptr_t client_fd,
                                              std::uint8_t msg_type,
                                              std::uint8_t ctrl,
@@ -114,6 +152,7 @@ private:
     std::uint32_t exclusive_lock_depth_{0};
     std::string shared_lock_key_;
     std::unordered_map<std::uint16_t, std::uint32_t> shared_lock_holders_;
+    std::uint64_t srq_listener_id_{0};
     std::unique_ptr<detail::ManagedTcpListener> listener_;
 };
 

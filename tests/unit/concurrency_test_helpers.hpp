@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -48,6 +49,17 @@ inline TestSock connect_loopback(std::uint16_t port) {
 #endif
         return kInvalidSock;
     }
+#ifdef _WIN32
+    DWORD tv_ms = 5000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+#else
+    timeval tv{};
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
     return fd;
 }
 
@@ -60,20 +72,26 @@ inline void close_fd(TestSock fd) {
 #endif
 }
 
-inline std::string tcp_query(TestSock fd, const std::string& cmd) {
-    const std::string wire = cmd + "\n";
+inline bool send_all(TestSock fd, const void* data, std::size_t len) {
+    const auto* bytes = static_cast<const char*>(data);
     std::size_t sent = 0;
-    while (sent < wire.size()) {
-        const auto n = ::send(fd, wire.data() + sent,
+    while (sent < len) {
+        const auto n = ::send(fd, bytes + sent,
 #ifdef _WIN32
-                              static_cast<int>(wire.size() - sent),
+                              static_cast<int>(len - sent),
 #else
-                              wire.size() - sent,
+                              len - sent,
 #endif
                               0);
-        if (n <= 0) return "";
+        if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);
     }
+    return true;
+}
+
+inline std::string tcp_query(TestSock fd, const std::string& cmd) {
+    const std::string wire = cmd + "\n";
+    if (!send_all(fd, wire.data(), wire.size())) return "";
     std::string out;
     char ch = 0;
     while (true) {
@@ -99,22 +117,8 @@ inline bool send_hislip(TestSock fd, std::uint8_t msg_type, std::uint8_t ctrl,
     for (int i = 0; i < 8; ++i) {
         hdr[8 + i] = static_cast<std::uint8_t>((plen >> (56 - 8 * i)) & 0xFFu);
     }
-    if (::send(fd, reinterpret_cast<const char*>(hdr.data()), 16, 0) != 16) {
-        return false;
-    }
-    if (!payload.empty()) {
-        const auto sent_n = ::send(fd, payload.data(),
-#ifdef _WIN32
-                                   static_cast<int>(payload.size()),
-#else
-                                   payload.size(),
-#endif
-                                   0);
-        if (sent_n <= 0 || static_cast<std::size_t>(sent_n) != payload.size()) {
-            return false;
-        }
-    }
-    return true;
+    if (!send_all(fd, hdr.data(), hdr.size())) return false;
+    return payload.empty() || send_all(fd, payload.data(), payload.size());
 }
 
 inline bool recv_hislip(TestSock fd,

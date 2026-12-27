@@ -17,8 +17,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,14 +32,22 @@ void verify_urgent_vsg_stop_during_vsa(astrolabe::HostEngine& engine,
     (void)router.execute_line("VSG:PLAY:STAT ON");
     EXPECT_EQ(router.execute_line("VSG:PLAY:STAT?"), std::optional<std::string>("1"));
     (void)router.execute_line("VSA:CAPT:COUN 6");
-    std::atomic<bool> vsa_started{false};
+    std::mutex start_mu;
+    std::condition_variable start_cv;
+    bool vsa_started = false;
     std::thread vsa_worker([&]() {
-        vsa_started.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(start_mu);
+            vsa_started = true;
+        }
+        start_cv.notify_one();
         (void)router.execute_line("GPRF:INIT");
     });
-    while (!vsa_started.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+    {
+        std::unique_lock<std::mutex> lock(start_mu);
+        start_cv.wait(lock, [&]() { return vsa_started; });
     }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
     const auto t0 = std::chrono::steady_clock::now();
     (void)router.execute_line("VSG:PLAY:STAT OFF");
     const auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -100,9 +110,9 @@ void run_six_thread_engine_hammer(astrolabe::scpi::ScpiRouter& router, const std
 
 TEST(ConcurrencyAndVsgRaceTest, VsgLoopStopAndEngineConcurrency) {
     namespace fs = std::filesystem;
-    const auto tmp_dir = astrolabe::test::unique_temp_path("astrolabe_race_test");
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_race_test");
+    const auto& tmp_dir = tmp_guard.path();
     std::error_code ec;
-    fs::remove_all(tmp_dir, ec);
     fs::create_directories(tmp_dir, ec);
 
     const auto wf_stem = (tmp_dir / "loop_wifi").string();
@@ -133,7 +143,6 @@ TEST(ConcurrencyAndVsgRaceTest, VsgLoopStopAndEngineConcurrency) {
     EXPECT_FALSE(engine.vsg_config().playing);
     EXPECT_EQ(router.execute_line("VSG:PLAY:STAT?"), std::optional<std::string>("0"));
     (void)astrolabe::AsyncLogger::global().set_enabled(false);
-    fs::remove_all(tmp_dir, ec);
 }
 
 void verify_scpi_read_only_and_strict_bools(astrolabe::HostEngine& engine,
@@ -163,10 +172,8 @@ void verify_scpi_read_only_and_strict_bools(astrolabe::HostEngine& engine,
 }
 
 TEST(ConcurrencyAndVsgRaceTest, ScpiSafetyAndAtomicPatch) {
-    namespace fs = std::filesystem;
-    const auto db_path = astrolabe::test::unique_temp_path("astrolabe_phase1_scpi_safety.db");
-    std::error_code ec;
-    fs::remove(db_path, ec);
+    const astrolabe::test::ScopedTempPath db_guard("astrolabe_phase1_scpi_safety.db");
+    const auto& db_path = db_guard.path();
 
     auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
         astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-P1");
@@ -209,7 +216,6 @@ TEST(ConcurrencyAndVsgRaceTest, ScpiSafetyAndAtomicPatch) {
     const auto final_cfg = engine.vsa_config();
     EXPECT_LT(std::abs(final_cfg.center_freq_hz - 5.18e9), 1.0);
     EXPECT_LT(std::abs(final_cfg.ref_level_dbm - (-12.5)), 1e-6);
-    fs::remove(db_path, ec);
 }
 
 TEST(ConcurrencyAndVsgRaceTest, MultithreadedFftBackendStress) {
@@ -241,10 +247,7 @@ TEST(ConcurrencyAndVsgRaceTest, MultithreadedFftBackendStress) {
 }
 
 TEST(ConcurrencyAndVsgRaceTest, AsyncLoggerClockCallbackNoDeadlock) {
-    namespace fs = std::filesystem;
-    const auto log_dir = astrolabe::test::unique_temp_path("astrolabe_clock_reentry");
-    std::error_code ec;
-    fs::remove_all(log_dir, ec);
+    const astrolabe::test::ScopedTempPath log_dir("astrolabe_clock_reentry");
 
     astrolabe::AsyncLogger* logger_ptr = nullptr;
     std::atomic<int> clock_calls{0};
@@ -265,7 +268,171 @@ TEST(ConcurrencyAndVsgRaceTest, AsyncLoggerClockCallbackNoDeadlock) {
     EXPECT_GE(clock_calls.load(), 2);
     EXPECT_EQ(logger.stats().written_count, 2u);
     EXPECT_TRUE(logger.set_enabled(false).has_value());
-    fs::remove_all(log_dir, ec);
+}
+
+TEST(ConcurrencyAndVsgRaceTest, VsgStartStopRaceAndFailedPlayPreservesCalCw) {
+    const astrolabe::test::ScopedTempPath db("astrolabe_vsg_start_stop_race.db");
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-VSGRACE");
+    dev->set_tx_loopback(true);
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db.string());
+    ASSERT_TRUE(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store, 2);
+    ASSERT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    ASSERT_TRUE(engine.initialize().has_value());
+    astrolabe::scpi::ScpiRouter router(engine);
+
+    // 1. Failed VSG:PLAY ON,BOGUS must NOT clear active CAL:VSG:CW state!
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :CAL:VSG:CW ON,250e3");
+    ASSERT_EQ(*router.execute_line("CAL:VSG:CW?"), "1");
+    (void)router.execute_line("VSG:PLAY:STAT ON,BOGUS_STD");
+    EXPECT_EQ(*router.execute_line("CAL:VSG:CW?"), "1");
+    EXPECT_TRUE(engine.device().is_tx_active());
+    (void)router.execute_line("CAL:VSG:CW OFF");
+
+    // 2. Concurrent Start/FailStart/Stop/EmergencyStop storm on GLOBAL + INST1 must keep
+    //    both SCPI/HostEngine metadata and HW TX state strictly consistent (no split-brain).
+    ASSERT_TRUE(router.register_inst({"INST1", {1}, 0}).has_value());
+    std::atomic<bool> go{false};
+    std::vector<std::thread> workers;
+    for (int w = 0; w < 4; ++w) {
+        workers.emplace_back([&, w]() {
+            while (!go.load(std::memory_order_acquire)) {}
+            for (int i = 0; i < 20; ++i) {
+                const int op = (w + i) % 4;
+                if (op == 0) (void)router.execute_line("VSG:PLAY:STAT ON,GPRF");
+                else if (op == 1) (void)router.execute_line("VSG:PLAY:STAT ON,BOGUS_STD");
+                else if (op == 2) (void)router.execute_line("VSG:PLAY:STAT OFF");
+                else (void)router.emergency_stop_all_rf();
+                (void)router.execute_line((i & 1) ? "VSG:PLAY:STAT ON,GPRF" : "VSG:PLAY:STAT OFF",
+                                          "INST1");
+            }
+        });
+    }
+    go.store(true, std::memory_order_release);
+    for (auto& th : workers) th.join();
+    const auto g_snap = router.snapshot_inst("GLOBAL");
+    ASSERT_TRUE(g_snap.has_value());
+    EXPECT_EQ(g_snap->vsg_cfg.playing, g_snap->tx_active);
+    const auto i1_snap = router.snapshot_inst("INST1");
+    ASSERT_TRUE(i1_snap.has_value());
+    const std::size_t ch1 = 1;
+    EXPECT_EQ(i1_snap->vsg_cfg.playing, i1_snap->tx_active);
+    EXPECT_EQ(i1_snap->tx_active,
+              engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    EXPECT_EQ(engine.device().is_tx_active(), g_snap->tx_active || i1_snap->tx_active);
+    EXPECT_TRUE(router.emergency_stop_all_rf().has_value());
+    EXPECT_FALSE(engine.vsg_config().playing);
+    EXPECT_FALSE(engine.device().is_tx_active());
+}
+
+TEST(ConcurrencyAndVsgRaceTest, MultiInstGlobalIsolationAndFailedOverdriveNeverKillsSiblingTx) {
+    const astrolabe::test::ScopedTempPath db("astrolabe_multi_inst_vsg_iso.db");
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-ISO");
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db.string());
+    ASSERT_TRUE(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store, 2);
+    ASSERT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    ASSERT_TRUE(engine.initialize().has_value());
+    astrolabe::scpi::ScpiRouter router(engine);
+    ASSERT_TRUE(router.register_inst({"INST1", {1}, 0}).has_value());
+
+    const std::size_t ch0 = 0, ch1 = 1;
+    // 1. INST1 ON with GLOBAL stopped: GLOBAL must report playing=false & tx_active=false.
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :VSG:PLAY:STAT ON,GPRF", "INST1");
+    auto g_snap = router.snapshot_inst("GLOBAL");
+    ASSERT_TRUE(g_snap.has_value());
+    EXPECT_FALSE(g_snap->vsg_cfg.playing);
+    EXPECT_FALSE(g_snap->tx_active);
+    // 2. Failed GLOBAL overdrive start on explicit ch0 must NOT flip GLOBAL playing=true or kill INST1.
+    (void)router.execute_line("VSG:CHAN 0; :VSG:POW 35; :VSG:PLAY:STAT ON,GPRF", "GLOBAL");
+    g_snap = router.snapshot_inst("GLOBAL");
+    EXPECT_FALSE(g_snap->vsg_cfg.playing);
+    EXPECT_FALSE(g_snap->tx_active);
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    // Subsequent GLOBAL setter must NOT disturb INST1 or spontaneously start ch0.
+    (void)router.execute_line("VSG:POW -15", "GLOBAL");
+    EXPECT_FALSE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch0, 1)));
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    // 3. Explicit GLOBAL ch0 ON then OFF clears GLOBAL playing while preserving INST1 ch1.
+    (void)router.execute_line("VSG:PLAY:STAT ON,GPRF", "GLOBAL");
+    EXPECT_TRUE(router.snapshot_inst("GLOBAL")->vsg_cfg.playing);
+    (void)router.execute_line("VSG:PLAY:STAT OFF", "GLOBAL");
+    g_snap = router.snapshot_inst("GLOBAL");
+    EXPECT_FALSE(g_snap->vsg_cfg.playing);
+    EXPECT_FALSE(g_snap->tx_active);
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    // 4. Device-wide GLOBAL OFF (non-explicit) clears INST1 metadata and halts all RF cleanly.
+    ASSERT_TRUE(router.register_inst({"GLOBAL", {}, 0}).has_value());
+    (void)router.execute_line("VSG:PLAY:STAT OFF", "GLOBAL");
+    const auto i1_snap = router.snapshot_inst("INST1");
+    EXPECT_FALSE(i1_snap->vsg_cfg.playing);
+    EXPECT_FALSE(i1_snap->tx_active);
+    EXPECT_FALSE(engine.device().is_tx_active());
+}
+
+TEST(ConcurrencyAndVsgRaceTest, RegisterNewInstSharedChannelTakeoverGlobalOverdriveAndParamCtlChars) {
+    const astrolabe::test::ScopedTempPath db("astrolabe_router_tx_ownership.db");
+    auto dev = std::make_unique<astrolabe::hal::VirtualRfDevice>(
+        astrolabe::hal::VirtualUsrpProfile::X410, "SIM-X410-OWN");
+    auto store = std::make_shared<astrolabe::SqliteCalibrationStore>(db.string());
+    ASSERT_TRUE(store->initialize().has_value());
+    astrolabe::HostEngine engine(std::move(dev), store, 2);
+    ASSERT_TRUE(engine.standards().register_module(astrolabe::standards::create_gprf_module()).has_value());
+    ASSERT_TRUE(engine.initialize().has_value());
+    astrolabe::scpi::ScpiRouter router(engine);
+
+    const std::size_t ch0 = 0, ch1 = 1;
+    // 1. Registering brand-new INST2 on ch1 must NOT stop active TX on ch0.
+    ASSERT_TRUE(router.register_inst({"INST1", {0}, 0}).has_value());
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :VSG:PLAY:STAT ON,GPRF", "INST1");
+    ASSERT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch0, 1)));
+    ASSERT_TRUE(router.register_inst({"INST2", {1}, 0}).has_value());
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch0, 1)));
+    EXPECT_TRUE(router.snapshot_inst("INST1")->tx_active);
+
+    // 2. GLOBAL CW on ch0 -> INST1 OFF then ON on ch0 must clear GLOBAL CW & tx_active (no split-brain).
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :CAL:VSG:CW ON", "GLOBAL");
+    EXPECT_EQ(*router.execute_line("CAL:VSG:CW?", "GLOBAL"), "1");
+    (void)router.execute_line("VSG:PLAY:STAT OFF", "INST1");
+    (void)router.execute_line("VSG:FREQ 2.412e9; :VSG:POW -10; :VSG:PLAY:STAT ON,GPRF", "INST1");
+    const auto g_snap = router.snapshot_inst("GLOBAL");
+    ASSERT_TRUE(g_snap.has_value());
+    EXPECT_FALSE(g_snap->vsg_cfg.playing);
+    EXPECT_FALSE(g_snap->tx_active);
+    EXPECT_FALSE(g_snap->cal_vsg_cw_active);
+    EXPECT_EQ(*router.execute_line("CAL:VSG:CW?", "GLOBAL"), "0");
+    // Patching GLOBAL power must not clobber INST1's active ch0 transmission.
+    (void)router.execute_line("VSG:POW -20", "GLOBAL");
+    EXPECT_TRUE(router.snapshot_inst("INST1")->tx_active);
+    EXPECT_FALSE(router.snapshot_inst("GLOBAL")->tx_active);
+
+    // 3. GLOBAL overdrive retune on ch0 must NOT kill sibling INST2 transmitting on ch1.
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :VSG:PLAY:STAT ON,GPRF", "INST2");
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -15; :VSG:PLAY:STAT ON,GPRF", "GLOBAL");
+    (void)router.execute_line("VSG:POW 35", "GLOBAL");
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    EXPECT_TRUE(router.snapshot_inst("INST2")->tx_active);
+
+    // 4. set_inst_standard_params rejects ASCII control characters.
+    EXPECT_FALSE(router.set_inst_standard_params("GLOBAL", "GPRF", {{"mode", "CW\r\nBAD"}}, false).has_value());
+
+    // 5. Deterministic rejected VSG:CHAN retune into high-loss ch1 must NOT kill INST2 on ch1.
+    (void)router.emergency_stop_all_rf();
+    (void)router.execute_line("*CLS", "GLOBAL");
+    (void)router.execute_line("ROUT:VSG2:LOSS:TABL 5.18e9,30.0");
+    (void)router.execute_line("VSG:FREQ 5.18e9; :VSG:POW -25; :VSG:PLAY:STAT ON,GPRF", "INST2");
+    (void)router.execute_line("VSG:CHAN 0; :VSG:FREQ 5.18e9; :VSG:POW 5; :VSG:PLAY:STAT ON,GPRF", "GLOBAL");
+    ASSERT_TRUE(router.snapshot_inst("GLOBAL")->tx_active &&
+                engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch0, 1)));
+    (void)router.execute_line("VSG:CHAN 1", "GLOBAL");
+    EXPECT_TRUE(router.has_errors("GLOBAL"));
+    EXPECT_FALSE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch0, 1)));
+    EXPECT_TRUE(engine.device().is_tx_active_on_channels(std::span<const std::size_t>(&ch1, 1)));
+    EXPECT_TRUE(router.snapshot_inst("INST2")->tx_active);
+    EXPECT_FALSE(router.snapshot_inst("GLOBAL")->tx_active || engine.vsg_config_snapshot().playing);
+    (void)router.emergency_stop_all_rf();
 }
 
 } // namespace

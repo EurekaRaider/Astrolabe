@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <optional>
@@ -19,6 +20,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -295,6 +297,13 @@ int run_import_raw(const WavegenOptions& opts) {
         }
     }
     if (!plugins_dir.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(plugins_dir, ec) || ec ||
+            !std::filesystem::is_directory(plugins_dir, ec) || ec) {
+            return astrolabe::make_error(
+                astrolabe::ErrorCode::PluginLoadError,
+                "Explicit --plugins-dir does not exist or is not a directory: " + plugins_dir);
+        }
         if (auto count = reg.load_external_plugins_from_dir(plugins_dir); !count) {
             return std::unexpected(count.error());
         }
@@ -353,7 +362,12 @@ int main(int argc, char** argv) {
     if (!opts.import_raw_path.empty()) {
         return run_import_raw(opts);
     }
-    if (opts.standard.empty() || opts.out_stem.empty()) {
+    if (opts.standard.empty()) {
+        print_usage();
+        return 1;
+    }
+    if (opts.out_stem.empty()) {
+        std::cerr << "--standard requires --out <stem>\n";
         print_usage();
         return 1;
     }
