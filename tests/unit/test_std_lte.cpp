@@ -8,10 +8,12 @@
 #include <astrolabe/standards/3gpp/sequences.hpp>
 #include <astrolabe/standards/lte/lte_module.hpp>
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -316,6 +318,97 @@ TEST(LteWave3StandardsTest, PucchFormat3CellCyclicShiftAndFormat1OccOrthogonalit
     ASSERT_TRUE(mismatch_f1.has_value());
     EXPECT_FALSE(mismatch_f1->pass);
     EXPECT_EQ(ASTROLABE_EXPECT_METRIC(mismatch_f1, "UCI_PASS"), 0.0);
+}
+
+TEST(LteRemediationTest, MultiRootPrachAndConfigBounds) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    for (const auto& pm : std::vector<ParameterMap>{
+             {{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "0"}, {"prach_ncs", "26"}, {"prach_idx", "35"}},
+             {{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "4"}, {"prach_ncs", "13"}, {"prach_idx", "17"}},
+             {{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "4"}, {"prach_ncs", "0"}, {"prach_idx", "5"}}}) {
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_lte_burst(*wf, -10.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "DETECTED_PREAMBLE_IDX"), std::stod(pm.at("prach_idx")));
+    }
+
+    EXPECT_FALSE(gen->generate({{"bw", "20"}, {"rb_start", "18446744073709551615"}, {"rb_num", "10"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "4"}, {"prach_root", "138"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "4"}, {"prach_ncs", "139"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"prach_fmt", "0"}, {"prach_ncs", "839"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"bw", "20"}, {"tbs", "200000"}}).has_value());
+    EXPECT_TRUE(resolve_lte_config({{"bw", "20"}, {"tbs", "12000"}}).has_value());
+}
+
+TEST(LteRemediationTest, PucchSlotMirroringF3Rm32AndTbccGuards) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    for (const char* bits : {"2", "15", "22"}) {
+        const ParameterMap pm{{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "3"}, {"uci_bits", bits},
+                              {"cell_id", "17"}, {"subframe", "3"}, {"pucch_occ_idx", "2"}};
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_lte_burst(*wf, -10.0, 1950e6, 120.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "UCI_PASS"), 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.5);
+    }
+
+    // TS 36.211 §5.4.3 slot-boundary PRB mirroring: rb_start=0 -> slot 0 uses PRB 0, slot 1 uses PRB 99
+    auto wf_f2 = gen->generate({{"ch", "PUCCH"}, {"bw", "20"}, {"pucch_fmt", "2"}, {"rb_start", "0"}});
+    ASSERT_TRUE(wf_f2.has_value());
+    auto fft = dsp::create_default_fft_backend();
+    const auto gspec = make_lte_slot_grid({20.0, 100, 2048}, false, true);
+    auto grid = threegpp::demodulate_slot_grid(gspec, wf_f2->samples, 0, 0, *fft);
+    ASSERT_TRUE(grid.has_value());
+    const auto p0 = threegpp::build_rb_power_profile(*grid, 0, 1, 15.0, std::array<std::size_t, 1>{{1}});
+    const auto p1 = threegpp::build_rb_power_profile(*grid, 99, 1, 15.0, std::array<std::size_t, 1>{{8}});
+    EXPECT_NEAR(p0.rb_power_dbc[0], 0.0f, 0.2f);
+    EXPECT_LT(p0.rb_power_dbc[99], -40.0f);
+    EXPECT_NEAR(p1.rb_power_dbc[99], 0.0f, 0.2f);
+    EXPECT_LT(p1.rb_power_dbc[0], -40.0f);
+
+    std::vector<float> nan_llrs(60, 1.0f);
+    nan_llrs[4] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(lte_tbcc_deratematch_decode(nan_llrs, 20).has_value());
+}
+
+TEST(LteRemediationTest, EtmOccupiedBwClassCSemAndEarlyOnsetSrs) {
+    auto mod = create_lte_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    for (const char* etm : {"ETM_3.2", "ETM_3.3"}) {
+        auto wf = gen->generate({{"preset", etm}});
+        ASSERT_TRUE(wf.has_value());
+        EXPECT_NEAR(wf->occupied_bw_hz, 18.0e6, 1.0);
+    }
+    const auto segs_40 = build_lte_sem_segments(40.0);
+    ASSERT_FALSE(segs_40.empty());
+    EXPECT_GT(segs_40.back().stop_offset_hz, 20.0e6);
+    VsaConfig vsa{};
+    const auto sc_2cc = mod->signal_characteristics(
+        vsa, {{"ca", "2CC"}, {"cc0.bw", "20"}, {"cc1.bw", "20"}});
+    EXPECT_GT(sc_2cc.occupied_bw_hz, 36.0e6);
+
+    const ParameterMap srs_pm{{"ch", "SRS"}, {"bw", "20"}, {"rb_start", "0"}, {"rb_num", "100"}};
+    auto wf_srs = gen->generate(srs_pm);
+    ASSERT_TRUE(wf_srs.has_value());
+    auto burst = make_lte_burst(*wf_srs, -10.0);
+    burst.samples.erase(burst.samples.begin(), burst.samples.begin() + 28000);
+    burst.meta.samples_per_channel = burst.samples.size();
+    auto res = demod->analyze(burst, srs_pm);
+    ASSERT_TRUE(res.has_value()) << res.error().message;
+    EXPECT_TRUE(res->pass);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.0);
 }
 
 } // namespace

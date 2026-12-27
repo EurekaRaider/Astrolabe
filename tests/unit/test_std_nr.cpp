@@ -11,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -156,10 +157,7 @@ TEST(NrLdpcValidationTest, RejectsInvalidSizesAndFailsCorruptedCodeword) {
 
 TEST(NrPhyContractTest, PucchFormat0NoiseRejectionAmplitudeStepAndShortPolarF2) {
     auto mod = create_nr_module();
-    auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
-
-    // P3a: 200 independent pure thermal noise captures must produce ZERO false passes on PUCCH F0!
     for (int uci_b : {1, 2}) {
         const ParameterMap p0{{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
                               {"pucch_fmt", "0"}, {"uci_bits", std::to_string(uci_b)}};
@@ -167,13 +165,9 @@ TEST(NrPhyContractTest, PucchFormat0NoiseRejectionAmplitudeStepAndShortPolarF2) 
             std::mt19937 rng(0x9000u + seed + static_cast<std::uint32_t>(uci_b * 1000));
             std::normal_distribution<float> gauss(0.0f, 0.01f);
             CalibratedIqBurst noise;
-            noise.meta.center_freq_hz = 3500e6;
-            noise.meta.sample_rate_hz = 30.72e6;
-            noise.meta.num_channels = 1;
-            noise.meta.samples_per_channel = 32000;
+            noise.meta = {.center_freq_hz = 3500e6, .sample_rate_hz = 30.72e6, .num_channels = 1, .samples_per_channel = 32000};
             noise.samples.resize(32000);
             for (auto& s : noise.samples) s = ComplexF{gauss(rng), gauss(rng)};
-
             auto r = demod->analyze(noise, p0);
             if (r.has_value()) {
                 EXPECT_FALSE(r->pass) << "False pass on thermal noise seed=" << seed;
@@ -187,39 +181,26 @@ TEST(NrPhyContractTest, PucchFormat0AmplitudeStepAndShortPolarF2) {
     auto mod = create_nr_module();
     auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
+    const ParameterMap p0{{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"}, {"pucch_fmt", "0"}, {"uci_bits", "2"}};
+    auto wf = gen->generate(p0);
+    ASSERT_TRUE(wf.has_value());
+    auto burst = make_burst(*wf, -10.0);
+    // TS 38.211 §6.3.2.3.1: both symbols 12 & 13 carry UCI; a +6 dB (2x) step on symbol 13
+    // yields exact joint LS-fit EVM = (2 - 1) / (2 + 1) = 33.33% > 17.5% limit.
+    for (std::size_t i = burst.samples.size() - 1096; i < burst.samples.size(); ++i) burst.samples[i] *= 2.0f;
+    auto r0 = demod->analyze(burst, p0);
+    ASSERT_TRUE(r0.has_value());
+    EXPECT_FALSE(r0->pass);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r0, "EVM_RMS_PCT"), 33.33, 1.5);
 
-    // P3b: +3 dB amplitude step on symbol 13 of PUCCH F0 must report ~41.4% EVM (NOT 0.0%!) and FAIL
-    {
-        const ParameterMap p0{{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
-                              {"pucch_fmt", "0"}, {"uci_bits", "2"}};
-        auto wf = gen->generate(p0);
-        ASSERT_TRUE(wf.has_value());
-        auto burst = make_burst(*wf, -10.0);
-        // Symbol 13 occupies the final (72 + 1024) = 1096 samples of the 15360-sample 30kHz slot
-        const std::size_t sym13_start = burst.samples.size() - 1096;
-        const float gain_3db = std::sqrt(2.0f);
-        for (std::size_t i = sym13_start; i < burst.samples.size(); ++i) {
-            burst.samples[i] *= gain_3db;
-        }
-        auto r = demod->analyze(burst, p0);
-        ASSERT_TRUE(r.has_value());
-        EXPECT_FALSE(r->pass);
-        EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r, "EVM_RMS_PCT"), 41.42, 3.0);
-    }
-
-    // P4 end-to-end: PUCCH Format 2 with 1 RB and uci_bits=12 (K_tot=18, E=32 < N_mother=64)
-    {
-        const ParameterMap p2{{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
-                              {"rb_start", "0"}, {"rb_num", "1"}, {"pucch_fmt", "2"},
-                              {"uci_bits", "12"}};
-        auto wf = gen->generate(p2);
-        ASSERT_TRUE(wf.has_value());
-        auto r = demod->analyze(make_burst(*wf, -10.0), p2);
-        ASSERT_TRUE(r.has_value());
-        EXPECT_TRUE(r->pass);
-        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(r, "UCI_PASS"), 1.0);
-        EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r, "POWER_RMS"), -10.0, 0.15);
-    }
+    const ParameterMap p2{{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
+                          {"rb_start", "0"}, {"rb_num", "1"}, {"pucch_fmt", "2"}, {"uci_bits", "12"}};
+    auto wf2 = gen->generate(p2);
+    ASSERT_TRUE(wf2.has_value());
+    auto r2 = demod->analyze(make_burst(*wf2, -10.0), p2);
+    ASSERT_TRUE(r2.has_value());
+    EXPECT_TRUE(r2->pass && ASTROLABE_EXPECT_METRIC(r2, "UCI_PASS") == 1.0);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(r2, "POWER_RMS"), -10.0, 0.15);
 }
 
 TEST(NrPhyContractTest, SacredBasebandActivePowerAndNativeSpectrumOob) {
@@ -281,28 +262,22 @@ TEST(NrPhyContractTest, RejectsNanIqDownlinkVsaAndInvalidConfigs) {
     auto mod = create_nr_module();
     auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
-
-    // P1 & S5: NaN IQ, Downlink VSA, and invalid config flags rejected cleanly
-    {
-        auto wf = gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}, {"prach_fmt", "A1"}});
-        ASSERT_TRUE(wf.has_value());
-        auto b = make_burst(*wf, -10.0);
-        b.samples[10] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
-        EXPECT_FALSE(demod->analyze(b, {{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}}).has_value());
-        EXPECT_FALSE(demod->analyze(make_burst(*wf, -10.0), {{"preset", "DL_RMC_20M"}}).has_value());
-        EXPECT_FALSE(gen->generate({{"tp", "INVALID"}}).has_value());
-        EXPECT_FALSE(gen->generate({{"waveform", "INVALID"}}).has_value());
-        EXPECT_FALSE(gen->generate({{"dmrs_type_map", "Z"}}).has_value());
-        EXPECT_FALSE(gen->generate({{"pc", "PC99"}}).has_value());
-
-        VsaConfig vsa{};
-        const auto sc = mod->signal_characteristics(vsa, {{"preset", "UL_CP_256QAM"}});
-        EXPECT_GE(sc.min_required_snr_db, 30.0);
-        SpectrumTrace empty_tr;
-        auto m_empty = mod->evaluate_stitched_mask(empty_tr, 3500e6, {{"bw", "20"}, {"scs", "30"}});
-        ASSERT_TRUE(m_empty.has_value());
-        EXPECT_FALSE(m_empty->pass);
-    }
+    auto wf = gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}, {"prach_fmt", "A1"}});
+    ASSERT_TRUE(wf.has_value());
+    auto b = make_burst(*wf, -10.0);
+    b.samples[10] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
+    EXPECT_FALSE(demod->analyze(b, {{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}}).has_value());
+    EXPECT_FALSE(demod->analyze(make_burst(*wf, -10.0), {{"preset", "DL_RMC_20M"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"tp", "INVALID"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"waveform", "INVALID"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"dmrs_type_map", "Z"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"pc", "PC99"}}).has_value());
+    VsaConfig vsa{};
+    EXPECT_GE(mod->signal_characteristics(vsa, {{"preset", "UL_CP_256QAM"}}).min_required_snr_db, 30.0);
+    SpectrumTrace empty_tr;
+    auto m_empty = mod->evaluate_stitched_mask(empty_tr, 3500e6, {{"bw", "20"}, {"scs", "30"}});
+    ASSERT_TRUE(m_empty.has_value());
+    EXPECT_FALSE(m_empty->pass);
 }
 
 TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrierAggregation) {
@@ -315,13 +290,10 @@ TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrier
     ASSERT_TRUE(dl_wf.has_value()) << dl_wf.error().message;
     EXPECT_GT(dl_wf->samples.size(), 1000u);
 
-    // 2. PUCCH Format 1, Format 2, and Format 3 TX -> RX
     for (const char* fmt : {"1", "2", "3"}) {
-        const char* bits = (fmt[0] == '1') ? "2" : "16";
-        ParameterMap pm{{"dir", "UL"},       {"ch", "PUCCH"}, {"bw", "20"},
-                        {"scs", "30"},       {"pucch_fmt", fmt},
-                        {"uci_bits", bits},  {"rb_start", "4"},
-                        {"rb_len", "2"}};
+        const ParameterMap pm{{"dir", "UL"}, {"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
+                              {"pucch_fmt", fmt}, {"uci_bits", (fmt[0] == '1') ? "2" : "16"},
+                              {"rb_start", "4"}, {"rb_len", "2"}};
         auto wf = gen->generate(pm);
         ASSERT_TRUE(wf.has_value()) << wf.error().message;
         auto res = demod->analyze(make_burst(*wf, -10.0), pm);
@@ -329,49 +301,32 @@ TEST(NrDownlinkCaAndPucchFormatsTest, CoversDlGenerationPucchF1F2F3And2CcCarrier
         EXPECT_TRUE(res->pass) << "PUCCH Format " << fmt << " failed";
     }
 
-    // 3. 2CC Contiguous Intra-band Carrier Aggregation + DFT-s-OFDM (Transform Precoding)
-    {
-        ParameterMap ca_pm{{"dir", "UL"},    {"ch", "PUSCH"}, {"ca", "2CC"},
-                           {"bw", "20"},     {"scs", "30"},   {"mcs", "10"},
-                           {"tp", "ON"},     {"rb_start", "0"},
-                           {"rb_len", "24"}};
-        auto ca_wf = gen->generate(ca_pm);
-        ASSERT_TRUE(ca_wf.has_value()) << ca_wf.error().message;
-        auto ca_res = demod->analyze(make_burst(*ca_wf, -10.0), ca_pm);
-        ASSERT_TRUE(ca_res.has_value()) << ca_res.error().message;
-        EXPECT_TRUE(ca_res->pass);
-        EXPECT_LT(ASTROLABE_EXPECT_METRIC(ca_res, "EVM_RMS_PCT"), 1.5);
-    }
+    const ParameterMap ca_pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"ca", "2CC"}, {"bw", "20"},
+                             {"scs", "30"}, {"mcs", "10"}, {"tp", "ON"}, {"rb_start", "0"}, {"rb_len", "24"}};
+    auto ca_wf = gen->generate(ca_pm);
+    ASSERT_TRUE(ca_wf.has_value()) << ca_wf.error().message;
+    auto ca_res = demod->analyze(make_burst(*ca_wf, -10.0), ca_pm);
+    ASSERT_TRUE(ca_res.has_value()) << ca_res.error().message;
+    EXPECT_TRUE(ca_res->pass && ASTROLABE_EXPECT_METRIC(ca_res, "EVM_RMS_PCT") < 1.5);
 }
 
 TEST(NrDownlinkCaAndPucchFormatsTest, Pusch100MhzSemOverlayMonotonicOutOfBand) {
     auto mod = create_nr_module();
     auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
-
-    // 4. 100 MHz PUSCH SEM overlay must omit the in-band span and step monotonically down outward
-    {
-        ParameterMap nr100{{"preset", "UL_CP_256QAM"}};
-        auto wf100 = gen->generate(nr100);
-        ASSERT_TRUE(wf100.has_value()) << wf100.error().message;
-        auto r100 = demod->analyze(make_burst(*wf100, -13.0), nr100);
-        ASSERT_TRUE(r100.has_value()) << r100.error().message;
-        const auto& segs = r100->spectrum.mask_segments;
-        ASSERT_EQ(segs.size(), 8u);
-        const double fc_hz = r100->center_freq_hz;
-        const double lo_edge_hz = fc_hz - 50.0e6;
-        const double hi_edge_hz = fc_hz + 50.0e6;
-        for (const auto& s : segs) {
-            EXPECT_TRUE(s.stop_freq_hz <= lo_edge_hz + 1.0 || s.start_freq_hz >= hi_edge_hz - 1.0);
-        }
-        // Lower shoulder rises toward carrier edge; upper shoulder falls away from carrier edge
-        for (std::size_t i = 0; i < 3; ++i) {
-            EXPECT_LE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm + 1e-6);
-        }
-        for (std::size_t i = 4; i < 7; ++i) {
-            EXPECT_GE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm - 1e-6);
-        }
+    const ParameterMap nr100{{"preset", "UL_CP_256QAM"}};
+    auto wf100 = gen->generate(nr100);
+    ASSERT_TRUE(wf100.has_value()) << wf100.error().message;
+    auto r100 = demod->analyze(make_burst(*wf100, -13.0), nr100);
+    ASSERT_TRUE(r100.has_value()) << r100.error().message;
+    const auto& segs = r100->spectrum.mask_segments;
+    ASSERT_EQ(segs.size(), 8u);
+    const double lo_edge_hz = r100->center_freq_hz - 50.0e6, hi_edge_hz = r100->center_freq_hz + 50.0e6;
+    for (const auto& s : segs) {
+        EXPECT_TRUE(s.stop_freq_hz <= lo_edge_hz + 1.0 || s.start_freq_hz >= hi_edge_hz - 1.0);
     }
+    for (std::size_t i = 0; i < 3; ++i) EXPECT_LE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm + 1e-6);
+    for (std::size_t i = 4; i < 7; ++i) EXPECT_GE(segs[i].stop_limit_dbm, segs[i + 1].start_limit_dbm - 1e-6);
 }
 
 TEST(NrWave3StandardsTest, PuschDmrsType2PucchFormat4OccAndMultiCodeblockLdpc) {
@@ -379,46 +334,34 @@ TEST(NrWave3StandardsTest, PuschDmrsType2PucchFormat4OccAndMultiCodeblockLdpc) {
     auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
 
-    // 1. CP-OFDM PUSCH with DMRS Configuration Type 2 ({0, 1, 6, 7} REs/RB)
-    {
-        const ParameterMap pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"}, {"scs", "30"},
-                              {"mcs", "12"}, {"dmrs_type", "2"}, {"rb_start", "4"}, {"rb_len", "20"}};
-        auto wf = gen->generate(pm);
-        ASSERT_TRUE(wf.has_value()) << wf.error().message;
-        auto res = demod->analyze(make_burst(*wf, -10.0, 3500e6, 220.0), pm);
-        ASSERT_TRUE(res.has_value()) << res.error().message;
-        EXPECT_TRUE(res->pass);
-        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "CRC_PASS"), 1.0);
-        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.0);
-        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "DMRS_EVM_RMS_PCT"), 0.5);
-    }
+    const ParameterMap pm_t2{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"}, {"scs", "30"},
+                             {"mcs", "12"}, {"dmrs_type", "2"}, {"rb_start", "4"}, {"rb_len", "20"}};
+    auto wf_t2 = gen->generate(pm_t2);
+    ASSERT_TRUE(wf_t2.has_value()) << wf_t2.error().message;
+    auto r_t2 = demod->analyze(make_burst(*wf_t2, -10.0, 3500e6, 220.0), pm_t2);
+    ASSERT_TRUE(r_t2.has_value()) << r_t2.error().message;
+    EXPECT_TRUE(r_t2->pass && ASTROLABE_EXPECT_METRIC(r_t2, "CRC_PASS") == 1.0);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r_t2, "EVM_RMS_PCT"), 1.0);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r_t2, "DMRS_EVM_RMS_PCT"), 0.5);
 
-    // 2. PUCCH Format 4 with length-4 pre-DFT OCC index 1 and post-OCC Annex F EVM
-    {
-        const ParameterMap pm{{"dir", "UL"}, {"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
-                              {"pucch_fmt", "4"}, {"pucch_occ_len", "4"}, {"pucch_occ_idx", "1"},
-                              {"uci_bits", "16"}, {"rb_start", "6"}};
-        auto wf = gen->generate(pm);
-        ASSERT_TRUE(wf.has_value()) << wf.error().message;
-        auto res = demod->analyze(make_burst(*wf, -10.0), pm);
-        ASSERT_TRUE(res.has_value()) << res.error().message;
-        EXPECT_TRUE(res->pass);
-        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "UCI_PASS"), 1.0);
-        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.0);
-    }
+    const ParameterMap pm_f4{{"dir", "UL"}, {"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"},
+                             {"pucch_fmt", "4"}, {"pucch_occ_len", "4"}, {"pucch_occ_idx", "1"},
+                             {"uci_bits", "16"}, {"rb_start", "6"}};
+    auto wf_f4 = gen->generate(pm_f4);
+    ASSERT_TRUE(wf_f4.has_value()) << wf_f4.error().message;
+    auto r_f4 = demod->analyze(make_burst(*wf_f4, -10.0), pm_f4);
+    ASSERT_TRUE(r_f4.has_value()) << r_f4.error().message;
+    EXPECT_TRUE(r_f4->pass && ASTROLABE_EXPECT_METRIC(r_f4, "UCI_PASS") == 1.0);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(r_f4, "EVM_RMS_PCT"), 1.0);
 
-    // 3. Multi-codeblock LDPC segmentation (payload > 8424 bits -> C=2 codeblocks + CRC24B + Qm=6)
-    {
-        const auto msg = threegpp::generate_gold_bits(0x5150u, 10000);
-        auto enc = nr_ldpc_encode_tb(msg, 18000, 0.60, 0, 6);
-        ASSERT_TRUE(enc.has_value()) << enc.error().message;
-        std::vector<float> llrs(enc->size());
-        for (std::size_t i = 0; i < enc->size(); ++i) llrs[i] = (*enc)[i] ? -5.0f : 5.0f;
-        auto dec = nr_ldpc_decode_tb(llrs, msg.size(), 0.60, 0, 15, 6);
-        ASSERT_TRUE(dec.has_value()) << dec.error().message;
-        EXPECT_TRUE(dec->crc_pass);
-        EXPECT_EQ(dec->payload_bits, msg);
-    }
+    const auto msg = threegpp::generate_gold_bits(0x5150u, 10000);
+    auto enc = nr_ldpc_encode_tb(msg, 18000, 0.60, 0, 6);
+    ASSERT_TRUE(enc.has_value()) << enc.error().message;
+    std::vector<float> llrs(enc->size());
+    for (std::size_t i = 0; i < enc->size(); ++i) llrs[i] = (*enc)[i] ? -5.0f : 5.0f;
+    auto dec = nr_ldpc_decode_tb(llrs, msg.size(), 0.60, 0, 15, 6);
+    ASSERT_TRUE(dec.has_value()) << dec.error().message;
+    EXPECT_TRUE(dec->crc_pass && dec->payload_bits == msg);
 }
 
 TEST(NrWave3StandardsTest, All39Fr1GridsPrachBoundsMultiSlotSyncAndUtra2Metrics) {
@@ -430,27 +373,115 @@ TEST(NrWave3StandardsTest, All39Fr1GridsPrachBoundsMultiSlotSyncAndUtra2Metrics)
     auto mod = create_nr_module();
     auto gen = mod->create_waveform_generator();
     auto demod = mod->create_demodulator();
+    EXPECT_FALSE(gen->generate({{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"},
+                                {"prach_fmt", "A1"}, {"prach_rb_offset", "45"}}).has_value());
 
-    // PRACH Format A1 occupies 12 RBs -> rb_offset=45 on 51-RB BWP (45 + 12 = 57 > 51) must fail!
-    EXPECT_FALSE(gen->generate({{"ch", "PRACH"},
-                                {"bw", "20"},
-                                {"scs", "30"},
-                                {"prach_fmt", "A1"},
-                                {"prach_rb_offset", "45"}})
-                     .has_value());
-
-    // Multi-slot PUSCH (slots=6) targeting slot_idx=4 must acquire DMRS lock and emit UTRA2 ACLR
-    const ParameterMap ms_pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"},
-                             {"scs", "30"}, {"mcs", "8"},    {"slots", "6"},
-                             {"slot_idx", "4"}};
+    const ParameterMap ms_pm{{"dir", "UL"}, {"ch", "PUSCH"}, {"bw", "20"}, {"scs", "30"},
+                             {"mcs", "8"}, {"slots", "6"}, {"slot_idx", "4"}};
     auto wf6 = gen->generate(ms_pm);
     ASSERT_TRUE(wf6.has_value()) << wf6.error().message;
     auto res6 = demod->analyze(make_burst(*wf6, -10.0, 3500e6, -180.0), ms_pm);
     ASSERT_TRUE(res6.has_value()) << res6.error().message;
-    EXPECT_TRUE(res6->pass);
-    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res6, "CRC_PASS"), 1.0);
+    EXPECT_TRUE(res6->pass && ASTROLABE_EXPECT_METRIC(res6, "CRC_PASS") == 1.0);
     (void)ASTROLABE_EXPECT_METRIC(res6, "ACLR_UTRA2_LOWER_DBC");
     (void)ASTROLABE_EXPECT_METRIC(res6, "ACLR_UTRA2_UPPER_DBC");
+}
+
+TEST(NrRemediationTest, ConfigValidationLdpcBg2PolarOnesInitAndDlTm) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    EXPECT_EQ(resolve_nr_config({{"bw", "20"}, {"scs", "30"}, {"tp", "1"}})->rb_num, 50u);
+    EXPECT_EQ(resolve_nr_config({{"bw", "50"}, {"scs", "30"}, {"tp", "1"}})->rb_num, 128u);
+    EXPECT_EQ(resolve_nr_config({{"bw", "100"}, {"scs", "30"}, {"tp", "1"}})->rb_num, 270u);
+    EXPECT_FALSE(resolve_nr_config({{"bw", "20"}, {"scs", "30"}, {"tp", "1"}, {"rb_num", "7"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"bw", "20"}, {"scs", "30"}, {"tp", "1"}, {"dmrs_type", "2"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"bw", "20"}, {"scs", "30"}, {"mod", "BPSK"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"ch", "PUCCH"}, {"pucch_fmt", "0"}, {"uci_bits", "3"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"ch", "PUCCH"}, {"pucch_fmt", "2"}, {"uci_bits", "2"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"ch", "PUCCH"}, {"pucch_fmt", "2"}, {"rb_num", "20"}}).has_value());
+    EXPECT_FALSE(resolve_nr_config({{"ch", "PUCCH"}, {"pucch_fmt", "3"}, {"rb_num", "7"}}).has_value());
+    EXPECT_TRUE(resolve_nr_config({{"ch", "PRACH"}, {"prach_fmt", "A1"}, {"prach_ncs", "0"}}).has_value());
+    EXPECT_FALSE(gen->generate({{"ca", "2CC"}, {"cc0.bw", "20"}, {"cc1.bw", "20"}, {"srate", "10e6"}}).has_value());
+
+    const auto msg5k = threegpp::generate_gold_bits(0x4321u, 5000);
+    auto enc_bg2 = nr_ldpc_encode_tb(msg5k, 25000, 0.20, 0, 2);
+    ASSERT_TRUE(enc_bg2.has_value());
+    std::vector<float> llrs_bg2(enc_bg2->size());
+    for (std::size_t i = 0; i < enc_bg2->size(); ++i) llrs_bg2[i] = (*enc_bg2)[i] ? -5.0f : 5.0f;
+    auto dec_bg2 = nr_ldpc_decode_tb(llrs_bg2, 5000, 0.20, 0, 12, 2);
+    ASSERT_TRUE(dec_bg2 && dec_bg2->crc_pass && dec_bg2->payload_bits == msg5k);
+    EXPECT_FALSE(nr_ldpc_encode_tb(msg5k, 1000, 0.5, 0, 2).has_value());
+
+    const auto p_msg = threegpp::generate_gold_bits(0x55AAu, 18);
+    auto p_enc = nr_polar_encode_with_crc(p_msg, threegpp::CrcType::Crc6, 44, 0, false);
+    ASSERT_TRUE(p_enc.has_value());
+    std::vector<float> p_llrs(44);
+    for (std::size_t i = 0; i < 44; ++i) p_llrs[i] = (*p_enc)[i] ? -6.0f : 6.0f;
+    auto p_dec = nr_polar_decode_with_crc(p_llrs, 18, threegpp::CrcType::Crc6, 0, false);
+    ASSERT_TRUE(p_dec && p_dec->crc_pass && p_dec->payload_bits == p_msg);
+
+    const auto dci = threegpp::generate_gold_bits(0xDC10u, 40);
+    auto dci_e = nr_polar_encode_with_crc(dci, threegpp::CrcType::Crc24C, 108, 0x4601u, true, true);
+    ASSERT_TRUE(dci_e.has_value());
+    std::vector<float> dci_l(108);
+    for (std::size_t i = 0; i < 108; ++i) dci_l[i] = (*dci_e)[i] ? -6.0f : 6.0f;
+    EXPECT_TRUE(nr_polar_decode_with_crc(dci_l, 40, threegpp::CrcType::Crc24C, 0x4601u, true, true)->crc_pass);
+    EXPECT_FALSE(nr_polar_decode_with_crc(dci_l, 40, threegpp::CrcType::Crc24C, 0x4601u, true, false)->crc_pass);
+
+    for (const char* tm : {"NR-FR1-TM3.2", "NR-FR1-TM3.3"}) {
+        auto wf = gen->generate({{"preset", tm}});
+        ASSERT_TRUE(wf.has_value());
+        EXPECT_NEAR(dsp::compute_power_stats_mw(wf->samples).mean_mw, 1.0, 0.02);
+    }
+    EXPECT_LT(gen->generate({{"preset", "NR-FR1-TM2"}})->occupied_bw_hz, 5.0e6);
+    EXPECT_DOUBLE_EQ(build_nr_fr1_sem_segments(5.0)[2].stop_offset_hz, 6.0e6);
+}
+
+TEST(NrRemediationTest, MultiRootPrachPucchPi2BpskSrsAlignmentAndStitchedUtra2) {
+    auto mod = create_nr_module();
+    auto gen = mod->create_waveform_generator();
+    auto demod = mod->create_demodulator();
+
+    for (const auto& pm : std::vector<ParameterMap>{
+             {{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}, {"prach_fmt", "A1"}, {"prach_ncs", "13"}, {"prach_idx", "17"}},
+             {{"ch", "PRACH"}, {"bw", "20"}, {"scs", "30"}, {"prach_fmt", "A1"}, {"prach_ncs", "0"}, {"prach_idx", "5"}},
+             {{"ch", "PRACH"}, {"bw", "20"}, {"scs", "15"}, {"prach_fmt", "B4"}, {"prach_idx", "9"}}}) {
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_burst(*wf, -10.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass);
+        EXPECT_EQ(ASTROLABE_EXPECT_METRIC(res, "DETECTED_PREAMBLE_IDX"), std::stod(pm.at("prach_idx")));
+    }
+
+    for (const auto& pm : std::vector<ParameterMap>{
+             {{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"}, {"pucch_fmt", "3"}, {"mod", "PI2BPSK"}, {"dual_dmrs", "0"}, {"uci_bits", "16"}},
+             {{"ch", "PUCCH"}, {"bw", "20"}, {"scs", "30"}, {"pucch_fmt", "4"}, {"mod", "PI2BPSK"}, {"dual_dmrs", "0"}, {"pucch_occ_len", "4"}, {"pucch_occ_idx", "2"}, {"uci_bits", "8"}}}) {
+        auto wf = gen->generate(pm);
+        ASSERT_TRUE(wf.has_value()) << wf.error().message;
+        auto res = demod->analyze(make_burst(*wf, -10.0, 3500e6, 150.0), pm);
+        ASSERT_TRUE(res.has_value()) << res.error().message;
+        EXPECT_TRUE(res->pass && ASTROLABE_EXPECT_METRIC(res, "UCI_PASS") == 1.0);
+        EXPECT_LT(ASTROLABE_EXPECT_METRIC(res, "EVM_RMS_PCT"), 1.5);
+    }
+
+    EXPECT_EQ(resolve_nr_config({{"ch", "SRS"}, {"bw", "20"}, {"scs", "30"}})->rb_num, 48u);
+    const ParameterMap srs_pm{{"ch", "SRS"}, {"bw", "20"}, {"scs", "30"}, {"rb_num", "51"}, {"srs_comb", "4"}};
+    auto wf_srs = gen->generate(srs_pm);
+    ASSERT_TRUE(wf_srs.has_value());
+    auto res_srs = demod->analyze(make_burst(*wf_srs, -10.0), srs_pm);
+    ASSERT_TRUE(res_srs && res_srs->pass && res_srs->rb_profile.rb_allocated.size() == 51u);
+    EXPECT_EQ(res_srs->rb_profile.rb_allocated[49], 1u);
+    EXPECT_EQ(res_srs->rb_profile.rb_allocated[50], 0u);
+
+    SpectrumTrace tr{3470e6, 100e3, 100e3, std::vector<float>(601, -75.0f), 1, {}};
+    for (std::size_t i = 210; i <= 390; ++i) tr.power_dbm[i] = -25.0f;
+    auto m = mod->evaluate_stitched_mask(tr, 3500e6, {{"bw", "20"}, {"scs", "30"}});
+    ASSERT_TRUE(m.has_value());
+    (void)ASTROLABE_EXPECT_METRIC(m, "ACLR_UTRA2_LOWER_DBC");
+    (void)ASTROLABE_EXPECT_METRIC(m, "ACLR_UTRA2_UPPER_DBC");
+    VsaConfig vsa{};
+    EXPECT_GT(mod->signal_characteristics(vsa, {{"ca", "2CC"}, {"cc0.bw", "20"}, {"cc1.bw", "20"}}).occupied_bw_hz, 37.5e6);
 }
 
 } // namespace

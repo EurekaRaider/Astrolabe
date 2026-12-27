@@ -20,8 +20,25 @@ namespace astrolabe::standards::nr {
 
 namespace {
 
-constexpr std::array<std::size_t, 4> kPucchF34DmrsL{{1, 5, 8, 12}};
-constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 11, 13}};
+constexpr std::array<std::size_t, 4> kPucchF34DmrsDual{{1, 5, 8, 12}};
+constexpr std::array<std::size_t, 10> kPucchF34DataDual{{0, 2, 3, 4, 6, 7, 9, 10, 11, 13}};
+constexpr std::array<std::size_t, 2> kPucchF34DmrsSingle{{3, 10}};
+constexpr std::array<std::size_t, 12> kPucchF34DataSingle{{0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13}};
+
+[[nodiscard]] constexpr std::span<const std::size_t> pucch_f34_dmrs_syms(bool dual_dmrs) noexcept {
+    return dual_dmrs ? std::span<const std::size_t>(kPucchF34DmrsDual)
+                     : std::span<const std::size_t>(kPucchF34DmrsSingle);
+}
+
+[[nodiscard]] constexpr std::span<const std::size_t> pucch_f34_data_syms(bool dual_dmrs) noexcept {
+    return dual_dmrs ? std::span<const std::size_t>(kPucchF34DataDual)
+                     : std::span<const std::size_t>(kPucchF34DataSingle);
+}
+
+[[nodiscard]] constexpr threegpp::ModScheme pucch_f34_mod(const NrResolvedConfig& cfg) noexcept {
+    return (cfg.mod == threegpp::ModScheme::Pi2Bpsk) ? threegpp::ModScheme::Pi2Bpsk
+                                                     : threegpp::ModScheme::Qpsk;
+}
 
 // 3GPP TS 38.211 Table 6.4.1.3.3.1-1 Format 4 DMRS cyclic shift offset m_0 from OCC index n.
 [[nodiscard]] constexpr std::size_t pucch_f4_dmrs_m0(const NrResolvedConfig& cfg) noexcept {
@@ -39,9 +56,10 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
         compute_nr_pucch_hop_alphas_rad(cfg.cell_id, cfg.slot_idx, cfg.grid.mu);
     const double m0_rad =
         (2.0 * std::numbers::pi * static_cast<double>(pucch_f4_dmrs_m0(cfg))) / 12.0;
+    const auto dmrs_l = pucch_f34_dmrs_syms(cfg.dual_dmrs);
     std::vector<threegpp::DmrsSymbolPilot> pilots;
-    pilots.reserve(kPucchF34DmrsL.size());
-    for (std::size_t l : kPucchF34DmrsL) {
+    pilots.reserve(dmrs_l.size());
+    for (std::size_t l : dmrs_l) {
         auto seq = threegpp::generate_low_papr_sequence(
             m_sc, cfg.cell_id % 30, 0, alphas_rad[l] + m0_rad);
         if (!seq) return std::unexpected(seq.error());
@@ -52,10 +70,10 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
 
 [[nodiscard]] NrPucchRxEval make_pucch_rx_eval(
     const NrResolvedConfig& cfg, std::span<const std::uint8_t> expected_uci,
-    threegpp::SlotSyncResult& sync, threegpp::AnnexFEvmResult& evm,
+    threegpp::ModScheme mod, threegpp::SlotSyncResult& sync, threegpp::AnnexFEvmResult& evm,
     std::vector<ComplexF>&& demod_syms, float eff_noise_var) {
     const auto llrs = threegpp::descramble_llrs_gold(
-        threegpp::demodulate_3gpp_llrs(demod_syms, threegpp::ModScheme::Qpsk, eff_noise_var),
+        threegpp::demodulate_3gpp_llrs(demod_syms, mod, eff_noise_var),
         nr_pucch_scrambling_c_init(cfg));
     return NrPucchRxEval{
         decode_nr_uci_block(llrs, cfg, expected_uci, evm.evm_annex_f_rms_pct),
@@ -106,19 +124,21 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
     const bool is_f4 = (cfg.pucch_format == 4);
     const std::size_t sf = is_f4 ? ((cfg.pucch_occ_len == 4) ? 4u : 2u) : 1u;
     const std::size_t syms_per_ofdm = m_sc / sf;
-    auto coded = encode_nr_uci_block(uci_info, kPucchF34DataL.size() * syms_per_ofdm * 2);
+    const auto mod = pucch_f34_mod(cfg);
+    const std::size_t qm = threegpp::bits_per_symbol(mod);
+    const auto data_l = pucch_f34_data_syms(cfg.dual_dmrs);
+    auto coded = encode_nr_uci_block(uci_info, data_l.size() * syms_per_ofdm * qm);
     if (!coded) return std::unexpected(coded.error());
-    auto qpsk = threegpp::modulate_3gpp_bits(
-        threegpp::scramble_bits_gold(*coded, nr_pucch_scrambling_c_init(cfg)),
-        threegpp::ModScheme::Qpsk);
-    if (!qpsk) return std::unexpected(qpsk.error());
+    auto mod_syms = threegpp::modulate_3gpp_bits(
+        threegpp::scramble_bits_gold(*coded, nr_pucch_scrambling_c_init(cfg)), mod);
+    if (!mod_syms) return std::unexpected(mod_syms.error());
 
     const auto occ_w = pucch_f4_occ_weights(sf, cfg.pucch_occ_idx);
     std::vector<ComplexF> spread_buf(m_sc);
-    for (std::size_t idx = 0; idx < kPucchF34DataL.size(); ++idx) {
+    for (std::size_t idx = 0; idx < data_l.size(); ++idx) {
         std::span<const ComplexF> pre_dft;
         if (is_f4) {
-            const ComplexF* src = qpsk->data() + idx * syms_per_ofdm;
+            const ComplexF* src = mod_syms->data() + idx * syms_per_ofdm;
             for (std::size_t m = 0; m < sf; ++m) {
                 for (std::size_t r = 0; r < syms_per_ofdm; ++r) {
                     spread_buf[m * syms_per_ofdm + r] = occ_w[m] * src[r];
@@ -126,11 +146,11 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
             }
             pre_dft = spread_buf;
         } else {
-            pre_dft = std::span<const ComplexF>(qpsk->data() + idx * m_sc, m_sc);
+            pre_dft = std::span<const ComplexF>(mod_syms->data() + idx * m_sc, m_sc);
         }
         auto prec = threegpp::transform_precode(pre_dft, fft);
         if (!prec) return std::unexpected(prec.error());
-        auto row = grid.symbol_row(kPucchF34DataL[idx]);
+        auto row = grid.symbol_row(data_l[idx]);
         std::copy(prec->begin(), prec->end(), row.begin() + static_cast<std::ptrdiff_t>(sc_start));
     }
     return {};
@@ -162,8 +182,8 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
     auto evm = threegpp::evaluate_slot_annex_f(grid_spec, sync->cfo_corrected_slot, evm_cfg, fft);
     if (!evm) return std::unexpected(evm.error());
     auto syms = std::move(evm->equalized_data_symbols);
-    return make_pucch_rx_eval(cfg, expected_uci, *sync, *evm, std::move(syms),
-                              evm->post_eq_noise_var);
+    return make_pucch_rx_eval(cfg, expected_uci, threegpp::ModScheme::Qpsk, *sync, *evm,
+                              std::move(syms), evm->post_eq_noise_var);
 }
 
 [[nodiscard]] Result<NrPucchRxEval> rx_nr_pucch_f34(std::span<const ComplexF> iq,
@@ -179,14 +199,16 @@ constexpr std::array<std::size_t, 10> kPucchF34DataL{{0, 2, 3, 4, 6, 7, 9, 10, 1
 
     const bool is_f4 = (cfg.pucch_format == 4);
     const std::size_t sf = is_f4 ? ((cfg.pucch_occ_len == 4) ? 4u : 2u) : 1u;
+    const auto mod = pucch_f34_mod(cfg);
+    const auto data_l = pucch_f34_data_syms(cfg.dual_dmrs);
     threegpp::AnnexFEvmConfig evm_cfg{
-        slot_in_sf, sc_start, m_sc, threegpp::ModScheme::Qpsk, true, false, std::move(*pilots),
-        {kPucchF34DataL.begin(), kPucchF34DataL.end()}, {}, false, sf,
+        slot_in_sf, sc_start, m_sc, mod, true, false, std::move(*pilots),
+        {data_l.begin(), data_l.end()}, {}, false, sf,
         is_f4 ? pucch_f4_occ_weights(sf, cfg.pucch_occ_idx) : std::array<ComplexF, 4>{}};
     auto evm = threegpp::evaluate_slot_annex_f(grid_spec, sync->cfo_corrected_slot, evm_cfg, fft);
     if (!evm) return std::unexpected(evm.error());
     auto demod_syms = std::move(evm->equalized_data_symbols);
-    return make_pucch_rx_eval(cfg, expected_uci, *sync, *evm, std::move(demod_syms),
+    return make_pucch_rx_eval(cfg, expected_uci, mod, *sync, *evm, std::move(demod_syms),
                               evm->post_eq_noise_var);
 }
 
@@ -222,10 +244,12 @@ constexpr std::array<NrPucchFormatOps, 5> kNrPucchOps{{
     const double evm_db = 20.0 * std::log10(std::max(1e-5, rx_ev.evm_pct / 100.0));
     const bool ferr_ok = threegpp::check_3gpp_freq_error_pass(
         cfg.freq_err_limit_ppm, meta.center_freq_hz, rx_ev.ferr_hz);
+    const double default_evm_lim =
+        (cfg.pucch_format >= 3) ? nr_normative_evm_limit_pct(pucch_f34_mod(cfg)) : 17.5;
     MeasurementResult res;
     res.standard = "NR5G_PUCCH_F" + std::to_string(cfg.pucch_format);
     res.pass = rx_ev.uci_ok && std::isfinite(rx_ev.evm_pct) &&
-               (rx_ev.evm_pct <= cfg.evm_limit_pct.value_or(17.5)) && ferr_ok;
+               (rx_ev.evm_pct <= cfg.evm_limit_pct.value_or(default_evm_lim)) && ferr_ok;
     res.center_freq_hz = meta.center_freq_hz;
     res.calibration_version = meta.calibration_version;
     res.applied_fixture_loss_db = meta.applied_fixture_loss_db;

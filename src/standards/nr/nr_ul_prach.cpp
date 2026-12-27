@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <numbers>
 #include <span>
@@ -54,12 +55,15 @@ struct NrPrachParams {
         if (cfg.prach_format != row.name) continue;
         const bool fixed = (row.fixed_scs_ra_hz > 0.0);
         const double scs_ra_hz = fixed ? row.fixed_scs_ra_hz : cfg.grid.scs_hz();
-        // 3GPP TS 38.211 §5.3.2: Short PRACH (L_RA=139) starting at t=0 (0.5 ms boundary) adds
-        // 16 * kappa = 16 * 64 * T_c = 16 / (2048 * 15 kHz) = 0.520833 us to N_CP,0^RA.
+        // 3GPP TS 38.211 §5.3.2: Short PRACH (L_RA=139) adds 16 * kappa per 0.5 ms boundary
+        // crossed by the preamble (e.g., 15 kHz Format B4 spans > 500 us -> 2 boundaries).
         constexpr double kBoundary16KappaUs = 16.0 / (2048.0 * 0.015);
-        const double cp_us =
-            fixed ? row.cp_ref_15k_us
-                  : (row.cp_ref_15k_us * (15000.0 / cfg.grid.scs_hz()) + kBoundary16KappaUs);
+        const double base_cp_us = row.cp_ref_15k_us * (15000.0 / cfg.grid.scs_hz());
+        const double n_cross =
+            (base_cp_us + static_cast<double>(row.repeats) * (1.0e6 / scs_ra_hz) > 500.0)
+                ? 2.0
+                : 1.0;
+        const double cp_us = fixed ? row.cp_ref_15k_us : (base_cp_us + n_cross * kBoundary16KappaUs);
         return NrPrachParams{row.l_ra,
                              scs_ra_hz,
                              cp_us,
@@ -69,11 +73,6 @@ struct NrPrachParams {
                              static_cast<std::size_t>(std::llround(cp_us * 1e-6 * fs_hz))};
     }
     return make_error(ErrorCode::InvalidArgument, "Unsupported NR PRACH format: " + cfg.prach_format);
-}
-
-[[nodiscard]] std::size_t effective_prach_ncs(const NrResolvedConfig& cfg,
-                                              std::size_t l_ra) noexcept {
-    return (l_ra == 139 && cfg.prach_ncs * 64 > 139) ? 2u : std::max<std::size_t>(1, cfg.prach_ncs);
 }
 
 // 3GPP TS 38.211 §5.3.2 & Table 6.3.3.2-1 PRACH frequency-domain start bin: K * k_1 + k_bar.
@@ -97,68 +96,44 @@ struct NrPrachParams {
     return static_cast<std::size_t>(((bin % n_i) + n_i) % n_i);
 }
 
-[[nodiscard]] std::size_t refine_prach_rising_edge(std::span<const ComplexF> iq,
-                                                   std::size_t chosen_blk,
-                                                   std::size_t blk,
-                                                   double peak_mw) noexcept {
-    const std::size_t scan_lo = (chosen_blk - 1) * blk;
-    const std::size_t scan_hi = std::min(iq.size(), (chosen_blk + 1) * blk);
-    constexpr std::size_t kFineWin = 4;
-    for (std::size_t s = scan_lo; s + kFineWin <= scan_hi; ++s) {
-        double acc_mw = 0.0;
-        for (std::size_t j = 0; j < kFineWin; ++j) {
-            acc_mw += static_cast<double>(std::norm(iq[s + j]));
-        }
-        if (acc_mw < 0.25 * peak_mw * static_cast<double>(kFineWin)) continue;
-        std::size_t edge = s;
-        for (std::size_t step = 0; step + 1 < kFineWin && edge < scan_hi; ++step, ++edge) {
-            if (static_cast<double>(std::norm(iq[edge])) >= 0.08 * peak_mw) break;
-        }
-        return edge;
+// O(N) double-precision prefix-sum CP + repeat autocorrelation for sample-accurate NR PRACH onset.
+[[nodiscard]] std::size_t detect_nr_prach_onset(std::span<const ComplexF> iq,
+                                                std::size_t n_cp,
+                                                std::size_t n_fft_ra,
+                                                std::size_t repeats) {
+    const std::size_t full_len = n_cp + repeats * n_fft_ra;
+    if (iq.size() <= full_len) return 0;
+    const std::size_t corr_len = n_cp + (repeats - 1) * n_fft_ra;
+    const std::size_t max_pos = iq.size() - full_len;
+    const std::size_t n_pairs = iq.size() - n_fft_ra;
+
+    std::vector<std::complex<double>> prod_ps(n_pairs + 1, {0.0, 0.0});
+    std::vector<double> pwr_ps(n_pairs + 1, 0.0);
+    for (std::size_t i = 0; i < n_pairs; ++i) {
+        const std::complex<double> a(iq[i].real(), iq[i].imag());
+        const std::complex<double> b(iq[i + n_fft_ra].real(), iq[i + n_fft_ra].imag());
+        prod_ps[i + 1] = prod_ps[i] + std::conj(a) * b;
+        pwr_ps[i + 1] = pwr_ps[i] + 0.5 * (std::norm(a) + std::norm(b));
     }
-    return chosen_blk * blk;
-}
-
-[[nodiscard]] std::size_t find_prach_burst_onset(std::span<const ComplexF> iq,
-                                                 std::size_t n_cp,
-                                                 std::size_t min_burst_samples) {
-    if (iq.size() <= min_burst_samples) return 0;
-    const std::size_t blk = std::clamp<std::size_t>(n_cp / 8, 16, 128);
-    const std::size_t n_blk = iq.size() / blk;
-    if (n_blk < 3) return 0;
-
-    std::vector<double> pwr_mw(n_blk, 0.0);
-    double peak_mw = 0.0;
-    for (std::size_t b = 0; b < n_blk; ++b) {
-        pwr_mw[b] = dsp::compute_power_stats_mw(iq.subspan(b * blk, blk)).mean_mw;
-        peak_mw = std::max(peak_mw, pwr_mw[b]);
+    double max_win_pwr = 0.0;
+    for (std::size_t pos = 0; pos <= max_pos; ++pos) {
+        max_win_pwr = std::max(max_win_pwr, pwr_ps[pos + corr_len] - pwr_ps[pos]);
     }
-    if (!(peak_mw > 1e-20)) return 0;
+    if (!(max_win_pwr > 1e-20)) return 0;
 
-    const double on_mw = 0.15 * peak_mw;
-    const double off_mw = 0.05 * peak_mw;
-    std::size_t edge_blk = n_blk;
-    std::size_t first_on_blk = n_blk;
-    for (std::size_t b = 0; b < n_blk;) {
-        if (pwr_mw[b] < on_mw) {
-            ++b;
-            continue;
-        }
-        const std::size_t run_start = b;
-        while (b < n_blk && pwr_mw[b] >= off_mw) ++b;
-        const std::size_t approx_start = (run_start > 0) ? ((run_start - 1) * blk) : 0;
-        const std::size_t run_end = (b == n_blk) ? iq.size() : (b * blk);
-        if (approx_start + min_burst_samples > iq.size()) continue;
-        if (first_on_blk == n_blk) first_on_blk = run_start;
-        if (run_start > 0 && pwr_mw[run_start - 1] < off_mw &&
-            (run_end - approx_start) >= min_burst_samples && edge_blk == n_blk) {
-            edge_blk = run_start;
+    std::size_t best_pos = 0;
+    double best_score = -1.0;
+    const double pwr_gate = 0.05 * max_win_pwr;
+    for (std::size_t pos = 0; pos <= max_pos; ++pos) {
+        const double p = pwr_ps[pos + corr_len] - pwr_ps[pos];
+        if (p < pwr_gate) continue;
+        const double sc = std::abs(prod_ps[pos + corr_len] - prod_ps[pos]) / p;
+        if (sc > best_score) {
+            best_score = sc;
+            best_pos = pos;
         }
     }
-    const std::size_t chosen_blk = (edge_blk < n_blk) ? edge_blk : first_on_blk;
-    if (chosen_blk == n_blk || chosen_blk == 0) return 0;
-    const std::size_t fine_edge = refine_prach_rising_edge(iq, chosen_blk, blk, peak_mw);
-    return (fine_edge <= n_cp / 2) ? 0 : std::min(fine_edge, iq.size() - min_burst_samples);
+    return best_pos;
 }
 
 [[nodiscard]] Result<std::vector<ComplexF>> extract_nr_prach_subband(
@@ -170,14 +145,15 @@ struct NrPrachParams {
     const std::size_t corr_len =
         (pr.repeats >= 2 && burst_iq.size() >= pr.n_cp + 2 * pr.n_fft_ra) ? pr.n_fft_ra : pr.n_cp;
     const std::size_t corr_base = (corr_len == pr.n_fft_ra) ? pr.n_cp : 0;
-    ComplexF cp_corr{0.0f, 0.0f};
+    std::complex<double> cp_corr{0.0, 0.0};
     for (std::size_t k = 0; k < corr_len; ++k) {
-        cp_corr += std::conj(burst_iq[corr_base + k]) * burst_iq[corr_base + pr.n_fft_ra + k];
+        const auto a = burst_iq[corr_base + k];
+        const auto b = burst_iq[corr_base + pr.n_fft_ra + k];
+        cp_corr += std::conj(std::complex<double>(a.real(), a.imag())) *
+                   std::complex<double>(b.real(), b.imag());
     }
-    ferr_hz_out = (std::norm(cp_corr) > 1e-24f)
-                      ? (std::atan2(static_cast<double>(cp_corr.imag()),
-                                    static_cast<double>(cp_corr.real())) /
-                         (2.0 * std::numbers::pi)) *
+    ferr_hz_out = (std::norm(cp_corr) > 1e-24)
+                      ? (std::atan2(cp_corr.imag(), cp_corr.real()) / (2.0 * std::numbers::pi)) *
                             pr.scs_ra_hz
                       : 0.0;
     std::vector<ComplexF> work(
@@ -207,11 +183,15 @@ Result<IdealBasebandWaveform> generate_nr_prach(const NrResolvedConfig& cfg,
     if (pr->n_fft_ra <= pr->l_ra) {
         return make_error(ErrorCode::InvalidArgument, "Sample rate too low for NR PRACH format");
     }
-    const std::size_t ncs = effective_prach_ncs(cfg, pr->l_ra);
-    const std::size_t u =
-        threegpp::lookup_3gpp_prach_physical_root(cfg.prach_root_seq_idx, pr->l_ra);
-    auto zc = threegpp::generate_zadoff_chu(
-        pr->l_ra, u, static_cast<int>((cfg.prach_preamble_idx * ncs) % pr->l_ra));
+    const std::size_t n_pre =
+        (cfg.prach_ncs == 0) ? 1u : std::max<std::size_t>(1u, pr->l_ra / cfg.prach_ncs);
+    const std::size_t n_roots = (pr->l_ra == 139) ? 138u : 838u;
+    const std::size_t eff_root_idx =
+        (cfg.prach_root_seq_idx + cfg.prach_preamble_idx / n_pre) % n_roots;
+    const std::size_t c_v =
+        (cfg.prach_ncs == 0) ? 0u : ((cfg.prach_preamble_idx % n_pre) * cfg.prach_ncs);
+    const std::size_t u = threegpp::lookup_3gpp_prach_physical_root(eff_root_idx, pr->l_ra);
+    auto zc = threegpp::generate_zadoff_chu(pr->l_ra, u, static_cast<int>(c_v % pr->l_ra));
     if (!zc) return std::unexpected(zc.error());
 
     std::vector<ComplexF> zc_f(pr->l_ra);
@@ -291,12 +271,13 @@ Result<MeasurementResult> analyze_nr_prach(std::span<const ComplexF> iq,
     }
     auto pr = resolve_nr_prach_params(cfg, meta.sample_rate_hz);
     if (!pr) return std::unexpected(pr.error());
-    if (iq.size() < pr->n_cp + pr->n_fft_ra) {
+    const std::size_t full_prach_len = pr->n_cp + pr->repeats * pr->n_fft_ra;
+    if (iq.size() < full_prach_len) {
         return make_error(ErrorCode::InvalidArgument,
                           "Capture too short for NR PRACH " + cfg.prach_format);
     }
     const auto burst_view =
-        iq.subspan(find_prach_burst_onset(iq, pr->n_cp, pr->n_cp + pr->n_fft_ra));
+        iq.subspan(detect_nr_prach_onset(iq, pr->n_cp, pr->n_fft_ra, pr->repeats));
     double ferr_hz = 0.0;
     auto rx_sub = extract_nr_prach_subband(burst_view, cfg, *pr, ferr_hz, fft);
     if (!rx_sub) return std::unexpected(rx_sub.error());
@@ -304,8 +285,7 @@ Result<MeasurementResult> analyze_nr_prach(std::span<const ComplexF> iq,
         *rx_sub, cfg.prach_root_seq_idx, cfg.prach_ncs, pr->scs_ra_hz, fft);
     if (!pdp) return std::unexpected(pdp.error());
 
-    const auto active_burst =
-        burst_view.subspan(0, std::min(burst_view.size(), pr->n_cp + pr->repeats * pr->n_fft_ra));
+    const auto active_burst = burst_view.subspan(0, std::min(burst_view.size(), full_prach_len));
     auto spec_tr =
         threegpp::build_burst_spectrum_trace(active_burst, meta.center_freq_hz, pr->fs_hz, fft, 2048);
     if (!spec_tr) return std::unexpected(spec_tr.error());

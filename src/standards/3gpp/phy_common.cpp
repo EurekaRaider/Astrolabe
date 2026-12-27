@@ -45,25 +45,33 @@ void classify_prach_preamble_causal(std::size_t est_cv,
                                     double eps_chips,
                                     std::size_t l_ra,
                                     std::size_t ncs,
-                                    std::size_t& detected_idx_out,
+                                    std::size_t pre_in_root,
+                                    std::size_t& v_in_root_out,
                                     double& delta_chips_out) noexcept {
     const double l_d = static_cast<double>(l_ra);
+    const double c_hat = static_cast<double>(est_cv) - eps_chips;
+    if (ncs == 0) {
+        v_in_root_out = 0;
+        double d = std::fmod(-c_hat + 2.0 * l_d, l_d);
+        delta_chips_out = (d > 0.5 * l_d) ? (d - l_d) : d;
+        return;
+    }
     const double ncs_d = static_cast<double>(ncs);
     const double neg_tol = std::min(0.30, 0.25 * ncs_d);
-    const double c_hat = static_cast<double>(est_cv) - eps_chips;
-    for (std::size_t v = 0; v < 64; ++v) {
+    for (std::size_t v = 0; v < pre_in_root; ++v) {
         const std::size_t c_v = (v * ncs) % l_ra;
         double d = std::fmod(static_cast<double>(c_v) - c_hat + 2.0 * l_d, l_d);
         if (d >= l_d - neg_tol) d -= l_d;
         if (d >= -neg_tol && d < ncs_d - neg_tol) {
-            detected_idx_out = v;
+            v_in_root_out = v;
             delta_chips_out = d;
             return;
         }
     }
-    detected_idx_out = ((est_cv + ncs / 2) / ncs) % 64;
+    const bool near_zero = (l_ra - est_cv) < (ncs / 2);
+    v_in_root_out = near_zero ? 0u : std::min<std::size_t>(pre_in_root - 1, (est_cv + ncs / 2) / ncs);
     double d = std::fmod(
-        static_cast<double>((detected_idx_out * ncs) % l_ra) - c_hat + 2.0 * l_d, l_d);
+        static_cast<double>((v_in_root_out * ncs) % l_ra) - c_hat + 2.0 * l_d, l_d);
     delta_chips_out = (d > 0.5 * l_d) ? (d - l_d) : d;
 }
 
@@ -74,6 +82,11 @@ void compute_prach_delay_comp_evm(std::span<const ComplexF> rx_sub,
                                   double& evm_pct_out,
                                   double& evm_peak_db_out) noexcept {
     const std::size_t l_ra = rx_sub.size();
+    if (l_ra == 0 || root_f.size() < l_ra) {
+        evm_pct_out = 100.0;
+        evm_peak_db_out = 0.0;
+        return;
+    }
     const double w_step_rad =
         2.0 * std::numbers::pi * (static_cast<double>(c_v) - delta_chips) /
         static_cast<double>(l_ra);
@@ -230,9 +243,12 @@ void finalize_3gpp_unit_rms_waveform(IdealBasebandWaveform& wf,
     wf.papr_db =
         10.0 * std::log10(std::max(1.0, norm_pwr.peak_mw / std::max(1e-12, norm_pwr.mean_mw)));
     wf.packet_samples = wf.samples.size();
-    wf.idle_samples = (idle_us > 0.0 && wf.sample_rate_hz > 0.0)
-                          ? static_cast<std::size_t>(std::llround(idle_us * 1e-6 * wf.sample_rate_hz))
-                          : 0;
+    const double safe_idle_us =
+        (std::isfinite(idle_us) && idle_us > 0.0) ? std::min(idle_us, 100000.0) : 0.0;
+    wf.idle_samples =
+        (safe_idle_us > 0.0 && std::isfinite(wf.sample_rate_hz) && wf.sample_rate_hz > 0.0)
+            ? static_cast<std::size_t>(std::llround(safe_idle_us * 1e-6 * wf.sample_rate_hz))
+            : 0;
     if (wf.idle_samples > 0) {
         wf.samples.insert(wf.samples.end(), wf.idle_samples, ComplexF{0.0f, 0.0f});
     }
@@ -316,49 +332,90 @@ bool check_3gpp_aclr_pass(const AclrResult& aclr,
     return true;
 }
 
+struct PrachRootMatch {
+    std::size_t root_off{0};
+    std::size_t best_lag{0};
+    std::size_t pre_in_root{1};
+    double peak_to_mean{-1.0};
+    std::vector<ComplexF> root_f;
+    std::vector<ComplexF> prod;
+};
+
+[[nodiscard]] Result<PrachRootMatch> search_prach_roots(std::span<const ComplexF> rx_sub,
+                                                        std::size_t logical_root_idx,
+                                                        std::size_t n_pre,
+                                                        dsp::IFftBackend& fft) {
+    const std::size_t l_ra = rx_sub.size();
+    const std::size_t n_roots = (l_ra == 139) ? 138u : ((l_ra == 839) ? 838u : (l_ra - 1));
+    const std::size_t num_search = (64u + n_pre - 1u) / n_pre;
+    std::vector<ComplexF> root_f(l_ra), prod(l_ra), pdp(l_ra);
+    PrachRootMatch best;
+
+    for (std::size_t r_off = 0; r_off < num_search; ++r_off) {
+        const std::size_t cand_root = (logical_root_idx + r_off) % n_roots;
+        auto root_zc = generate_zadoff_chu(l_ra, lookup_3gpp_prach_physical_root(cand_root, l_ra), 0);
+        if (!root_zc) return std::unexpected(root_zc.error());
+        if (auto r = fft.forward(*root_zc, root_f); !r) return std::unexpected(r.error());
+        for (std::size_t k = 0; k < l_ra; ++k) prod[k] = rx_sub[k] * std::conj(root_f[k]);
+        if (auto r = fft.inverse(prod, pdp); !r) return std::unexpected(r.error());
+
+        std::size_t best_lag = 0;
+        double best_p = -1.0, sum_p = 0.0;
+        for (std::size_t n = 0; n < l_ra; ++n) {
+            const double re = pdp[n].real();
+            const double im = pdp[n].imag();
+            const double p = re * re + im * im;
+            sum_p += p;
+            if (p > best_p) {
+                best_p = p;
+                best_lag = n;
+            }
+        }
+        const double mean_p = sum_p / static_cast<double>(l_ra);
+        const double ptm = (mean_p > 1e-30 && std::isfinite(best_p) && std::isfinite(mean_p))
+                               ? (best_p / mean_p)
+                               : 0.0;
+        if (best.root_f.empty() || (std::isfinite(ptm) && ptm > best.peak_to_mean)) {
+            best.root_off = r_off;
+            best.best_lag = best_lag;
+            best.pre_in_root = std::min<std::size_t>(n_pre, 64u - r_off * n_pre);
+            best.peak_to_mean = ptm;
+            best.root_f = root_f;
+            best.prod = prod;
+        }
+    }
+    return best;
+}
+
 Result<PrachPdpResult> correlate_3gpp_prach_pdp(std::span<const ComplexF> rx_sub,
                                                 std::size_t logical_root_idx,
                                                 std::size_t raw_ncs,
                                                 double scs_ra_hz,
                                                 dsp::IFftBackend& fft) {
     const std::size_t l_ra = rx_sub.size();
-    const std::size_t u = lookup_3gpp_prach_physical_root(logical_root_idx, l_ra);
-    auto root_zc = generate_zadoff_chu(l_ra, u, 0);
-    if (!root_zc) return std::unexpected(root_zc.error());
-
-    std::vector<ComplexF> root_f(l_ra);
-    std::vector<ComplexF> prod(l_ra);
-    std::vector<ComplexF> pdp(l_ra);
-    if (auto r = fft.forward(*root_zc, root_f); !r) return std::unexpected(r.error());
-    for (std::size_t k = 0; k < l_ra; ++k) prod[k] = rx_sub[k] * std::conj(root_f[k]);
-    if (auto r = fft.inverse(prod, pdp); !r) return std::unexpected(r.error());
-
-    std::size_t best_lag = 0;
-    double best_p = -1.0;
-    double sum_p = 0.0;
-    for (std::size_t n = 0; n < l_ra; ++n) {
-        const double p = static_cast<double>(std::norm(pdp[n]));
-        sum_p += p;
-        if (p > best_p) {
-            best_p = p;
-            best_lag = n;
-        }
+    if (l_ra < 2 || !std::isfinite(scs_ra_hz) || !(scs_ra_hz > 0.0) ||
+        !dsp::all_finite_iq(rx_sub) || raw_ncs >= l_ra) {
+        return make_error(ErrorCode::InvalidArgument, "Invalid 3GPP PRACH PDP correlation inputs");
     }
+    const std::size_t n_pre = (raw_ncs == 0) ? 1u : std::max<std::size_t>(1u, l_ra / raw_ncs);
+    auto best = search_prach_roots(rx_sub, logical_root_idx, n_pre, fft);
+    if (!best) return std::unexpected(best.error());
 
-    const std::size_t ncs =
-        (l_ra == 139 && raw_ncs * 64 > 139) ? 2u : std::max<std::size_t>(1, raw_ncs);
-    const std::size_t est_cv = (l_ra - best_lag) % l_ra;
-    const double eps_chips = estimate_prach_fractional_eps_chips(prod, est_cv);
+    const std::size_t est_cv = (l_ra - best->best_lag) % l_ra;
+    const double eps_chips = estimate_prach_fractional_eps_chips(best->prod, est_cv);
+    std::size_t v_in_root = 0;
     double delta_chips = 0.0;
+    classify_prach_preamble_causal(est_cv, eps_chips, l_ra, raw_ncs, best->pre_in_root,
+                                   v_in_root, delta_chips);
 
     PrachPdpResult out;
-    const double mean_p = sum_p / static_cast<double>(std::max<std::size_t>(1, l_ra));
-    out.peak_to_mean = (mean_p > 1e-30) ? (best_p / mean_p) : 0.0;
+    out.peak_to_mean = std::max(0.0, best->peak_to_mean);
     out.detected = std::isfinite(out.peak_to_mean) && (out.peak_to_mean >= 10.0);
-    classify_prach_preamble_causal(est_cv, eps_chips, l_ra, ncs, out.detected_idx, delta_chips);
+    out.detected_idx = best->root_off * n_pre + v_in_root;
     out.ta_us = (delta_chips / (static_cast<double>(l_ra) * scs_ra_hz)) * 1e6;
-    compute_prach_delay_comp_evm(rx_sub, root_f, (out.detected_idx * ncs) % l_ra, delta_chips,
-                                 out.evm_pct, out.evm_peak_db);
+    const std::size_t c_v = (raw_ncs == 0) ? 0u : ((v_in_root * raw_ncs) % l_ra);
+    compute_prach_delay_comp_evm(rx_sub, best->root_f, c_v, delta_chips, out.evm_pct,
+                                 out.evm_peak_db);
     return out;
 }
 

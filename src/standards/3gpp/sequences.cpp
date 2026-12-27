@@ -263,12 +263,13 @@ Result<std::vector<ComplexF>> generate_low_papr_sequence(std::size_t seq_len,
     if (seq_len == 30) return generate_len30_low_papr(u, alpha_rad);
 
     // 3GPP TS 36.211 §5.5.1.1 / TS 38.211 §5.2.2.1 for M_ZC >= 36:
-    // q = floor(q_bar + 0.5) + v * (-1)^floor(2 * q_bar), where v in {0, 1}.
+    // q = floor(q_bar + 0.5) + v * (-1)^floor(2 * q_bar), with v = 0 for M_ZC < 72.
     const std::size_t n_zc = largest_prime_below(seq_len);
-    const double q_bar = static_cast<double>(n_zc) * static_cast<double>(u + 1) / 31.0;
-    const int sign = (static_cast<int>(std::floor(2.0 * q_bar)) % 2 == 0) ? 1 : -1;
-    const int q_int = static_cast<int>(std::floor(q_bar + 0.5)) +
-                      ((base_v % 2 != 0) ? sign : 0);
+    const std::uint64_t two_num =
+        2ULL * static_cast<std::uint64_t>(n_zc) * static_cast<std::uint64_t>(u + 1u);
+    const int sign = (((two_num / 31ULL) & 1ULL) == 0ULL) ? 1 : -1;
+    const bool use_v1 = (seq_len >= 72) && ((base_v % 2) != 0);
+    const int q_int = static_cast<int>((two_num + 31ULL) / 62ULL) + (use_v1 ? sign : 0);
     const auto root_q = static_cast<std::size_t>(std::clamp(q_int, 1, static_cast<int>(n_zc - 1)));
 
     auto zc = generate_zadoff_chu(n_zc, root_q, 0);

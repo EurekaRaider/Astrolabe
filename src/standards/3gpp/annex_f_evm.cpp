@@ -1,5 +1,6 @@
 #include "annex_f_evm_dc.hpp"
 
+#include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/annex_f_evm.hpp>
 
 #include <algorithm>
@@ -22,7 +23,6 @@ struct AnnexFScratch {
     std::vector<std::size_t> known_pos;
     std::vector<ComplexF> known_ref;
     std::vector<ComplexF> known_h;
-    std::vector<ComplexF> h_sym;
     std::vector<ComplexF> eq_sc;
     std::vector<ComplexF> deprec_syms;
     std::vector<ComplexF> occ_syms;
@@ -59,58 +59,6 @@ struct WindowEvalSummary {
     return ComplexF{static_cast<float>(qr), static_cast<float>(qi)};
 }
 
-void interpolate_pilot_row_from_known(const AnnexFScratch& scratch,
-                                      std::size_t alloc_sc_count,
-                                      std::vector<ComplexF>& h_alloc) {
-    h_alloc.assign(alloc_sc_count, ComplexF{1.0f, 0.0f});
-    if (scratch.known_pos.empty()) return;
-
-    std::size_t seg = 0;
-    const std::size_t last_idx = scratch.known_pos.size() - 1;
-    for (std::size_t sc = 0; sc < alloc_sc_count; ++sc) {
-        if (sc <= scratch.known_pos.front()) {
-            h_alloc[sc] = scratch.known_h.front();
-        } else if (sc >= scratch.known_pos.back()) {
-            h_alloc[sc] = scratch.known_h.back();
-        } else {
-            while (seg + 1 < last_idx && scratch.known_pos[seg + 1] < sc) {
-                ++seg;
-            }
-            const std::size_t p0 = scratch.known_pos[seg];
-            const std::size_t p1 = scratch.known_pos[seg + 1];
-            const float t = static_cast<float>(sc - p0) / static_cast<float>(p1 - p0);
-            h_alloc[sc] = scratch.known_h[seg] * (1.0f - t) + scratch.known_h[seg + 1] * t;
-        }
-    }
-}
-
-[[nodiscard]] double estimate_pilot_per_sc_phase_slope(const AnnexFScratch& scratch,
-                                                       double& out_h2_sum) noexcept {
-    const std::size_t m_cnt = scratch.known_h.size();
-    out_h2_sum = 0.0;
-    std::size_t min_dp = std::numeric_limits<std::size_t>::max();
-    for (std::size_t m = 0; m + 1 < m_cnt; ++m) {
-        if (scratch.known_pos[m + 1] > scratch.known_pos[m]) {
-            min_dp = std::min(min_dp, scratch.known_pos[m + 1] - scratch.known_pos[m]);
-        }
-    }
-    std::complex<double> slope_acc{0.0, 0.0};
-    for (std::size_t m = 0; m < m_cnt; ++m) {
-        out_h2_sum += norm_d(scratch.known_h[m]);
-        if (m + 1 < m_cnt && (scratch.known_pos[m + 1] - scratch.known_pos[m]) == min_dp) {
-            const std::complex<double> hm(scratch.known_h[m].real(), scratch.known_h[m].imag());
-            const std::complex<double> hm1(scratch.known_h[m + 1].real(),
-                                           scratch.known_h[m + 1].imag());
-            slope_acc += hm1 * std::conj(hm);
-        }
-    }
-    if (min_dp == 0 || min_dp == std::numeric_limits<std::size_t>::max() ||
-        std::norm(slope_acc) <= 1e-30) {
-        return 0.0;
-    }
-    return std::atan2(slope_acc.imag(), slope_acc.real()) / static_cast<double>(min_dp);
-}
-
 void accumulate_loo_pilot_evm(std::span<const ComplexF> rx_row,
                               std::size_t alloc_sc_start,
                               const AnnexFScratch& scratch,
@@ -127,7 +75,8 @@ void accumulate_loo_pilot_evm(std::span<const ComplexF> rx_row,
     }
 
     double h2_sum = 0.0;
-    const double alpha_sc_rad = estimate_pilot_per_sc_phase_slope(scratch, h2_sum);
+    const double alpha_sc_rad =
+        annex_f_detail::estimate_sc_phase_slope(scratch.known_pos, scratch.known_h, &h2_sum);
     const double sym_mean_h2 = h2_sum / static_cast<double>(m_cnt);
     auto rot_by = [&](double d_sc) noexcept {
         const double ang = alpha_sc_rad * d_sc;
@@ -194,7 +143,7 @@ void compute_pilot_channel_and_evm(const ResourceGrid& grid,
             if (rel_sc >= cfg.alloc_sc_count) break;
             const ComplexF ref = p.ref_symbols[m];
             const double ref_n2 = norm_d(ref);
-            if (ref_n2 <= 1e-12) continue;
+            if (!(ref_n2 > 1e-12) || !std::isfinite(ref_n2)) continue;
             scratch.known_pos.push_back(rel_sc);
             scratch.known_ref.push_back(ref);
             scratch.known_h.push_back(safe_div_conj(rx_row[cfg.alloc_sc_start + rel_sc], ref, ref_n2));
@@ -202,7 +151,8 @@ void compute_pilot_channel_and_evm(const ResourceGrid& grid,
         const std::size_t row_idx = scratch.pilot_syms.size();
         scratch.pilot_syms.push_back(p.symbol_idx);
         if (scratch.pilot_h.size() <= row_idx) scratch.pilot_h.emplace_back();
-        interpolate_pilot_row_from_known(scratch, cfg.alloc_sc_count, scratch.pilot_h[row_idx]);
+        annex_f_detail::interpolate_pilot_row(scratch.known_pos, scratch.known_ref, scratch.known_h,
+                                              cfg.alloc_sc_count, scratch.pilot_h[row_idx]);
         accumulate_loo_pilot_evm(rx_row, cfg.alloc_sc_start, scratch, dmrs_err2, dmrs_ref2,
                                  dmrs_max_err2, dmrs_cnt);
     }
@@ -216,44 +166,15 @@ void compute_pilot_channel_and_evm(const ResourceGrid& grid,
         dmrs_evm_peak_db = -60.0;
     }
 
-    mean_h.assign(cfg.alloc_sc_count, ComplexF{0.0f, 0.0f});
-    if (!scratch.pilot_h.empty()) {
-        const float inv_p = 1.0f / static_cast<float>(scratch.pilot_h.size());
-        for (const auto& hr : scratch.pilot_h) {
-            for (std::size_t k = 0; k < cfg.alloc_sc_count; ++k) mean_h[k] += hr[k] * inv_p;
-        }
-    }
-}
-
-void interpolate_channel_for_symbol(std::size_t sym_idx,
-                                    const AnnexFScratch& scratch,
-                                    std::size_t alloc_sc_count,
-                                    std::vector<ComplexF>& out_h) {
     if (scratch.pilot_h.empty()) {
-        out_h.assign(alloc_sc_count, ComplexF{1.0f, 0.0f});
+        mean_h.assign(cfg.alloc_sc_count, ComplexF{1.0f, 0.0f});
         return;
     }
-    if (scratch.pilot_h.size() == 1 || sym_idx <= scratch.pilot_syms.front()) {
-        out_h = scratch.pilot_h.front();
-        return;
+    mean_h.assign(cfg.alloc_sc_count, ComplexF{0.0f, 0.0f});
+    const float inv_p = 1.0f / static_cast<float>(scratch.pilot_h.size());
+    for (const auto& hr : scratch.pilot_h) {
+        for (std::size_t k = 0; k < cfg.alloc_sc_count; ++k) mean_h[k] += hr[k] * inv_p;
     }
-    if (sym_idx >= scratch.pilot_syms.back()) {
-        out_h = scratch.pilot_h.back();
-        return;
-    }
-    for (std::size_t p = 0; p + 1 < scratch.pilot_syms.size(); ++p) {
-        const std::size_t s0 = scratch.pilot_syms[p];
-        const std::size_t s1 = scratch.pilot_syms[p + 1];
-        if (sym_idx < s0 || sym_idx > s1) continue;
-        const float t =
-            (s1 > s0) ? (static_cast<float>(sym_idx - s0) / static_cast<float>(s1 - s0)) : 0.0f;
-        out_h.resize(alloc_sc_count);
-        for (std::size_t k = 0; k < alloc_sc_count; ++k) {
-            out_h[k] = scratch.pilot_h[p][k] * (1.0f - t) + scratch.pilot_h[p + 1][k] * t;
-        }
-        return;
-    }
-    out_h = scratch.pilot_h.front();
 }
 
 void accumulate_symbol_evm(std::span<ComplexF> sym_const,
@@ -267,11 +188,12 @@ void accumulate_symbol_evm(std::span<ComplexF> sym_const,
                            double& phase_sq_rad,
                            double& phase_peak_rad,
                            std::size_t& sym_cnt) {
+    const std::size_t base_idx = sym_cnt;
     cpe_conj_out = ComplexF{1.0f, 0.0f};
     if (enable_ptrs_cpe) {
         std::complex<double> cpe_acc{0.0, 0.0};
         for (std::size_t m = 0; m < sym_const.size(); ++m) {
-            const auto sl = slice_3gpp_symbol(sym_const[m], mod_scheme, m);
+            const auto sl = slice_3gpp_symbol(sym_const[m], mod_scheme, base_idx + m);
             const std::complex<double> sd(sym_const[m].real(), sym_const[m].imag());
             const std::complex<double> id(sl.ideal.real(), sl.ideal.imag());
             cpe_acc += sd * std::conj(id);
@@ -286,7 +208,7 @@ void accumulate_symbol_evm(std::span<ComplexF> sym_const,
 
     ideal_out.resize(sym_const.size());
     for (std::size_t m = 0; m < sym_const.size(); ++m) {
-        const auto sl = slice_3gpp_symbol(sym_const[m], mod_scheme, m);
+        const auto sl = slice_3gpp_symbol(sym_const[m], mod_scheme, base_idx + m);
         ideal_out[m] = sl.ideal;
         const std::complex<double> sd(sym_const[m].real(), sym_const[m].imag());
         const std::complex<double> id(sl.ideal.real(), sl.ideal.imag());
@@ -324,19 +246,19 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
 [[nodiscard]] Result<std::span<ComplexF>> equalize_data_symbol(
     const ResourceGrid& grid,
     const AnnexFEvmConfig& cfg,
+    std::span<const ComplexF> slot_h,
     AnnexFScratch& scratch,
     std::size_t d_idx,
     dsp::IFftBackend& fft) {
     const std::size_t l = cfg.data_symbol_indices[d_idx];
     const auto rx_row = grid.symbol_row(l);
-    interpolate_channel_for_symbol(l, scratch, cfg.alloc_sc_count, scratch.h_sym);
     scratch.eq_sc.clear();
     scratch.eq_sc.reserve(cfg.alloc_sc_count);
     const bool has_mask = (d_idx < cfg.data_sc_masks.size() &&
                            cfg.data_sc_masks[d_idx].size() == cfg.alloc_sc_count);
     for (std::size_t k = 0; k < cfg.alloc_sc_count; ++k) {
         if (has_mask && !cfg.data_sc_masks[d_idx][k]) continue;
-        const ComplexF h = scratch.h_sym[k];
+        const ComplexF h = slot_h[k];
         scratch.eq_sc.push_back(safe_div_conj(rx_row[cfg.alloc_sc_start + k], h, 1e-18));
     }
     if (scratch.eq_sc.empty() || !cfg.transform_precoding) {
@@ -397,7 +319,7 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
 
     for (std::size_t d_idx = 0; d_idx < cfg.data_symbol_indices.size(); ++d_idx) {
         if (cfg.data_symbol_indices[d_idx] >= spec.symbols_per_slot) continue;
-        auto sym_const = equalize_data_symbol(out.raw_grid, cfg, scratch, d_idx, fft);
+        auto sym_const = equalize_data_symbol(out.raw_grid, cfg, out.mean_h, scratch, d_idx, fft);
         if (!sym_const) return std::unexpected(sym_const.error());
         if (sym_const->empty()) continue;
         ComplexF cpe_conj{1.0f, 0.0f};
@@ -406,7 +328,7 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
                               phase_peak_rad, sym_cnt);
         if (collect_symbols) {
             annex_f_detail::accumulate_data_dc_contribution(
-                spec, cfg, d_idx, scratch.h_sym, scratch.ideal_syms, cpe_conj, fft, mod_dc_sum);
+                spec, cfg, d_idx, out.mean_h, scratch.ideal_syms, cpe_conj, fft, mod_dc_sum);
             out.eq_syms.insert(out.eq_syms.end(), sym_const->begin(), sym_const->end());
         }
     }
@@ -415,8 +337,9 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
         out.avg_dc -= mod_dc_sum / static_cast<float>(spec.symbols_per_slot);
     }
     if (ref2_sum > 0.0 && sym_cnt > 0) {
+        const double mean_ref2 = ref2_sum / static_cast<double>(sym_cnt);
         out.evm_rms_pct = 100.0 * std::sqrt(err2_sum / ref2_sum);
-        out.evm_peak_pct = 100.0 * std::sqrt(peak_err2);
+        out.evm_peak_pct = 100.0 * std::sqrt(peak_err2 / std::max(mean_ref2, 1e-20));
         out.phase_err_rms_deg =
             std::sqrt(phase_sq_rad / static_cast<double>(sym_cnt)) * (180.0 / std::numbers::pi);
         out.phase_err_peak_deg = phase_peak_rad * (180.0 / std::numbers::pi);
@@ -424,6 +347,33 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
             static_cast<float>(std::clamp(err2_sum / static_cast<double>(sym_cnt), 1e-6, 2.0));
     }
     return out;
+}
+
+[[nodiscard]] Result<void> prepare_dc_cleaned_slot(const SlotGridSpec& spec,
+                                                   std::span<const ComplexF> synced_slot_iq,
+                                                   const AnnexFEvmConfig& cfg,
+                                                   AnnexFScratch& scratch,
+                                                   dsp::IFftBackend& fft,
+                                                   ResourceGrid& raw_center_grid_out,
+                                                   std::vector<ComplexF>& dc_clean_iq_out,
+                                                   ComplexF& c_lo_out) {
+    auto raw_grid = demodulate_slot_grid(spec, synced_slot_iq, cfg.slot_in_subframe, 0, fft);
+    if (!raw_grid) return std::unexpected(raw_grid.error());
+    raw_center_grid_out = std::move(*raw_grid);
+
+    const ComplexF c_lo_0 = annex_f_detail::estimate_pilot_dc_seed(spec, raw_center_grid_out, cfg);
+    dc_clean_iq_out.resize(synced_slot_iq.size());
+    for (std::size_t i = 0; i < synced_slot_iq.size(); ++i) {
+        dc_clean_iq_out[i] = synced_slot_iq[i] - c_lo_0;
+    }
+    auto prelim = evaluate_single_cp_window(spec, dc_clean_iq_out, cfg, 0, true, scratch, fft);
+    if (!prelim) return std::unexpected(prelim.error());
+    const float inv_sqrt_n = static_cast<float>(1.0 / std::sqrt(static_cast<double>(spec.n_fft)));
+    c_lo_out = c_lo_0 + prelim->avg_dc * inv_sqrt_n;
+    for (std::size_t i = 0; i < synced_slot_iq.size(); ++i) {
+        dc_clean_iq_out[i] = synced_slot_iq[i] - c_lo_out;
+    }
+    return {};
 }
 
 void compute_flatness_and_iq_offset(std::span<const ComplexF> channel_est,
@@ -445,6 +395,39 @@ void compute_flatness_and_iq_offset(std::span<const ComplexF> channel_est,
     flatness_db = std::isfinite(max_h_db - min_h_db) ? (max_h_db - min_h_db) : 0.0;
 }
 
+[[nodiscard]] AnnexFEvmResult assemble_annex_f_result(const SlotGridSpec& spec,
+                                                      WindowEvalSummary& center,
+                                                      const WindowEvalSummary& low_w,
+                                                      const WindowEvalSummary& high_w,
+                                                      ResourceGrid&& raw_center_grid,
+                                                      ComplexF c_lo) {
+    AnnexFEvmResult res;
+    res.evm_center_rms_pct = center.evm_rms_pct;
+    res.evm_low_rms_pct = low_w.evm_rms_pct;
+    res.evm_high_rms_pct = high_w.evm_rms_pct;
+    res.evm_annex_f_rms_pct = std::max(res.evm_low_rms_pct, res.evm_high_rms_pct);
+    res.evm_peak_pct = std::max({center.evm_peak_pct, low_w.evm_peak_pct, high_w.evm_peak_pct});
+    res.evm_rms_db = 20.0 * std::log10(std::max(res.evm_annex_f_rms_pct / 100.0, 1e-5));
+    res.evm_peak_db = 20.0 * std::log10(std::max(res.evm_peak_pct / 100.0, 1e-5));
+    res.dmrs_evm_rms_pct = std::max(low_w.dmrs_evm_pct, high_w.dmrs_evm_pct);
+    res.dmrs_evm_peak_db =
+        std::max({center.dmrs_evm_peak_db, low_w.dmrs_evm_peak_db, high_w.dmrs_evm_peak_db});
+    res.phase_error_rms_deg = center.phase_err_rms_deg;
+    res.phase_error_peak_deg = center.phase_err_peak_deg;
+    res.post_eq_noise_var = center.noise_var;
+    res.equalized_data_symbols = std::move(center.eq_syms);
+    res.center_raw_grid =
+        spec.null_dc_subcarrier ? std::move(center.raw_grid) : std::move(raw_center_grid);
+    res.channel_est = std::move(center.mean_h);
+    const ComplexF dc_metric_bin =
+        spec.null_dc_subcarrier
+            ? center.avg_dc
+            : (c_lo * static_cast<float>(std::sqrt(static_cast<double>(spec.n_fft))));
+    compute_flatness_and_iq_offset(res.channel_est, dc_metric_bin, res.iq_origin_offset_dbc,
+                                   res.spectral_flatness_db);
+    return res;
+}
+
 } // namespace
 
 Result<AnnexFEvmResult> evaluate_slot_annex_f(const SlotGridSpec& spec,
@@ -454,43 +437,38 @@ Result<AnnexFEvmResult> evaluate_slot_annex_f(const SlotGridSpec& spec,
     if (!is_valid_slot_grid_spec(spec)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid 3GPP SlotGridSpec for Annex F EVM");
     }
+    if (!dsp::all_finite_iq(synced_slot_iq)) {
+        return make_error(ErrorCode::InvalidArgument, "Non-finite IQ samples for Annex F EVM");
+    }
     if (cfg.alloc_sc_count == 0 || cfg.alloc_sc_start > spec.total_sc() ||
         cfg.alloc_sc_count > spec.total_sc() - cfg.alloc_sc_start) {
         return make_error(ErrorCode::InvalidArgument, "Invalid RB/subcarrier allocation bounds");
     }
 
     AnnexFScratch scratch;
+    ResourceGrid raw_center_grid;
+    std::vector<ComplexF> dc_clean_iq;
+    ComplexF c_lo{0.0f, 0.0f};
+    std::span<const ComplexF> eval_iq = synced_slot_iq;
+    if (!spec.null_dc_subcarrier) {
+        if (auto r = prepare_dc_cleaned_slot(spec, synced_slot_iq, cfg, scratch, fft,
+                                             raw_center_grid, dc_clean_iq, c_lo);
+            !r) {
+            return std::unexpected(r.error());
+        }
+        eval_iq = dc_clean_iq;
+    }
+
     const std::size_t w = annex_f_evm_window_samples(spec, cfg.is_lte_window);
     const int low_off = -static_cast<int>(w / 2);
     const int high_off = static_cast<int>((w + 1) / 2);
-    auto center = evaluate_single_cp_window(spec, synced_slot_iq, cfg, 0, true, scratch, fft);
+    auto center = evaluate_single_cp_window(spec, eval_iq, cfg, 0, true, scratch, fft);
     if (!center) return std::unexpected(center.error());
-    auto low_w = evaluate_single_cp_window(spec, synced_slot_iq, cfg, low_off, false, scratch, fft);
+    auto low_w = evaluate_single_cp_window(spec, eval_iq, cfg, low_off, false, scratch, fft);
     if (!low_w) return std::unexpected(low_w.error());
-    auto high_w =
-        evaluate_single_cp_window(spec, synced_slot_iq, cfg, high_off, false, scratch, fft);
+    auto high_w = evaluate_single_cp_window(spec, eval_iq, cfg, high_off, false, scratch, fft);
     if (!high_w) return std::unexpected(high_w.error());
-
-    AnnexFEvmResult res;
-    res.evm_center_rms_pct = center->evm_rms_pct;
-    res.evm_low_rms_pct = low_w->evm_rms_pct;
-    res.evm_high_rms_pct = high_w->evm_rms_pct;
-    res.evm_annex_f_rms_pct = std::max(res.evm_low_rms_pct, res.evm_high_rms_pct);
-    res.evm_peak_pct = std::max({center->evm_peak_pct, low_w->evm_peak_pct, high_w->evm_peak_pct});
-    res.evm_rms_db = 20.0 * std::log10(std::max(res.evm_annex_f_rms_pct / 100.0, 1e-5));
-    res.evm_peak_db = 20.0 * std::log10(std::max(res.evm_peak_pct / 100.0, 1e-5));
-    res.dmrs_evm_rms_pct = std::max(low_w->dmrs_evm_pct, high_w->dmrs_evm_pct);
-    res.dmrs_evm_peak_db =
-        std::max({center->dmrs_evm_peak_db, low_w->dmrs_evm_peak_db, high_w->dmrs_evm_peak_db});
-    res.phase_error_rms_deg = center->phase_err_rms_deg;
-    res.phase_error_peak_deg = center->phase_err_peak_deg;
-    res.post_eq_noise_var = center->noise_var;
-    res.equalized_data_symbols = std::move(center->eq_syms);
-    res.center_raw_grid = std::move(center->raw_grid);
-    res.channel_est = std::move(center->mean_h);
-    compute_flatness_and_iq_offset(res.channel_est, center->avg_dc, res.iq_origin_offset_dbc,
-                                   res.spectral_flatness_db);
-    return res;
+    return assemble_annex_f_result(spec, *center, *low_w, *high_w, std::move(raw_center_grid), c_lo);
 }
 
 } // namespace astrolabe::standards::threegpp

@@ -10,10 +10,12 @@ namespace astrolabe::standards::threegpp {
 
 namespace {
 
-constexpr std::array<std::string_view, 19> kStale1CcKeys{{
+constexpr std::array<std::string_view, 31> kStale1CcKeys{{
     "ch", "dir", "preset", "bw", "scs", "mod", "mcs", "tp", "waveform",
-    "rb_start", "rb_num", "rb_len", "uci_bits", "dmrs_type_map", "mux_uci",
-    "pucch_fmt", "prach_fmt", "prach_idx", "srs_comb",
+    "rb_start", "rb_num", "rb_len", "uci_bits", "dmrs_type_map", "dmrs_type",
+    "dual_dmrs", "tbs", "mux_uci", "pucch_fmt", "pucch_occ_idx", "pucch_occ_len",
+    "uci_payload", "expected_uci_payload", "prach_fmt", "prach_idx", "prach_root",
+    "prach_ncs", "prach_rb_offset", "srs_comb", "srs_comb_off", "srs_symbols",
 }};
 
 void erase_all_cc_prefixes(ParameterMap& params) {

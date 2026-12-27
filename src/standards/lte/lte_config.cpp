@@ -94,6 +94,18 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
     threegpp::ModScheme::Qam256, threegpp::ModScheme::Qam256,
 }};
 
+// 3GPP TS 36.213 Table 7.1.7.1-1 / 7.1.7.1-1A DL PDSCH MCS modulation mapping (QPSK 0..9, 16QAM 10..16, 64QAM 17..24, 256QAM 25..28).
+[[nodiscard]] constexpr threegpp::ModScheme lte_mcs_mod_scheme(int mcs, LteLinkDir dir) noexcept {
+    const auto idx = static_cast<std::size_t>(std::clamp(mcs, 0, 28));
+    if (dir == LteLinkDir::Downlink) {
+        if (idx <= 9) return threegpp::ModScheme::Qpsk;
+        if (idx <= 16) return threegpp::ModScheme::Qam16;
+        if (idx <= 24) return threegpp::ModScheme::Qam64;
+        return threegpp::ModScheme::Qam256;
+    }
+    return kLteUlMcsModTable[idx];
+}
+
 [[nodiscard]] std::size_t compute_lte_tbs_bits(std::size_t rb_num,
                                                threegpp::ModScheme mod,
                                                int mcs) noexcept {
@@ -101,7 +113,7 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
     const double code_rate = std::clamp(0.18 + 0.025 * static_cast<double>(std::clamp(mcs, 0, 28)),
                                         0.15, 0.85);
     const double raw_bits = static_cast<double>(rb_num * 12 * 10 * qm) * code_rate - 24.0;
-    const auto clamped = static_cast<std::size_t>(std::clamp(raw_bits, 40.0, 6120.0));
+    const auto clamped = static_cast<std::size_t>(std::clamp(raw_bits, 40.0, 97896.0));
     return (clamped / 8) * 8;
 }
 
@@ -161,32 +173,67 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
     return {};
 }
 
+[[nodiscard]] Result<void> apply_lte_channel_token(const ParameterMap& pm,
+                                                   std::string_view pfx,
+                                                   std::string_view raw_ch,
+                                                   LteResolvedConfig& cfg,
+                                                   bool& applied_etm_ch,
+                                                   std::size_t& etm_rb_num) {
+    const std::string u = to_upper(trim(raw_ch));
+    if (u == "PDSCH" || u == "DL") {
+        cfg.dir = LteLinkDir::Downlink;
+        return {};
+    }
+    if (u.rfind("ETM", 0) == 0) {
+        const auto it = std::find_if(kLtePresets.begin(), kLtePresets.end(),
+                                     [&](const LtePresetRow& row) { return row.name == u; });
+        if (it == kLtePresets.end()) {
+            return make_error(ErrorCode::InvalidArgument, "Unknown LTE E-TM channel: " + u);
+        }
+        cfg.dir = LteLinkDir::Downlink;
+        cfg.dl_profile = std::string(it->dl_profile);
+        cfg.mod = it->mod;
+        cfg.mcs = it->mcs;
+        etm_rb_num = std::min(it->rb_num, cfg.bw.n_rb);
+        applied_etm_ch = true;
+        return {};
+    }
+    for (const auto& r : kUlChAliases) {
+        if (u == r.alias) {
+            cfg.ul_ch = r.ch;
+            if (!find_prefixed(pm, pfx, "dir").has_value()) cfg.dir = LteLinkDir::Uplink;
+            return {};
+        }
+    }
+    return make_error(ErrorCode::InvalidArgument, "Unknown LTE channel: " + u);
+}
+
 [[nodiscard]] Result<void> parse_channel_and_alloc(const ParameterMap& pm,
                                                    std::string_view pfx,
                                                    LteResolvedConfig& cfg) {
+    if (auto ca_s = pm.find("ca"); ca_s != pm.end()) {
+        const std::string cu = to_upper(trim(ca_s->second));
+        if (cu != "1CC" && cu != "OFF" && cu != "0" && cu != "FALSE" &&
+            cu != "2CC" && cu != "ON" && cu != "2" && cu != "1" && cu != "TRUE") {
+            return make_error(ErrorCode::InvalidArgument, "Unsupported LTE ca mode: " + cu);
+        }
+    }
+    bool applied_etm_ch = false;
+    std::size_t etm_rb_num = cfg.rb_num;
     if (auto ch_s = find_prefixed(pm, pfx, "ch")) {
-        const std::string u = to_upper(trim(*ch_s));
-        if (u == "PDSCH" || u == "DL" || u.rfind("ETM", 0) == 0) {
-            cfg.dir = LteLinkDir::Downlink;
-            if (u.rfind("ETM", 0) == 0) cfg.dl_profile = u;
-        } else {
-            bool matched = false;
-            for (const auto& r : kUlChAliases) {
-                if (u == r.alias) {
-                    cfg.ul_ch = r.ch;
-                    if (!find_prefixed(pm, pfx, "dir").has_value()) cfg.dir = LteLinkDir::Uplink;
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) return make_error(ErrorCode::InvalidArgument, "Unknown LTE channel: " + u);
+        if (auto r = apply_lte_channel_token(pm, pfx, *ch_s, cfg, applied_etm_ch, etm_rb_num); !r) {
+            return r;
         }
     }
     auto rb_len_opt = find_prefixed(pm, pfx, "rb_num");
     if (!rb_len_opt) rb_len_opt = find_prefixed(pm, pfx, "rb_len");
-    if (!rb_len_opt && find_prefixed(pm, pfx, "bw").has_value() &&
-        !find_prefixed(pm, pfx, "preset").has_value()) {
-        cfg.rb_num = cfg.bw.n_rb;
+    if (!rb_len_opt) {
+        if (applied_etm_ch) cfg.rb_num = etm_rb_num;
+        else if (cfg.dir == LteLinkDir::Uplink && cfg.ul_ch == LteUlChannel::Pucch) cfg.rb_num = 1;
+        else if (find_prefixed(pm, pfx, "bw").has_value() &&
+                 !find_prefixed(pm, pfx, "preset").has_value()) {
+            cfg.rb_num = cfg.bw.n_rb;
+        }
     }
     if (auto rbs = find_prefixed(pm, pfx, "rb_start")) {
         auto v = parse_size(*rbs);
@@ -198,10 +245,15 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
         if (!v || *v == 0) return make_error(ErrorCode::InvalidArgument, "LTE rb_num must be >= 1");
         cfg.rb_num = *v;
     }
-    if (cfg.rb_start + cfg.rb_num > cfg.bw.n_rb) {
+    if (cfg.rb_start >= cfg.bw.n_rb || cfg.rb_num > cfg.bw.n_rb - cfg.rb_start) {
         return make_error(ErrorCode::InvalidArgument,
                           "LTE RB allocation exceeds carrier N_RB (" +
                               std::to_string(cfg.bw.n_rb) + ")");
+    }
+    if (cfg.dir == LteLinkDir::Uplink && cfg.ul_ch == LteUlChannel::Pusch &&
+        !threegpp::is_235_smooth(cfg.rb_num)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "LTE UL PUSCH rb_num must be {2,3,5}-smooth (TS 36.211 §5.3.3)");
     }
     return {};
 }
@@ -213,16 +265,20 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
         auto v = threegpp::parse_3gpp_int_range(*ms, "mcs", 0, 28);
         if (!v) return std::unexpected(v.error());
         cfg.mcs = *v;
-        cfg.mod = kLteUlMcsModTable[static_cast<std::size_t>(*v)];
+        cfg.mod = lte_mcs_mod_scheme(*v, cfg.dir);
     }
     if (auto mod_s = find_prefixed(pm, pfx, "mod")) {
         auto m = threegpp::parse_mod_scheme(*mod_s);
         if (!m) return std::unexpected(m.error());
+        if (*m == threegpp::ModScheme::Bpsk || *m == threegpp::ModScheme::Pi2Bpsk) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "LTE PUSCH/PDSCH only supports QPSK, 16QAM, 64QAM, or 256QAM");
+        }
         cfg.mod = *m;
     }
     cfg.tbs_bits = compute_lte_tbs_bits(cfg.rb_num, cfg.mod, cfg.mcs);
     if (auto tbs_s = find_prefixed(pm, pfx, "tbs")) {
-        auto v = threegpp::parse_3gpp_size_range(*tbs_s, "tbs", 16, 65536);
+        auto v = threegpp::parse_3gpp_size_range(*tbs_s, "tbs", 16, 131072);
         if (!v) return std::unexpected(v.error());
         cfg.tbs_bits = *v;
     }
@@ -302,21 +358,27 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
         if (!v || *v > 63) return make_error(ErrorCode::InvalidArgument, "PRACH preamble 0..63");
         cfg.prach_preamble_idx = *v;
     }
+    const std::size_t max_root = (cfg.prach_format == 4) ? 137u : 837u;
+    const std::size_t max_ncs = (cfg.prach_format == 4) ? 138u : 838u;
     if (auto prr = find_prefixed(pm, pfx, "prach_root")) {
         auto v = parse_size(*prr);
-        if (!v || *v > 837) return make_error(ErrorCode::InvalidArgument, "PRACH root in 0..837");
+        if (!v || *v > max_root) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "PRACH root out of range [0, " + std::to_string(max_root) + "]");
+        }
         cfg.prach_root_seq_idx = *v;
     }
     if (auto ncs = find_prefixed(pm, pfx, "prach_ncs")) {
         auto v = parse_size(*ncs);
-        if (!v || *v == 0 || *v > 838) {
-            return make_error(ErrorCode::InvalidArgument, "LTE prach_ncs must be in 1..838");
+        if (!v || *v > max_ncs) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "LTE prach_ncs out of range [0, " + std::to_string(max_ncs) + "]");
         }
         cfg.prach_ncs = *v;
     }
     if (auto prbo = find_prefixed(pm, pfx, "prach_rb_offset")) {
         auto v = parse_size(*prbo);
-        if (!v || *v + 6 > cfg.bw.n_rb) {
+        if (!v || cfg.bw.n_rb < 6 || *v > cfg.bw.n_rb - 6) {
             return make_error(ErrorCode::InvalidArgument, "LTE prach_rb_offset exceeds carrier");
         }
         cfg.prach_rb_offset = *v;
@@ -340,8 +402,8 @@ constexpr std::array<threegpp::ModScheme, 29> kLteUlMcsModTable{{
     }
     if (auto idl = find_prefixed(pm, pfx, "idle_us")) {
         auto v = parse_double(*idl);
-        if (!v || !std::isfinite(*v) || *v < 0.0) {
-            return make_error(ErrorCode::InvalidArgument, "Invalid idle_us");
+        if (!v || !std::isfinite(*v) || *v < 0.0 || *v > 100000.0) {
+            return make_error(ErrorCode::InvalidArgument, "LTE idle_us must be in [0, 100000]");
         }
         cfg.idle_us = *v;
     }

@@ -110,6 +110,12 @@ void siso_forward_alpha(std::span<const float> sys_llr,
             const float g = 0.5f * ((u ? -ls : ls) + (z ? -lp : lp));
             alpha[k + 1][ns] = std::max(alpha[k + 1][ns], alpha[k][st] + g);
         }
+        const float max_a = *std::max_element(alpha[k + 1].begin(), alpha[k + 1].end());
+        if (std::isfinite(max_a) && max_a > kNegInf * 0.5f) {
+            for (float& v : alpha[k + 1]) {
+                if (v > kNegInf * 0.5f) v -= max_a;
+            }
+        }
     }
 }
 
@@ -151,6 +157,12 @@ void siso_max_log_map(std::span<const float> sys_llr,
             extrinsic_out[k] =
                 std::clamp(0.75f * (app_out[k] - sys_llr[k] - apriori_llr[k]), -32.0f, 32.0f);
         }
+        const float max_b = *std::max_element(prev_beta.begin(), prev_beta.end());
+        if (std::isfinite(max_b) && max_b > kNegInf * 0.5f) {
+            for (float& v : prev_beta) {
+                if (v > kNegInf * 0.5f) v -= max_b;
+            }
+        }
         beta = prev_beta;
     }
 }
@@ -181,7 +193,9 @@ struct TurboChannelStreams {
     for (std::size_t i = 0; i < coded_llrs.size();) {
         const std::size_t pos = (k0 + j++) % lay.n_cb;
         if (is_null[pos] != 0u) continue;
-        cb_llr[pos] += coded_llrs[i++];
+        const float raw = coded_llrs[i++];
+        const float safe = std::isfinite(raw) ? std::clamp(raw, -1e4f, 1e4f) : 0.0f;
+        cb_llr[pos] = std::clamp(cb_llr[pos] + safe, -1e4f, 1e4f);
     }
 
     std::array<std::vector<float>, 3> d_llr;

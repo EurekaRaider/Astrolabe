@@ -1,3 +1,5 @@
+#include <astrolabe/dsp/fft.hpp>
+#include <astrolabe/dsp/fir_filter.hpp>
 #include <astrolabe/dsp/rational_resampler.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/standards/3gpp/ca_combiner.hpp>
@@ -180,6 +182,103 @@ void populate_2cc_metrics(const MeasurementResult& cc0,
     };
 }
 
+[[nodiscard]] std::span<const ComplexF> gate_2cc_active_iq(std::span<const ComplexF> wide_iq,
+                                                           double fs_hz) noexcept {
+    const double raw_blk =
+        (std::isfinite(fs_hz) && fs_hz > 0.0) ? std::clamp(fs_hz * 10e-6, 32.0, 4096.0) : 32.0;
+    const auto blk_samples = static_cast<std::size_t>(raw_blk);
+    const std::size_t n_blk = wide_iq.size() / blk_samples;
+    if (n_blk < 4) return wide_iq;
+
+    std::vector<double> blk_mw(n_blk, 0.0);
+    double peak_mw = 0.0;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        blk_mw[b] = dsp::compute_power_stats_mw(wide_iq.subspan(b * blk_samples, blk_samples)).mean_mw;
+        peak_mw = std::max(peak_mw, blk_mw[b]);
+    }
+    if (!(peak_mw > 1e-20)) return wide_iq;
+
+    const double on_thresh = 0.02 * peak_mw;
+    std::size_t on_cnt = 0;
+    std::size_t best_start = 0, best_len = 0, cur_start = 0, cur_len = 0;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        if (blk_mw[b] >= on_thresh) {
+            ++on_cnt;
+            if (cur_len == 0) cur_start = b;
+            ++cur_len;
+            if (cur_len > best_len) {
+                best_start = cur_start;
+                best_len = cur_len;
+            }
+        } else {
+            cur_len = 0;
+        }
+    }
+    if (on_cnt == n_blk || best_len == 0) return wide_iq;
+    return wide_iq.subspan(best_start * blk_samples, best_len * blk_samples);
+}
+
+void apply_rc_channel_mask(std::span<ComplexF> fd, double fs_hz,
+                           double f_pass, double f_stop) noexcept {
+    const std::size_t n_fft = fd.size(), half = n_fft / 2;
+    const double df = fs_hz / static_cast<double>(n_fft);
+    for (std::size_t k = 0; k < n_fft; ++k) {
+        const double abs_f = static_cast<double>((k <= half) ? k : (n_fft - k)) * df;
+        if (abs_f >= f_stop) fd[k] = ComplexF{0.0f, 0.0f};
+        else if (abs_f > f_pass) {
+            const double t = (abs_f - f_pass) / (f_stop - f_pass);
+            fd[k] *= static_cast<float>(0.5 * (1.0 + std::cos(std::numbers::pi * t)));
+        }
+    }
+}
+
+[[nodiscard]] Result<void> apply_cc_channel_select_filter(std::vector<ComplexF>& iq, double fs_hz,
+                                                          double cc_bw_hz, double cc_occupied_bw_hz,
+                                                          double adjacent_edge_hz) {
+    if (iq.empty() || !(cc_bw_hz > 0.0)) return {};
+    double f_pass = 0.492 * cc_bw_hz;
+    double f_stop = std::min(0.498 * fs_hz, std::max(f_pass + 1e3, 0.504 * cc_bw_hz));
+    const double pass_half = 0.5 * cc_occupied_bw_hz;
+    const double eff_adj = std::min(adjacent_edge_hz, 0.5 * fs_hz);
+    if (cc_occupied_bw_hz > 0.0 && eff_adj > pass_half) {
+        const double gap = std::max(2.0e3, eff_adj - pass_half);
+        f_pass = pass_half + 0.15 * gap;
+        f_stop = std::min(0.498 * fs_hz, pass_half + 0.85 * gap);
+    }
+    if (!(f_stop > f_pass) || f_pass >= 0.495 * fs_hz) return {};
+    auto fft = dsp::create_default_fft_backend();
+    if (iq.size() > (1u << 20)) {
+        constexpr std::size_t kBlkFft = 65536, kHalfOv = 4096, kStep = kBlkFft - 2 * kHalfOv;
+        std::vector<ComplexF> td(kBlkFft), fd(kBlkFft), out(iq.size());
+        for (std::size_t pos = 0; pos < iq.size(); pos += kStep) {
+            std::fill(td.begin(), td.end(), ComplexF{0.0f, 0.0f});
+            const std::size_t src0 = (pos >= kHalfOv) ? (pos - kHalfOv) : 0;
+            const std::size_t dst0 = (pos >= kHalfOv) ? 0 : (kHalfOv - pos);
+            const std::size_t copy_n = std::min(iq.size() - src0, kBlkFft - dst0);
+            std::copy_n(iq.begin() + static_cast<std::ptrdiff_t>(src0), copy_n,
+                        td.begin() + static_cast<std::ptrdiff_t>(dst0));
+            if (auto r = fft->forward(td, fd); !r) return r;
+            apply_rc_channel_mask(fd, fs_hz, f_pass, f_stop);
+            if (auto r = fft->inverse(fd, td); !r) return r;
+            std::copy_n(td.begin() + static_cast<std::ptrdiff_t>(kHalfOv),
+                        std::min(kStep, iq.size() - pos),
+                        out.begin() + static_cast<std::ptrdiff_t>(pos));
+        }
+        iq = std::move(out);
+        return {};
+    }
+    const std::size_t pad = std::clamp<std::size_t>(iq.size() / 4, 256, 4096);
+    std::size_t n_fft = 1024;
+    while (n_fft < iq.size() + pad) n_fft <<= 1;
+    std::vector<ComplexF> td(n_fft, ComplexF{0.0f, 0.0f}), fd(n_fft);
+    std::copy(iq.begin(), iq.end(), td.begin());
+    if (auto r = fft->forward(td, fd); !r) return r;
+    apply_rc_channel_mask(fd, fs_hz, f_pass, f_stop);
+    if (auto r = fft->inverse(fd, td); !r) return r;
+    std::copy_n(td.begin(), iq.size(), iq.begin());
+    return {};
+}
+
 } // namespace
 
 double compute_lte_2cc_spacing_hz(double bw0_mhz, double bw1_mhz) noexcept {
@@ -212,15 +311,43 @@ std::pair<double, double> compute_2cc_center_offsets_hz(double bw0_hz,
     return {cc0_off_hz, cc1_off_hz};
 }
 
+[[nodiscard]] Result<void> validate_2cc_combine_inputs(const IdealBasebandWaveform& cc0,
+                                                       const IdealBasebandWaveform& cc1,
+                                                       double cc0_offset_hz,
+                                                       double cc1_offset_hz,
+                                                       double wide_sample_rate_hz,
+                                                       double aggregated_bw_hz) {
+    if (cc0.samples.empty() || cc1.samples.empty() || !std::isfinite(cc0.sample_rate_hz) ||
+        !(cc0.sample_rate_hz > 0.0) || !std::isfinite(cc1.sample_rate_hz) ||
+        !(cc1.sample_rate_hz > 0.0) || !std::isfinite(wide_sample_rate_hz) ||
+        !(wide_sample_rate_hz > 0.0) || !std::isfinite(cc0_offset_hz) ||
+        !std::isfinite(cc1_offset_hz) || !std::isfinite(aggregated_bw_hz) ||
+        !(aggregated_bw_hz > 0.0) || !std::isfinite(cc0.occupied_bw_hz) ||
+        cc0.occupied_bw_hz < 0.0 || !std::isfinite(cc1.occupied_bw_hz) ||
+        cc1.occupied_bw_hz < 0.0) {
+        return make_error(ErrorCode::InvalidArgument, "Invalid single-CC waveforms for 2CC combine");
+    }
+    const double req_half_span_hz =
+        std::max({0.5 * aggregated_bw_hz,
+                  std::abs(cc0_offset_hz) + 0.5 * cc0.occupied_bw_hz,
+                  std::abs(cc1_offset_hz) + 0.5 * cc1.occupied_bw_hz});
+    if (0.5 * wide_sample_rate_hz + 0.5 < req_half_span_hz) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Wideband sample rate below Nyquist for 2CC carrier offsets/bandwidths");
+    }
+    return {};
+}
+
 Result<IdealBasebandWaveform> combine_2cc_waveforms(const IdealBasebandWaveform& cc0,
                                                     const IdealBasebandWaveform& cc1,
                                                     double cc0_offset_hz,
                                                     double cc1_offset_hz,
                                                     double wide_sample_rate_hz,
                                                     double aggregated_bw_hz) {
-    if (cc0.samples.empty() || cc1.samples.empty() || !(cc0.sample_rate_hz > 0.0) ||
-        !(cc1.sample_rate_hz > 0.0) || !(wide_sample_rate_hz > 0.0)) {
-        return make_error(ErrorCode::InvalidArgument, "Invalid single-CC waveforms for 2CC combine");
+    if (auto r = validate_2cc_combine_inputs(cc0, cc1, cc0_offset_hz, cc1_offset_hz,
+                                             wide_sample_rate_hz, aggregated_bw_hz);
+        !r) {
+        return std::unexpected(r.error());
     }
     const std::size_t act0_n = native_active_samples(cc0);
     const std::size_t act1_n = native_active_samples(cc1);
@@ -239,9 +366,9 @@ Result<IdealBasebandWaveform> combine_2cc_waveforms(const IdealBasebandWaveform&
     const std::size_t n_len = std::max(active_len, std::max(up0->first.size(), up1->first.size()));
     up0->first.resize(n_len, ComplexF{0.0f, 0.0f});
     up1->first.resize(n_len, ComplexF{0.0f, 0.0f});
-    dsp::frequency_shift_inplace(std::span<ComplexF>(up0->first.data(), active_len),
+    dsp::frequency_shift_inplace(up0->first,
                                  2.0 * std::numbers::pi * cc0_offset_hz / wide_sample_rate_hz, 0.0);
-    dsp::frequency_shift_inplace(std::span<ComplexF>(up1->first.data(), active_len),
+    dsp::frequency_shift_inplace(up1->first,
                                  2.0 * std::numbers::pi * cc1_offset_hz / wide_sample_rate_hz, 0.0);
 
     IdealBasebandWaveform wf{cc0.standard_name + "_2CC",
@@ -268,10 +395,16 @@ Result<IdealBasebandWaveform> combine_2cc_waveforms(const IdealBasebandWaveform&
 Result<CalibratedIqBurst> extract_cc_subburst(const CalibratedIqBurst& wide_burst,
                                               double cc_offset_hz,
                                               double target_cc_sample_rate_hz,
-                                              double cc_bw_hz) {
+                                              double cc_bw_hz,
+                                              double cc_occupied_bw_hz,
+                                              double adjacent_edge_hz) {
     const auto wide_ch = wide_burst.channel_view(0);
-    if (wide_ch.empty() || !(wide_burst.meta.sample_rate_hz > 0.0) ||
-        !(target_cc_sample_rate_hz > 0.0)) {
+    if (wide_ch.empty() || !std::isfinite(wide_burst.meta.sample_rate_hz) ||
+        !(wide_burst.meta.sample_rate_hz > 0.0) || !std::isfinite(target_cc_sample_rate_hz) ||
+        !(target_cc_sample_rate_hz > 0.0) || !std::isfinite(cc_offset_hz) ||
+        !std::isfinite(cc_bw_hz) || cc_bw_hz < 0.0 || !std::isfinite(cc_occupied_bw_hz) ||
+        cc_occupied_bw_hz < 0.0 || !std::isfinite(adjacent_edge_hz) || adjacent_edge_hz < 0.0 ||
+        !dsp::all_finite_iq(wide_ch)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid wideband burst for CC extraction");
     }
     if (std::abs(cc_offset_hz) + 0.5 * cc_bw_hz > 0.5 * wide_burst.meta.sample_rate_hz * 1.02) {
@@ -286,6 +419,11 @@ Result<CalibratedIqBurst> extract_cc_subburst(const CalibratedIqBurst& wide_burs
     auto resampled =
         dsp::resample_iq(shifted, wide_burst.meta.sample_rate_hz, target_cc_sample_rate_hz);
     if (!resampled) return std::unexpected(resampled.error());
+    if (auto f_res = apply_cc_channel_select_filter(
+            *resampled, target_cc_sample_rate_hz, cc_bw_hz, cc_occupied_bw_hz, adjacent_edge_hz);
+        !f_res) {
+        return std::unexpected(f_res.error());
+    }
 
     CalibratedIqBurst sub;
     sub.meta = wide_burst.meta;
@@ -306,13 +444,15 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
                                             std::span<const SemLimitSegment> agg_sem_segments,
                                             dsp::IFftBackend& fft,
                                             double aclr_limit_dbc) {
-    const auto wide_iq = wide_burst.channel_view(0);
-    const auto pwr = dsp::compute_power_stats_mw(wide_iq);
+    auto wide_iq_res = validate_3gpp_burst_iq(wide_burst, standard_label);
+    if (!wide_iq_res) return std::unexpected(wide_iq_res.error());
+    const auto active_iq = gate_2cc_active_iq(*wide_iq_res, wide_burst.meta.sample_rate_hz);
+    const auto pwr = dsp::compute_power_stats_mw(active_iq);
     const double p_rms_dbm = 10.0 * std::log10(std::max(1e-20, pwr.mean_mw));
     const double p_peak_dbm = 10.0 * std::log10(std::max(1e-20, pwr.peak_mw));
 
     auto tr_res = build_burst_spectrum_trace(
-        wide_iq, wide_burst.meta.center_freq_hz, wide_burst.meta.sample_rate_hz, fft, 4096);
+        active_iq, wide_burst.meta.center_freq_hz, wide_burst.meta.sample_rate_hz, fft, 4096);
     if (!tr_res) return std::unexpected(tr_res.error());
     const double agg_obw_hz =
         compute_obw_99_hz(*tr_res, wide_burst.meta.center_freq_hz, 0.55 * aggregated_bw_hz);

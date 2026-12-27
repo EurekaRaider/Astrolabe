@@ -9,15 +9,18 @@
 #include <astrolabe/standards/3gpp/crc_and_rm.hpp>
 #include <astrolabe/standards/3gpp/modulation_llr.hpp>
 #include <astrolabe/standards/3gpp/ofdm_grid.hpp>
+#include <astrolabe/standards/3gpp/param_merge.hpp>
+#include <astrolabe/standards/3gpp/phy_common.hpp>
 #include <astrolabe/standards/3gpp/rf_spectrum_time.hpp>
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
-#include <iostream>
+#include <limits>
 #include <numbers>
 #include <random>
-#include <thread>
+#include <span>
 #include <vector>
 
 namespace {
@@ -211,35 +214,19 @@ TEST(ThreeGppCommonTest, SemFailClosedNanAndExtremeBounds) {
     EXPECT_EQ(sem_empty.evaluated_points, 0u);
 
     // 2. Narrow trace strictly inside +-BW/2 -> zero OOB bins evaluated
-    SpectrumTrace narrow_spec;
-    narrow_spec.start_freq_hz = 1945e6;
-    narrow_spec.bin_spacing_hz = 100e3;
-    narrow_spec.rbw_hz = 100e3;
-    narrow_spec.power_dbm.assign(100, -20.0f); // 1945..1954.9 MHz inside [1940, 1960] MHz
-    const auto sem_narrow = evaluate_3gpp_sem(narrow_spec, 1950e6, 20.0e6, segs);
-    EXPECT_EQ(sem_narrow.evaluated_points, 0u);
+    SpectrumTrace narrow_spec{1945e6, 100e3, 100e3, std::vector<float>(100, -20.0f), 1, {}};
+    EXPECT_EQ(evaluate_3gpp_sem(narrow_spec, 1950e6, 20.0e6, segs).evaluated_points, 0u);
 
     // 3. NaN bin inside OOB zone must fail closed (never pass)
-    SpectrumTrace nan_spec;
-    nan_spec.start_freq_hz = 1920e6;
-    nan_spec.bin_spacing_hz = 100e3;
-    nan_spec.rbw_hz = 100e3;
-    nan_spec.power_dbm.assign(601, -70.0f);
-    nan_spec.power_dbm[100] = std::numeric_limits<float>::quiet_NaN(); // 1930 MHz (10 MHz OOB)
-    const auto sem_nan = evaluate_3gpp_sem(nan_spec, 1950e6, 20.0e6, segs);
-    EXPECT_FALSE(sem_nan.pass);
+    SpectrumTrace nan_spec{1920e6, 100e3, 100e3, std::vector<float>(601, -70.0f), 1, {}};
+    nan_spec.power_dbm[100] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(evaluate_3gpp_sem(nan_spec, 1950e6, 20.0e6, segs).pass);
 
     // 4. Extreme frequency bounds must clamp safely without float-to-int UB
-    SpectrumTrace extreme_spec;
-    extreme_spec.start_freq_hz = -1.0e18;
-    extreme_spec.bin_spacing_hz = 1.0e15;
-    extreme_spec.rbw_hz = 100e3;
-    extreme_spec.power_dbm.assign(64, -80.0f);
-    const auto sem_ext = evaluate_3gpp_sem(extreme_spec, 1.0e18, 20.0e6, segs);
-    EXPECT_EQ(sem_ext.evaluated_points, 0u);
+    SpectrumTrace extreme_spec{-1.0e18, 1.0e15, 100e3, std::vector<float>(64, -80.0f), 1, {}};
+    EXPECT_EQ(evaluate_3gpp_sem(extreme_spec, 1.0e18, 20.0e6, segs).evaluated_points, 0u);
     AclrSpec aclr_spec{};
-    const auto aclr_ext = evaluate_3gpp_aclr(extreme_spec, 1.0e18, aclr_spec);
-    EXPECT_FALSE(aclr_ext.available);
+    EXPECT_FALSE(evaluate_3gpp_aclr(extreme_spec, 1.0e18, aclr_spec).available);
 }
 
 TEST(ThreeGppCommonTest, AclrFailClosedAndSemOverlayGeometry) {
@@ -249,61 +236,34 @@ TEST(ThreeGppCommonTest, AclrFailClosedAndSemOverlayGeometry) {
         {5.0e6, 20.0e6, -13.0, -25.0, 1.0e6},
     };
     AclrSpec aclr_spec{};
+    SpectrumTrace narrow_30m{1950e6 - 15.36e6, 15e3, 22.5e3, std::vector<float>(2049, -60.0f), 1, {}};
+    EXPECT_FALSE(evaluate_3gpp_aclr(narrow_30m, 1950e6, aclr_spec).available);
 
-    // Narrow 30.72 MS/s trace (+-15.36 MHz) covers UTRA1 (+-12.5 MHz) but NOT E-UTRA adj (+-20 MHz)
-    SpectrumTrace narrow_30m;
-    narrow_30m.start_freq_hz = 1950e6 - 15.36e6;
-    narrow_30m.bin_spacing_hz = 15e3;
-    narrow_30m.rbw_hz = 22.5e3;
-    narrow_30m.power_dbm.assign(2049, -60.0f);
-    const auto aclr_30m = evaluate_3gpp_aclr(narrow_30m, 1950e6, aclr_spec);
-    EXPECT_FALSE(aclr_30m.available);
-
-    // 4c. NaN bin inside upper adjacent channel must fail closed (worst_adj_dbc > 0 dBc)
-    SpectrumTrace aclr_nan_spec;
-    aclr_nan_spec.start_freq_hz = 1910e6;
-    aclr_nan_spec.bin_spacing_hz = 100e3;
-    aclr_nan_spec.rbw_hz = 100e3;
-    aclr_nan_spec.power_dbm.assign(801, -70.0f); // 1910..1990 MHz
+    SpectrumTrace aclr_nan_spec{1910e6, 100e3, 100e3, std::vector<float>(801, -70.0f), 1, {}};
     for (std::size_t i = 310; i <= 490; ++i) aclr_nan_spec.power_dbm[i] = -25.0f;
-    aclr_nan_spec.power_dbm[600] = std::numeric_limits<float>::quiet_NaN(); // 1970 MHz (+20 MHz adj_upper)
+    aclr_nan_spec.power_dbm[600] = std::numeric_limits<float>::quiet_NaN();
     const auto aclr_nan = evaluate_3gpp_aclr(aclr_nan_spec, 1950e6, aclr_spec);
     EXPECT_TRUE(aclr_nan.available && aclr_nan.worst_adj_dbc > 0.0);
 
-    // 5. SEM overlay segments finite, symmetric, and strictly out-of-band (no synthetic in-band cap)
-    SpectrumTrace ref_spec;
-    ref_spec.start_freq_hz = 3400e6;
-    ref_spec.bin_spacing_hz = 100e3;
-    ref_spec.rbw_hz = 100e3;
-    ref_spec.power_dbm.assign(2000, -60.0f);
+    SpectrumTrace ref_spec{3400e6, 100e3, 100e3, std::vector<float>(2000, -60.0f), 1, {}};
     const auto mask_segs = build_3gpp_sem_mask_overlay(ref_spec, 3500e6, 100.0e6, segs);
     ASSERT_EQ(mask_segs.size(), 6u);
-    const double lo_edge_hz = 3450e6;
-    const double hi_edge_hz = 3550e6;
-    for (std::size_t i = 0; i < mask_segs.size(); ++i) {
-        const auto& s = mask_segs[i];
+    const double lo_edge_hz = 3450e6, hi_edge_hz = 3550e6;
+    for (const auto& s : mask_segs) {
         EXPECT_TRUE(std::isfinite(s.start_freq_hz) && std::isfinite(s.stop_freq_hz));
         EXPECT_TRUE(std::isfinite(s.start_limit_dbm) && std::isfinite(s.stop_limit_dbm));
         EXPECT_LT(s.start_freq_hz, s.stop_freq_hz);
-        // Must never span into the in-band carrier interior (lo_edge_hz, hi_edge_hz)
         EXPECT_TRUE(s.stop_freq_hz <= lo_edge_hz + 1.0 || s.start_freq_hz >= hi_edge_hz - 1.0);
     }
     EXPECT_DOUBLE_EQ(mask_segs[2].stop_freq_hz, lo_edge_hz);
     EXPECT_DOUBLE_EQ(mask_segs[3].start_freq_hz, hi_edge_hz);
-    // Outward limits on upper shoulder must be monotonically non-increasing
     EXPECT_GE(mask_segs[3].start_limit_dbm, mask_segs[4].start_limit_dbm);
     EXPECT_GE(mask_segs[4].start_limit_dbm, mask_segs[5].start_limit_dbm);
 }
 
 TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
     auto fft = dsp::create_default_fft_backend();
-    SlotGridSpec spec;
-    spec.n_fft = 256;
-    spec.scs_hz = 30000.0;
-    spec.total_rb = 11;
-    spec.symbols_per_slot = 14;
-    spec.mu = 1;
-
+    SlotGridSpec spec{.n_fft = 256, .scs_hz = 30000.0, .total_rb = 11, .symbols_per_slot = 14, .mu = 1};
     const std::size_t slot_len = slot_total_samples(spec, 0);
     std::vector<ComplexF> short_iq(slot_len - 1, ComplexF{0.1f, 0.0f});
     EXPECT_FALSE(acquire_slot_sync(short_iq, spec, 0, 0, 12, {}, *fft).has_value());
@@ -312,7 +272,6 @@ TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
     nan_iq[slot_len / 2] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
     EXPECT_FALSE(acquire_slot_sync(nan_iq, spec, 0, 0, 12, {}, *fft).has_value());
 
-    // 2CC combine, subburst extraction, OBW, RB profile, and narrow-capture merge fail-closed
     ResourceGrid g(14, 12 * 10);
     for (std::size_t l : {12u, 13u}) {
         auto row = g.symbol_row(l);
@@ -324,16 +283,10 @@ TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
     EXPECT_NEAR(rb_prof.rb_power_dbc[2], 0.0f, 0.05f);
     EXPECT_LT(rb_prof.rb_power_dbc[0], -70.0f);
 
-    IdealBasebandWaveform cc0;
-    cc0.standard_name = "LTE";
-    cc0.description = "CC0";
-    cc0.sample_rate_hz = 7.68e6;
-    cc0.occupied_bw_hz = 4.5e6;
-    cc0.packet_samples = 1024;
-    cc0.samples.assign(1024, ComplexF{0.70710678f, 0.70710678f});
+    IdealBasebandWaveform cc0{"LTE", "CC0", 7.68e6, 4.5e6, 0.0, 1, 1024, 0,
+                              std::vector<ComplexF>(1024, ComplexF{0.70710678f, 0.70710678f})};
     IdealBasebandWaveform cc1 = cc0;
     cc1.description = "CC1";
-
     const double sp = compute_lte_2cc_spacing_hz(5.0, 5.0);
     const auto [off0, off1] = compute_2cc_center_offsets_hz(5.0e6, 5.0e6, sp);
     auto comb = combine_2cc_waveforms(cc0, cc1, off0, off1, 30.72e6, sp + 5.0e6);
@@ -341,14 +294,9 @@ TEST(ThreeGppCommonTest, SlotSyncNanRejectionAndTwoCcCombiner) {
     EXPECT_NEAR(dsp::compute_power_stats_mw(comb->samples).mean_mw, 1.0, 0.02);
 
     CalibratedIqBurst wide;
-    wide.meta.center_freq_hz = 1950e6;
-    wide.meta.sample_rate_hz = 30.72e6;
-    wide.meta.num_channels = 1;
-    wide.meta.samples_per_channel = comb->samples.size();
+    wide.meta = {.center_freq_hz = 1950e6, .sample_rate_hz = 30.72e6, .num_channels = 1, .samples_per_channel = comb->samples.size()};
     wide.samples = comb->samples;
-
-    auto sub0 = extract_cc_subburst(wide, off0, 7.68e6, 5.0e6);
-    ASSERT_TRUE(sub0.has_value());
+    ASSERT_TRUE(extract_cc_subburst(wide, off0, 7.68e6, 5.0e6).has_value());
     EXPECT_FALSE(extract_cc_subburst(wide, 20.0e6, 7.68e6, 5.0e6).has_value());
     auto tr = build_burst_spectrum_trace(wide.samples, 1950e6, 30.72e6, *fft, 1024);
     ASSERT_TRUE(tr.has_value());
@@ -461,6 +409,90 @@ TEST(ThreeGppCommonTest, TddOnOffMaskCatchesHighOffLeakageBehindHighPowerBurst) 
     EXPECT_FALSE(evaluate_tdd_on_off_mask(iq, fs_hz, std::numeric_limits<double>::infinity()).pass);
     iq[100] = ComplexF{std::numeric_limits<float>::quiet_NaN(), 0.0f};
     EXPECT_FALSE(evaluate_tdd_on_off_mask(iq, fs_hz, -50.0).pass);
+}
+
+TEST(ThreeGppCommonTest, AnnexFCarrierLeakageIbeThresholdsAndWindowScaling) {
+    auto fft = dsp::create_default_fft_backend();
+    SlotGridSpec spec{.n_fft = 512, .scs_hz = 30000.0, .total_rb = 24, .symbols_per_slot = 14, .mu = 1};
+    ResourceGrid grid(14, spec.total_sc());
+    const auto dmrs = generate_gold_qpsk(0x1122u, 144);
+    const auto bits = generate_gold_bits(0x3344u, 288 * 6 * 12);
+    auto syms = modulate_3gpp_bits(bits, ModScheme::Qam64);
+    ASSERT_TRUE(syms.has_value());
+    std::size_t off = 0;
+    AnnexFEvmConfig cfg{0, 0, 288, ModScheme::Qam64, false, false,
+                        {DmrsSymbolPilot{2, 0, 2, dmrs}, DmrsSymbolPilot{11, 0, 2, dmrs}}, {}, {}};
+    for (std::size_t l = 0; l < 14; ++l) {
+        auto row = grid.symbol_row(l);
+        if (l == 2 || l == 11) {
+            for (std::size_t k = 0; k < 144; ++k) row[2 * k] = dmrs[k];
+            continue;
+        }
+        cfg.data_symbol_indices.push_back(l);
+        std::copy_n(syms->data() + off, 288, row.data());
+        off += 288;
+    }
+    auto slot_iq = modulate_slot_grid(spec, grid, 0, *fft);
+    ASSERT_TRUE(slot_iq.has_value());
+    const float dc = static_cast<float>(
+        std::sqrt(dsp::compute_power_stats_mw(*slot_iq).mean_mw) * std::pow(10.0, -15.0 / 20.0));
+    for (auto& s : *slot_iq) s += ComplexF{dc, 0.0f};
+    auto ev = evaluate_slot_annex_f(spec, *slot_iq, cfg, *fft);
+    ASSERT_TRUE(ev.has_value());
+    EXPECT_LT(ev->evm_annex_f_rms_pct, 0.5);
+    EXPECT_NEAR(ev->iq_origin_offset_dbc, -15.0, 1.5);
+    ComplexF raw_dc_sum{0.0f, 0.0f};
+    for (std::size_t l = 0; l < 14; ++l) raw_dc_sum += ev->center_raw_grid.symbol_row(l)[144];
+    EXPECT_GT(std::abs(raw_dc_sum) / 14.0f, dc * 15.0f);
+
+    ResourceGrid ibe_g(14, 24 * 12);
+    const float sp_a = static_cast<float>(std::pow(10.0, -15.5 / 20.0) * std::sqrt(12.0));
+    for (std::size_t l = 0; l < 14; ++l) {
+        for (std::size_t k = 0; k < 10 * 12; ++k) ibe_g.symbol_row(l)[k] = {1.0f, 0.0f};
+        ibe_g.symbol_row(l)[12 * 12] = {sp_a, 0.0f}; // -15.5 dBc rel 1 RB (-25.5 dBc rel 10-RB carrier)
+    }
+    EXPECT_FALSE(evaluate_inband_emissions(ibe_g, 0, 10, ModScheme::Qam64, 8.0, false, {}, 20.0).pass);
+    EXPECT_TRUE(evaluate_inband_emissions(ibe_g, 0, 10, ModScheme::Qam64, 8.0, false, {}, 5.0).pass);
+
+    EXPECT_EQ(annex_f_evm_window_samples({2048, 15000.0, 6, 14, 0}, true), 80u);
+    EXPECT_EQ(annex_f_evm_window_samples({2048, 15000.0, 15, 14, 0}, true), 96u);
+    EXPECT_EQ(annex_f_evm_window_samples({2048, 15000.0, 25, 14, 0}, true), 128u);
+    EXPECT_EQ(annex_f_evm_window_samples({2048, 15000.0, 50, 14, 0}, true), 132u);
+    EXPECT_FALSE(is_valid_slot_grid_spec({2048, 15000.0, 200, 14, 0}));
+    EXPECT_FALSE(is_valid_slot_grid_spec({131072, 15000.0, 100, 14, 0}));
+}
+
+TEST(ThreeGppCommonTest, SemExtremeOffsetsLowPaprLlrNanParamMergeAndPrachGuards) {
+    SpectrumTrace tr{1940e6, 100e3, 100e3, std::vector<float>(201, -70.0f), 1, {}};
+    const SemLimitSegment ext_seg[] = {{1.0e17, 1.0e17 + 1.0e6, -10.0, -10.0, 1.0}};
+    EXPECT_EQ(evaluate_3gpp_sem(tr, 1950e6, 10.0e6, ext_seg).evaluated_points, 0u);
+    const SemLimitSegment nan_seg[] = {{0.0, std::numeric_limits<double>::quiet_NaN(), -10.0, -10.0, 30e3}};
+    EXPECT_FALSE(evaluate_3gpp_sem(tr, 1950e6, 10.0e6, nan_seg).pass);
+
+    auto lp0 = generate_low_papr_sequence(36, 5, 0, 0.0);
+    auto lp1 = generate_low_papr_sequence(36, 5, 1, 0.0);
+    ASSERT_TRUE(lp0 && lp1);
+    EXPECT_EQ(*lp0, *lp1);
+
+    const std::vector<ComplexF> syms{{0.707f, 0.707f}, {-0.707f, -0.707f}};
+    for (float v : demodulate_3gpp_llrs(syms, ModScheme::Qpsk, std::numeric_limits<float>::quiet_NaN())) {
+        EXPECT_TRUE(std::isfinite(v));
+    }
+    IdealBasebandWaveform cc{"LTE", "CC", 7.68e6, 4.5e6, 0.0, 1, 128, 0, std::vector<ComplexF>(128, {1.0f, 0.0f})};
+    EXPECT_FALSE(combine_2cc_waveforms(cc, cc, -10.0e6, 10.0e6, 15.36e6, 25.0e6).has_value());
+    EXPECT_FALSE(combine_2cc_waveforms(cc, cc, std::numeric_limits<double>::quiet_NaN(), 0.0, 30.72e6, 10.0e6).has_value());
+
+    ParameterMap pm{{"dmrs_type", "2"}, {"dual_dmrs", "0"}, {"tbs", "4096"}, {"prach_root", "5"},
+                    {"prach_ncs", "13"}, {"uci_payload", "99"}, {"srs_comb_off", "1"}};
+    merge_3gpp_param_entry(pm, "ca", "2CC");
+    for (const char* k : {"dmrs_type", "dual_dmrs", "tbs", "prach_root", "prach_ncs", "uci_payload", "srs_comb_off"}) {
+        EXPECT_FALSE(pm.contains(k));
+    }
+    auto fft = dsp::create_default_fft_backend();
+    std::vector<ComplexF> bad_sub(139, {1.0f, 0.0f});
+    EXPECT_FALSE(correlate_3gpp_prach_pdp(bad_sub, 0, 139, 30000.0, *fft).has_value());
+    bad_sub[0] = {std::numeric_limits<float>::quiet_NaN(), 0.0f};
+    EXPECT_FALSE(correlate_3gpp_prach_pdp(bad_sub, 0, 13, 30000.0, *fft).has_value());
 }
 
 } // namespace

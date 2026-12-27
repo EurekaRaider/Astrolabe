@@ -116,6 +116,18 @@ struct NrResolvedConfig {
     return static_cast<std::uint32_t>(raw & 0x7FFFFFFFULL);
 }
 
+struct NrPresetSpec {
+    std::string_view name;
+    NrLinkDir dir;
+    int bw_mhz;
+    int scs_khz;
+    bool transform_precoding;
+    threegpp::ModScheme mod;
+    int mcs;
+    std::string_view dl_profile;
+};
+
+[[nodiscard]] std::optional<NrPresetSpec> lookup_nr_preset(std::string_view name) noexcept;
 [[nodiscard]] Result<NrFr1GridEntry> lookup_nr_fr1_grid(int bw_mhz, int scs_khz);
 [[nodiscard]] Result<NrResolvedConfig> resolve_nr_config(const ParameterMap& params,
                                                          std::string_view cc_prefix = "");
@@ -123,6 +135,11 @@ struct NrResolvedConfig {
                                                        double capture_fs_hz = 0.0) noexcept;
 
 [[nodiscard]] double nr_normative_evm_limit_pct(threegpp::ModScheme mod) noexcept;
+[[nodiscard]] threegpp::ModScheme nr_mcs_mod_scheme(int mcs) noexcept;
+[[nodiscard]] double nr_mcs_target_code_rate(const NrResolvedConfig& cfg) noexcept;
+[[nodiscard]] std::size_t compute_nr_tbs_bits(std::size_t rb_num,
+                                              threegpp::ModScheme mod,
+                                              int mcs) noexcept;
 [[nodiscard]] std::vector<threegpp::SemLimitSegment> build_nr_fr1_sem_segments(double bw_mhz);
 [[nodiscard]] threegpp::AclrSpec build_nr_aclr_spec(const NrFr1GridEntry& g) noexcept;
 [[nodiscard]] std::vector<std::uint8_t> build_nr_uci_bits(const NrResolvedConfig& cfg,
@@ -148,13 +165,15 @@ struct NrPolarDecodeOutput {
     threegpp::CrcType crc_type,
     std::size_t out_coded_bits,
     std::uint32_t rnti_mask = 0,
-    bool is_downlink = false);
+    bool is_downlink = false,
+    bool crc_ones_init = false);
 [[nodiscard]] Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
     std::span<const float> coded_llrs,
     std::size_t payload_bits_len,
     threegpp::CrcType crc_type,
     std::uint32_t rnti_mask = 0,
-    bool is_downlink = false);
+    bool is_downlink = false,
+    bool crc_ones_init = false);
 
 // 5G NR Quasi-Cyclic LDPC (BG1 & BG2) codec + 2*Zc puncturing + layered Min-Sum decoder.
 struct NrQcShiftEdge {

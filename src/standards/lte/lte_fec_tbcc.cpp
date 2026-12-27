@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -84,6 +85,35 @@ void wava_trellis_step(const std::array<std::vector<float>, 3>& stream_llrs,
     }
 }
 
+[[nodiscard]] std::uint8_t trace_tbcc_start_state(
+    const std::vector<std::array<std::uint8_t, kTbccStates>>& prev_state,
+    std::uint8_t end_state) noexcept {
+    std::uint8_t cur = end_state;
+    for (std::size_t idx = prev_state.size(); idx > 0; --idx) {
+        cur = prev_state[idx - 1][cur];
+    }
+    return cur;
+}
+
+[[nodiscard]] std::uint8_t select_best_tbcc_end_state(
+    const std::array<double, kTbccStates>& pm,
+    const std::vector<std::array<std::uint8_t, kTbccStates>>& prev_state,
+    bool& best_is_closed_out) noexcept {
+    std::uint8_t best_any = 0u;
+    std::uint8_t best_closed = 0u;
+    bool found_closed = false;
+    for (std::uint8_t s = 0; s < kTbccStates; ++s) {
+        if (pm[s] > pm[best_any]) best_any = s;
+        if (trace_tbcc_start_state(prev_state, s) == s &&
+            (!found_closed || pm[s] > pm[best_closed])) {
+            best_closed = s;
+            found_closed = true;
+        }
+    }
+    best_is_closed_out = found_closed && (best_closed == best_any);
+    return found_closed ? best_closed : best_any;
+}
+
 } // namespace
 
 Result<std::vector<std::uint8_t>> lte_tbcc_encode_ratematch(
@@ -130,6 +160,11 @@ Result<std::vector<std::uint8_t>> lte_tbcc_deratematch_decode(
         return make_error(ErrorCode::InvalidArgument,
                           "LTE TBCC decoder requires >= 6 info bits and non-empty LLRs");
     }
+    for (float v : coded_llrs) {
+        if (!std::isfinite(v)) {
+            return make_error(ErrorCode::InvalidArgument, "Non-finite LLR in LTE TBCC decoder");
+        }
+    }
 
     const auto perm = build_subblock_interleaver_map(num_info_bits);
     const std::size_t kw_len = 3 * num_info_bits;
@@ -148,15 +183,19 @@ Result<std::vector<std::uint8_t>> lte_tbcc_deratematch_decode(
     std::array<double, kTbccStates> next_pm{};
     std::vector<std::array<std::uint8_t, kTbccStates>> prev_state(num_info_bits);
     std::vector<std::array<std::uint8_t, kTbccStates>> prev_bit(num_info_bits);
-    for (int pass = 0; pass < 2; ++pass) {
+    std::uint8_t cur = 0u;
+    for (int pass = 0; pass < 4; ++pass) {
         for (std::size_t t = 0; t < num_info_bits; ++t) {
             wava_trellis_step(stream_llrs, t, pm, next_pm, prev_state[t], prev_bit[t]);
             pm = next_pm;
         }
+        const double max_pm = *std::max_element(pm.begin(), pm.end());
+        for (double& m : pm) m -= max_pm;
+        bool best_closed = false;
+        cur = select_best_tbcc_end_state(pm, prev_state, best_closed);
+        if (pass >= 1 && best_closed) break;
     }
 
-    const auto best_it = std::max_element(pm.begin(), pm.end());
-    auto cur = static_cast<std::uint8_t>(best_it - pm.begin());
     std::vector<std::uint8_t> decoded(num_info_bits);
     for (std::size_t idx = num_info_bits; idx > 0; --idx) {
         decoded[idx - 1] = prev_bit[idx - 1][cur];

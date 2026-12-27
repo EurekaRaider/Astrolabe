@@ -68,10 +68,10 @@ constexpr std::array<LtePrachSpec, 5> kLtePrachSpecs{{
     std::vector<std::complex<double>> prod_ps(n_pairs + 1, {0.0, 0.0});
     std::vector<double> pwr_ps(n_pairs + 1, 0.0);
     for (std::size_t i = 0; i < n_pairs; ++i) {
-        const ComplexF a = iq[i], b = iq[i + n_fft_ra];
-        const ComplexF p = std::conj(a) * b;
-        prod_ps[i + 1] = prod_ps[i] + std::complex<double>(p.real(), p.imag());
-        pwr_ps[i + 1] = pwr_ps[i] + 0.5 * static_cast<double>(std::norm(a) + std::norm(b));
+        const std::complex<double> a(iq[i].real(), iq[i].imag());
+        const std::complex<double> b(iq[i + n_fft_ra].real(), iq[i + n_fft_ra].imag());
+        prod_ps[i + 1] = prod_ps[i] + std::conj(a) * b;
+        pwr_ps[i + 1] = pwr_ps[i] + 0.5 * (std::norm(a) + std::norm(b));
     }
     double max_win_pwr = 0.0;
     for (std::size_t pos = 0; pos <= max_pos; ++pos) {
@@ -103,14 +103,14 @@ constexpr std::array<LtePrachSpec, 5> kLtePrachSpecs{{
     std::size_t n_cp,
     double& ferr_hz_out,
     dsp::IFftBackend& fft) {
-    ComplexF cp_corr{0.0f, 0.0f};
+    std::complex<double> cp_corr{0.0, 0.0};
     for (std::size_t k = 0; k < n_cp; ++k) {
-        cp_corr += std::conj(burst_iq[k]) * burst_iq[n_fft_ra + k];
+        const std::complex<double> a(burst_iq[k].real(), burst_iq[k].imag());
+        const std::complex<double> b(burst_iq[n_fft_ra + k].real(), burst_iq[n_fft_ra + k].imag());
+        cp_corr += std::conj(a) * b;
     }
-    ferr_hz_out = (std::norm(cp_corr) > 1e-24f)
-                      ? (std::atan2(static_cast<double>(cp_corr.imag()),
-                                    static_cast<double>(cp_corr.real())) /
-                         (2.0 * std::numbers::pi)) *
+    ferr_hz_out = (std::norm(cp_corr) > 1e-24)
+                      ? (std::atan2(cp_corr.imag(), cp_corr.real()) / (2.0 * std::numbers::pi)) *
                             ps.scs_ra_hz
                       : 0.0;
 
@@ -144,12 +144,15 @@ Result<IdealBasebandWaveform> generate_lte_prach(const LteResolvedConfig& cfg,
     if (n_fft_ra <= ps.l_ra) {
         return make_error(ErrorCode::InvalidArgument, "Sample rate too low for LTE PRACH FFT");
     }
-    const std::size_t u =
-        threegpp::lookup_3gpp_prach_physical_root(cfg.prach_root_seq_idx, ps.l_ra);
-    const std::size_t eff_ncs =
-        (ps.l_ra == 139 && cfg.prach_ncs * 64 > ps.l_ra) ? 2 : std::max<std::size_t>(1, cfg.prach_ncs);
-    auto x_uv = threegpp::generate_zadoff_chu(
-        ps.l_ra, u, static_cast<int>((cfg.prach_preamble_idx * eff_ncs) % ps.l_ra));
+    const std::size_t n_roots = (ps.l_ra == 139) ? 138u : 838u;
+    const std::size_t n_pre =
+        (cfg.prach_ncs == 0) ? 1u : std::max<std::size_t>(1u, ps.l_ra / cfg.prach_ncs);
+    const std::size_t logical_root =
+        (cfg.prach_root_seq_idx + cfg.prach_preamble_idx / n_pre) % n_roots;
+    const std::size_t c_v =
+        (cfg.prach_ncs == 0) ? 0u : ((cfg.prach_preamble_idx % n_pre) * cfg.prach_ncs);
+    const std::size_t u = threegpp::lookup_3gpp_prach_physical_root(logical_root, ps.l_ra);
+    auto x_uv = threegpp::generate_zadoff_chu(ps.l_ra, u, static_cast<int>(c_v));
     if (!x_uv) return std::unexpected(x_uv.error());
 
     std::vector<ComplexF> x_f(ps.l_ra), bins(n_fft_ra, ComplexF{0.0f, 0.0f}), seq_td(n_fft_ra);
@@ -225,7 +228,8 @@ Result<MeasurementResult> analyze_lte_prach(std::span<const ComplexF> iq,
     const auto ps = lookup_lte_prach_spec(cfg.prach_format);
     const auto n_fft_ra = static_cast<std::size_t>(std::llround(fs_hz / ps.scs_ra_hz));
     const std::size_t n_cp = compute_lte_prach_cp_samples(ps, fs_hz);
-    if (iq.size() < n_cp + n_fft_ra) {
+    const std::size_t full_len = n_cp + ps.seq_repeats * n_fft_ra;
+    if (iq.size() < full_len) {
         return make_error(ErrorCode::InvalidArgument,
                           "Capture too short for LTE PRACH Format " +
                               std::to_string(cfg.prach_format));

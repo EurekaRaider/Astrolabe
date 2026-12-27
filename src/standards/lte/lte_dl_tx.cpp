@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -199,25 +200,85 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     return {};
 }
 
-[[nodiscard]] std::vector<float> build_etm_rb_gains(const LteResolvedConfig& cfg,
-                                                    std::size_t rb_start,
-                                                    std::size_t rb_count) {
-    std::vector<float> gains(rb_count, 1.0f);
-    if (cfg.dl_profile != "ETM_1.2" && cfg.dl_profile != "ETM_3.2") return gains;
+struct EtmRbPlan {
+    threegpp::ModScheme mod{threegpp::ModScheme::Qpsk};
+    float gain{1.0f};
+};
+
+[[nodiscard]] std::vector<EtmRbPlan> build_etm_rb_plan(const LteResolvedConfig& cfg,
+                                                       std::size_t rb_start,
+                                                       std::size_t rb_count) {
+    std::vector<EtmRbPlan> plan(rb_count, EtmRbPlan{cfg.mod, 1.0f});
+    if (rb_count <= 1) return plan;
+    if (cfg.dl_profile == "ETM_3.2") {
+        // 3GPP TS 36.141 §6.1.1.4A: ~60% 16-QAM at -3 dB + ~40% power-balanced QPSK.
+        const std::size_t n_16 = std::clamp<std::size_t>((rb_count * 3 + 2) / 5, 1, rb_count - 1);
+        const double p_qpsk = (static_cast<double>(rb_count) - 0.5 * static_cast<double>(n_16)) /
+                              static_cast<double>(rb_count - n_16);
+        for (std::size_t i = 0; i < rb_count; ++i) {
+            plan[i] = (i < n_16) ? EtmRbPlan{threegpp::ModScheme::Qam16, 0.70710678f}
+                                 : EtmRbPlan{threegpp::ModScheme::Qpsk,
+                                             static_cast<float>(std::sqrt(p_qpsk))};
+        }
+        return plan;
+    }
+    if (cfg.dl_profile == "ETM_3.3") {
+        // 3GPP TS 36.141 §6.1.1.4B: 50% QPSK at -6 dB + 50% power-balanced 16-QAM.
+        const std::size_t n_q = std::clamp<std::size_t>(rb_count / 2, 1, rb_count - 1);
+        const double p_16 = (static_cast<double>(rb_count) - 0.25 * static_cast<double>(n_q)) /
+                            static_cast<double>(rb_count - n_q);
+        for (std::size_t i = 0; i < rb_count; ++i) {
+            plan[i] = (i < n_q) ? EtmRbPlan{threegpp::ModScheme::Qpsk, 0.5f}
+                                : EtmRbPlan{threegpp::ModScheme::Qam16,
+                                            static_cast<float>(std::sqrt(p_16))};
+        }
+        return plan;
+    }
+    if (cfg.dl_profile != "ETM_1.2") return plan;
     double pwr_sum = 0.0;
     for (std::size_t i = 0; i < rb_count; ++i) {
         const std::size_t rb = rb_start + i;
-        // TS 36.141 §6.1.1.2 E-TM1.2 (+3 dB boosted vs de-boosted) normalized to exact unit mean power.
-        const double p_lin =
-            (cfg.dl_profile == "ETM_1.2") ? (((rb % 5) < 2) ? 2.0 : (1.0 / 3.0))
-                                          : ((rb & 1u) ? 0.5 : 2.0);
-        gains[i] = static_cast<float>(std::sqrt(p_lin));
+        const double p_lin = ((rb % 5) < 2) ? 2.0 : (1.0 / 3.0);
+        plan[i].gain = static_cast<float>(std::sqrt(p_lin));
         pwr_sum += p_lin;
     }
     const float norm =
         (pwr_sum > 1e-12) ? static_cast<float>(std::sqrt(static_cast<double>(rb_count) / pwr_sum)) : 1.0f;
-    for (float& g : gains) g *= norm;
-    return gains;
+    for (auto& e : plan) e.gain *= norm;
+    return plan;
+}
+
+[[nodiscard]] Result<void> fill_mixed_etm_pdsch(threegpp::ResourceGrid& grid,
+                                                const std::vector<std::uint8_t>& occupied,
+                                                std::span<const EtmRbPlan> rb_plan,
+                                                std::uint32_t c_init,
+                                                std::size_t sc_lo,
+                                                std::size_t sc_hi) {
+    const std::size_t n_sc = grid.num_subcarriers;
+    std::size_t total_bits = 0;
+    for (std::size_t l = 1; l < 14; ++l) {
+        for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
+            if (occupied[l * n_sc + sc] == 0u) {
+                total_bits += threegpp::bits_per_symbol(rb_plan[(sc - sc_lo) / 12].mod);
+            }
+        }
+    }
+    const auto scr_bits = threegpp::generate_gold_bits(c_init, total_bits);
+    std::size_t bit_pos = 0;
+    for (std::size_t l = 1; l < 14; ++l) {
+        auto row = grid.symbol_row(l);
+        for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
+            if (occupied[l * n_sc + sc] != 0u) continue;
+            const auto& spec = rb_plan[(sc - sc_lo) / 12];
+            const std::size_t qm = threegpp::bits_per_symbol(spec.mod);
+            auto sym = threegpp::modulate_3gpp_bits(
+                std::span<const std::uint8_t>(scr_bits.data() + bit_pos, qm), spec.mod);
+            if (!sym) return std::unexpected(sym.error());
+            bit_pos += qm;
+            row[sc] = (*sym)[0] * spec.gain;
+        }
+    }
+    return {};
 }
 
 [[nodiscard]] Result<void> fill_lte_pdsch_grid(threegpp::ResourceGrid& grid,
@@ -236,9 +297,13 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     }
     if (pdsch_res == 0) return {};
 
-    const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
     const std::uint32_t c_init = (static_cast<std::uint32_t>(cfg.rnti) << 14u) +
                                  (static_cast<std::uint32_t>(sf % 10) << 9u) + cfg.cell_id;
+    const auto rb_plan = build_etm_rb_plan(cfg, cfg.rb_start, eff_rb_num);
+    if (cfg.dl_profile == "ETM_3.2" || cfg.dl_profile == "ETM_3.3") {
+        return fill_mixed_etm_pdsch(grid, occupied, rb_plan, c_init, sc_lo, sc_hi);
+    }
+    const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
     std::vector<std::uint8_t> scr_bits;
     if (cfg.dl_profile.rfind("ETM", 0) == 0) {
         scr_bits = threegpp::generate_gold_bits(c_init, pdsch_res * qm);
@@ -254,14 +319,12 @@ void map_lte_crs(threegpp::ResourceGrid& grid,
     auto pdsch_syms = threegpp::modulate_3gpp_bits(scr_bits, cfg.mod);
     if (!pdsch_syms) return std::unexpected(pdsch_syms.error());
 
-    const auto rb_gains = build_etm_rb_gains(cfg, cfg.rb_start, eff_rb_num);
     std::size_t idx = 0;
     for (std::size_t l = 1; l < 14; ++l) {
         auto row = grid.symbol_row(l);
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
             if (occupied[l * n_sc + sc] != 0u) continue;
-            const std::size_t rel_rb = (sc - sc_lo) / 12;
-            row[sc] = (*pdsch_syms)[idx++] * rb_gains[rel_rb];
+            row[sc] = (*pdsch_syms)[idx++] * rb_plan[(sc - sc_lo) / 12].gain;
         }
     }
     return {};
@@ -293,7 +356,7 @@ Result<IdealBasebandWaveform> generate_lte_downlink(const LteResolvedConfig& cfg
                      std::to_string(static_cast<int>(cfg.bw.bw_mhz)) + "MHz " +
                      std::string(threegpp::mod_scheme_name(cfg.mod));
     wf.sample_rate_hz = grid_spec.sample_rate_hz();
-    wf.occupied_bw_hz = static_cast<double>(cfg.rb_num) * 180e3;
+    wf.occupied_bw_hz = cfg.bw.occupied_bw_hz();
     wf.num_channels = 1;
 
     for (std::size_t sf = 0; sf < cfg.num_subframes; ++sf) {

@@ -72,7 +72,7 @@ namespace {
             auto qpsk = threegpp::generate_gold_qpsk_slice(
                 c_init, 4 * cfg.rb_start, 4 * cfg.rb_num);
             if (apply_dmrs_boost) {
-                for (auto& s : qpsk) s *= 1.73205081f; // sqrt(3) for 1 CDM group without data
+                for (auto& s : qpsk) s *= 1.73205081f; // sqrt(3) for 3 CDM groups without data (TS 38.214 Table 6.2.2-1)
             }
             out.push_back(threegpp::DmrsSymbolPilot{
                 l, 0, 1, std::move(qpsk), build_dmrs_type2_rel_scs(cfg.rb_num)});
@@ -109,13 +109,12 @@ namespace {
     const std::size_t total_data_syms = num_data_syms * m_sc;
     const std::size_t uci_syms = cfg.pusch_mux_uci ? std::min<std::size_t>(36, m_sc / 2) : 0;
     const std::size_t ulsch_syms = total_data_syms - uci_syms;
-    const double nom_rate = static_cast<double>(cfg.tbs_bits) /
-                            static_cast<double>(std::max<std::size_t>(1, ulsch_syms * qm));
+    const double target_rate = nr_mcs_target_code_rate(cfg);
 
     const std::size_t slot_in_frame = slot_idx % nr_slots_per_frame(cfg.grid.mu);
     const auto tb_bits = threegpp::generate_gold_bits(
         0x5000u + static_cast<std::uint32_t>(slot_in_frame), cfg.tbs_bits);
-    auto coded_ulsch = nr_ldpc_encode_tb(tb_bits, ulsch_syms * qm, nom_rate, 0, qm);
+    auto coded_ulsch = nr_ldpc_encode_tb(tb_bits, ulsch_syms * qm, target_rate, 0, qm);
     if (!coded_ulsch) return std::unexpected(coded_ulsch.error());
 
     std::vector<std::uint8_t> mux_bits;
@@ -200,9 +199,8 @@ void decode_nr_pusch_bits(const threegpp::AnnexFEvmResult& evm,
 
     const auto ulsch_span =
         std::span<const float>(descr.data() + uci_bit_len, descr.size() - uci_bit_len);
-    const double nom_rate = static_cast<double>(cfg.tbs_bits) /
-                            static_cast<double>(std::max<std::size_t>(1, ulsch_span.size()));
-    auto ldec = nr_ldpc_decode_tb(ulsch_span, cfg.tbs_bits, nom_rate, 0, 12, qm);
+    const double target_rate = nr_mcs_target_code_rate(cfg);
+    auto ldec = nr_ldpc_decode_tb(ulsch_span, cfg.tbs_bits, target_rate, 0, 12, qm);
     crc_ok = ldec.has_value() && ldec->crc_pass;
 }
 
@@ -366,15 +364,16 @@ struct NrPuschRfSummary {
     double spec_fs_hz,
     double grid_fs_hz,
     const threegpp::SlotSyncResult& sync,
+    std::size_t slot_len_samples,
     double center_freq_hz,
     dsp::IFftBackend& fft,
     std::span<const ComplexF>& active_iq_out) {
     const double fs_ratio = spec_fs_hz / grid_fs_hz;
     const std::size_t act_start = std::min(
         spec_full.size() - 1,
-        static_cast<std::size_t>(std::round(static_cast<double>(sync.active_burst_start) * fs_ratio)));
+        static_cast<std::size_t>(std::llround(static_cast<double>(sync.slot_start_sample) * fs_ratio)));
     const std::size_t act_len = std::clamp<std::size_t>(
-        static_cast<std::size_t>(std::round(static_cast<double>(sync.active_burst_len) * fs_ratio)),
+        static_cast<std::size_t>(std::llround(static_cast<double>(slot_len_samples) * fs_ratio)),
         1, spec_full.size() - act_start);
     active_iq_out = spec_full.subspan(act_start, act_len);
     const std::size_t psd_fft = std::clamp<std::size_t>(
@@ -443,8 +442,11 @@ Result<MeasurementResult> analyze_nr_pusch_native(std::span<const ComplexF> iq,
     const auto spec_full = has_native ? native_iq : iq;
     const double spec_fs_hz = has_native ? native_fs_hz : grid_spec.sample_rate_hz();
     std::span<const ComplexF> active_iq;
+    const std::size_t slot_len_samps =
+        threegpp::slot_total_samples(grid_spec, locked->slot_in_subframe);
     auto spec_tr = build_nr_pusch_spectrum(spec_full, spec_fs_hz, grid_spec.sample_rate_hz(),
-                                           locked->sync, meta.center_freq_hz, fft, active_iq);
+                                           locked->sync, slot_len_samps, meta.center_freq_hz, fft,
+                                           active_iq);
     if (!spec_tr) return std::unexpected(spec_tr.error());
 
     const auto rf =

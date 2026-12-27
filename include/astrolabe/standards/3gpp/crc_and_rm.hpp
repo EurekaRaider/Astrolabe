@@ -48,6 +48,15 @@ enum class CrcType : std::uint8_t {
     std::span<const float> coded_llrs,
     std::size_t num_info_bits);
 
+// 3GPP TS 36.212 §5.2.3.1 (32, O) Reed-Muller encoder/decoder for ALL 1 <= O <= 11 (used by LTE
+// PUCCH Format 3 single/dual RM without substituting the (3, 2) simplex code for O = 2).
+[[nodiscard]] Result<std::vector<std::uint8_t>> encode_rm32_uci_bits(
+    std::span<const std::uint8_t> info_bits,
+    std::size_t out_coded_bits);
+[[nodiscard]] Result<std::vector<std::uint8_t>> decode_rm32_uci_llrs(
+    std::span<const float> coded_llrs,
+    std::size_t num_info_bits);
+
 // 3GPP TS 36.212 §5.2.3.3 Table 5.2.3.3-1 (20, A) Reed-Muller encoder/decoder for LTE PUCCH Format 2
 // (1 <= A <= 13 information bits -> 20 coded bits).
 [[nodiscard]] Result<std::vector<std::uint8_t>> encode_pucch_f2_rm20(

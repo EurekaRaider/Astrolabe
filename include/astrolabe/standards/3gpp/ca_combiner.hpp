@@ -42,7 +42,9 @@ namespace astrolabe::standards::threegpp {
 [[nodiscard]] Result<CalibratedIqBurst> extract_cc_subburst(const CalibratedIqBurst& wide_burst,
                                                             double cc_offset_hz,
                                                             double target_cc_sample_rate_hz,
-                                                            double cc_bw_hz);
+                                                            double cc_bw_hz,
+                                                            double cc_occupied_bw_hz = 0.0,
+                                                            double adjacent_edge_hz = 0.0);
 
 // Merge single-CC measurement results (`cc0`, `cc1`) with wideband aggregated RF metrics into
 // a unified 2CC MeasurementResult (prefixing per-CC metrics as CC0_* and CC1_*).

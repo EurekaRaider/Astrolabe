@@ -129,8 +129,9 @@ def synth_lte_pucch_f2_1p4m(
         if l not in dmrs_l:
             d_pos += 1
         bins = [0.0 + 0.0j] * n_fft
+        sc_base = -36 + (60 if l >= 7 else 0)  # TS 36.211 §5.4.3 slot-1 PRB mirroring (PRB 0 -> PRB 5)
         for k in range(12):
-            bins[(-36 + k) % n_fft] = scale * seq[k]
+            bins[(sc_base + k) % n_fft] = scale * seq[k]
         td = [z * math.sqrt(n_fft) for z in fft_radix2_3gpp(bins, inverse=True)]
         sym_raw = td[-cps[l]:] + td
         for idx, z in enumerate(sym_raw):

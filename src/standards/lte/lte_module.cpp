@@ -153,16 +153,20 @@ constexpr auto kLteScpiRules = std::to_array<ScpiParamRule>({
 
     const double fs0_hz = make_lte_slot_grid(cfg0->bw, false, cfg0->half_sc_shift).sample_rate_hz();
     const double fs1_hz = make_lte_slot_grid(cfg1->bw, false, cfg1->half_sc_shift).sample_rate_hz();
-    auto sub0 = threegpp::extract_cc_subburst(burst, off0_hz, fs0_hz, cfg0->bw.bw_hz());
+    const double occ0_hz = cfg0->bw.occupied_bw_hz();
+    const double occ1_hz = cfg1->bw.occupied_bw_hz();
+    auto sub0 = threegpp::extract_cc_subburst(
+        burst, off0_hz, fs0_hz, cfg0->bw.bw_hz(), occ0_hz, spacing_hz - 0.5 * occ1_hz);
     if (!sub0) return std::unexpected(sub0.error());
-    auto sub1 = threegpp::extract_cc_subburst(burst, off1_hz, fs1_hz, cfg1->bw.bw_hz());
+    auto sub1 = threegpp::extract_cc_subburst(
+        burst, off1_hz, fs1_hz, cfg1->bw.bw_hz(), occ1_hz, spacing_hz - 0.5 * occ0_hz);
     if (!sub1) return std::unexpected(sub1.error());
 
     auto res0 = analyze_single_lte_cc(*sub0, *cfg0, fft);
     if (!res0) return std::unexpected(res0.error());
     auto res1 = analyze_single_lte_cc(*sub1, *cfg1, fft);
     if (!res1) return std::unexpected(res1.error());
-    const auto segs = build_lte_sem_segments(std::min(agg_bw_hz / 1e6, 20.0));
+    const auto segs = build_lte_sem_segments(agg_bw_hz / 1e6);
     const double norm_aclr_dbc = std::min(lte_normative_aclr_limit_dbc(cfg0->power_class),
                                           lte_normative_aclr_limit_dbc(cfg1->power_class));
     const double aclr_lim_dbc =
@@ -192,6 +196,22 @@ private:
     std::unique_ptr<dsp::IFftBackend> fft_;
 };
 
+[[nodiscard]] double compute_lte_nyquist_span_hz(const LteResolvedConfig& cfg,
+                                                 double occupied_bw_hz) noexcept {
+    if (cfg.dir == LteLinkDir::Downlink) {
+        return std::max(occupied_bw_hz, cfg.bw.occupied_bw_hz());
+    }
+    const double half_rb = 0.5 * static_cast<double>(cfg.bw.n_rb);
+    const std::size_t r0 =
+        (cfg.ul_ch == LteUlChannel::Prach) ? cfg.prach_rb_offset : cfg.rb_start;
+    const double r_span =
+        (cfg.ul_ch == LteUlChannel::Prach) ? 6.0 : static_cast<double>(cfg.rb_num);
+    const double max_off_rb =
+        std::max(std::abs(static_cast<double>(r0) - half_rb),
+                 std::abs(static_cast<double>(r0) + r_span - half_rb));
+    return std::max(occupied_bw_hz, 2.0 * max_off_rb * 180e3);
+}
+
 class LteWaveformGenerator final : public IWaveformGenerator {
 public:
     LteWaveformGenerator() : fft_(dsp::create_default_fft_backend()) {}
@@ -210,8 +230,9 @@ public:
             if (!cfg) return std::unexpected(cfg.error());
             auto wf = generate_single_lte_cc(*cfg, *fft_);
             if (!wf) return wf;
+            const double nyquist_span_hz = compute_lte_nyquist_span_hz(*cfg, wf->occupied_bw_hz);
             if (auto r = threegpp::resample_3gpp_waveform_if_needed(
-                    *wf, target_srate_hz, wf->occupied_bw_hz, "LTE");
+                    *wf, target_srate_hz, nyquist_span_hz, "LTE");
                 !r) {
                 return std::unexpected(r.error());
             }
@@ -232,6 +253,13 @@ public:
             threegpp::compute_2cc_center_offsets_hz(cfg0->bw.bw_hz(), cfg1->bw.bw_hz(), spacing_hz);
         const double agg_bw_hz = spacing_hz + 0.5 * (cfg0->bw.bw_hz() + cfg1->bw.bw_hz());
         const double wide_fs_hz = target_srate_hz.value_or(61.44e6);
+        const double min_fs_hz =
+            2.0 * std::max(std::abs(off0_hz) + 0.5 * cfg0->bw.bw_hz(),
+                           std::abs(off1_hz) + 0.5 * cfg1->bw.bw_hz());
+        if (wide_fs_hz + 1.0 < min_fs_hz) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Requested 2CC sample rate violates Nyquist for LTE CA span");
+        }
         return threegpp::combine_2cc_waveforms(*wf0, *wf1, off0_hz, off1_hz, wide_fs_hz, agg_bw_hz);
     }
 
@@ -306,7 +334,8 @@ SignalCharacteristics LteModule::signal_characteristics(const VsaConfig& vsa,
         auto c0 = resolve_lte_config(params, "cc0.");
         auto c1 = resolve_lte_config(params, "cc1.");
         if (c0 && c1) {
-            sc.occupied_bw_hz = c0->bw.occupied_bw_hz() + c1->bw.occupied_bw_hz();
+            const double sp_hz = threegpp::compute_lte_2cc_spacing_hz(c0->bw.bw_mhz, c1->bw.bw_mhz);
+            sc.occupied_bw_hz = sp_hz + 0.5 * (c0->bw.occupied_bw_hz() + c1->bw.occupied_bw_hz());
             apply_mod_reqs(c0->mod);
             apply_mod_reqs(c1->mod);
         }
@@ -341,7 +370,7 @@ Result<MeasurementResult> LteModule::evaluate_stitched_mask(const SpectrumTrace&
     auto mp = resolve_stitched_mask_params(params);
     if (!mp) return std::unexpected(mp.error());
 
-    const auto segs = build_lte_sem_segments(std::min(mp->bw_mhz, 20.0));
+    const auto segs = build_lte_sem_segments(mp->bw_mhz);
     auto eval = threegpp::evaluate_3gpp_sem(trace, center_freq_hz, mp->bw_mhz * 1e6, segs);
     if (eval.evaluated_points == 0) {
         eval.pass = false;
@@ -383,6 +412,10 @@ void LteModule::merge_param_entry(ParameterMap& params,
                                   std::string_view key,
                                   std::string_view value) const {
     threegpp::merge_3gpp_param_entry(params, key, value);
+}
+
+void LteModule::merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
+    threegpp::merge_3gpp_param_map(dst, incoming);
 }
 
 std::shared_ptr<IStandardModule> create_lte_module() {

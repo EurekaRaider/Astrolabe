@@ -84,50 +84,92 @@ namespace {
     return 10.0 * std::log10(std::max(1e-20, sum_mw));
 }
 
+struct SemEvalWindow {
+    double seg_lo{0.0};
+    double off_lo{0.0};
+    double off_hi{0.0};
+    double eval_lo{0.0};
+    double eval_hi{0.0};
+    bool valid{false};
+};
+
+[[nodiscard]] SemEvalWindow resolve_sem_eval_window(const SpectrumTrace& trace,
+                                                    double edge_freq_hz,
+                                                    double sign_dir,
+                                                    const SemLimitSegment& seg) noexcept {
+    const double span_seg_hz = seg.stop_offset_hz - seg.start_offset_hz;
+    const double seg_lo = seg.start_offset_hz + 0.5 * seg.meas_bw_hz;
+    // Carrier-edge skirt guard (1.5 * RBW) is measured from 0 Hz, not re-added on outer segments.
+    const double off_lo = std::max(seg_lo, 1.5 * trace.rbw_hz);
+    // Keep filter inside [start_offset, stop_offset] when span >= meas_bw_hz; for narrow
+    // edge-referenced 3GPP segments (e.g., LTE 1.4 MHz [2.5, 2.8] MHz), sweep [start+MBW/2, stop+MBW/2].
+    const double off_hi = (span_seg_hz >= seg.meas_bw_hz)
+                              ? (seg.stop_offset_hz - 0.5 * seg.meas_bw_hz)
+                              : (seg.stop_offset_hz + 0.5 * seg.meas_bw_hz);
+    if (!std::isfinite(off_lo) || !std::isfinite(off_hi) || off_hi < off_lo) return {};
+
+    const double tr_lo = trace.start_freq_hz - trace.bin_spacing_hz + 0.5 * seg.meas_bw_hz;
+    const double tr_hi = trace.start_freq_hz +
+                         static_cast<double>(trace.power_dbm.size()) * trace.bin_spacing_hz -
+                         0.5 * seg.meas_bw_hz;
+    const double cov_lo = (sign_dir > 0.0) ? (tr_lo - edge_freq_hz) : (edge_freq_hz - tr_hi);
+    const double cov_hi = (sign_dir > 0.0) ? (tr_hi - edge_freq_hz) : (edge_freq_hz - tr_lo);
+    const double eval_lo = std::max(off_lo, cov_lo);
+    const double eval_hi = std::min(off_hi, cov_hi);
+    if (!std::isfinite(eval_lo) || !std::isfinite(eval_hi) || eval_hi < eval_lo) return {};
+    return SemEvalWindow{seg_lo, off_lo, off_hi, eval_lo, eval_hi, true};
+}
+
 void eval_sem_single_side(const SpectrumTrace& trace,
                           double edge_freq_hz,
                           double sign_dir,
                           const SemLimitSegment& seg,
                           SemEvalResult& io) noexcept {
-    if (!(seg.meas_bw_hz > 0.0) || !(seg.stop_offset_hz > seg.start_offset_hz)) return;
-    const double span_seg_hz = seg.stop_offset_hz - seg.start_offset_hz;
-    const double rbw_guard_hz = std::max(0.5 * seg.meas_bw_hz, 1.5 * trace.rbw_hz);
-    const double off_lo = seg.start_offset_hz + rbw_guard_hz;
-    // When segment span >= meas_bw_hz, keep the filter strictly inside [start_offset, stop_offset]
-    // so adjacent wider-MBW segments never bleed across boundaries; for narrow edge-referenced
-    // 3GPP segments (e.g., LTE 1.4 MHz [2.5, 2.8] MHz @ 1 MHz MBW), sweep [start+MBW/2, stop+MBW/2].
-    const double off_hi = (span_seg_hz >= seg.meas_bw_hz && off_lo <= seg.stop_offset_hz - 0.5 * seg.meas_bw_hz)
-                              ? (seg.stop_offset_hz - 0.5 * seg.meas_bw_hz)
-                              : (seg.stop_offset_hz + 0.5 * seg.meas_bw_hz);
-    if (off_hi < off_lo) return;
-    const double step_hz = std::max(trace.bin_spacing_hz, 0.25 * seg.meas_bw_hz);
+    if (!std::isfinite(seg.start_offset_hz) || !std::isfinite(seg.stop_offset_hz) ||
+        !std::isfinite(seg.start_limit_dbm) || !std::isfinite(seg.stop_limit_dbm) ||
+        !std::isfinite(seg.meas_bw_hz) || !(seg.meas_bw_hz > 0.0) ||
+        seg.start_offset_hz < 0.0 || !(seg.stop_offset_hz > seg.start_offset_hz)) {
+        io.pass = false;
+        io.worst_margin_db = -999.0;
+        return;
+    }
+    const auto win = resolve_sem_eval_window(trace, edge_freq_hz, sign_dir, seg);
+    if (!win.valid) return;
 
-    for (double raw_off = off_lo;; raw_off += step_hz) {
-        const double off_hz = std::min(raw_off, off_hi);
+    const double step_hz = std::max(trace.bin_spacing_hz, 0.25 * seg.meas_bw_hz);
+    const double raw_steps = (win.eval_hi - win.eval_lo) / step_hz;
+    const std::size_t num_steps =
+        (!std::isfinite(raw_steps) || raw_steps <= 0.0)
+            ? 0u
+            : std::min<std::size_t>(trace.power_dbm.size() + 4,
+                                    static_cast<std::size_t>(std::ceil(raw_steps)));
+    for (std::size_t step_i = 0; step_i <= num_steps; ++step_i) {
+        const double off_hz =
+            (step_i == num_steps)
+                ? win.eval_hi
+                : std::min(win.eval_hi, win.eval_lo + static_cast<double>(step_i) * step_hz);
         const double fc_hz = edge_freq_hz + sign_dir * off_hz;
         const double f_lo_hz = fc_hz - 0.5 * seg.meas_bw_hz;
         const double f_hi_hz = fc_hz + 0.5 * seg.meas_bw_hz;
-        if (span_covers(trace, f_lo_hz, f_hi_hz)) {
-            ++io.evaluated_points;
-            const double meas_dbm = integrate_band_power_dbm(trace, f_lo_hz, f_hi_hz);
-            const double t = (off_hi > off_lo)
-                                 ? std::clamp((off_hz - off_lo) / (off_hi - off_lo), 0.0, 1.0)
-                                 : 0.0;
-            const double limit_dbm =
-                seg.start_limit_dbm + t * (seg.stop_limit_dbm - seg.start_limit_dbm);
-            const double margin_db = limit_dbm - meas_dbm;
-            if (!std::isfinite(margin_db)) {
-                io.pass = false;
-                io.worst_margin_db = -999.0;
-            } else {
-                if (margin_db < io.worst_margin_db) {
-                    io.worst_margin_db = margin_db;
-                    io.worst_offset_hz = sign_dir * off_hz;
-                }
-                if (margin_db < 0.0) io.pass = false;
+        if (!span_covers(trace, f_lo_hz, f_hi_hz)) continue;
+        ++io.evaluated_points;
+        const double meas_dbm = integrate_band_power_dbm(trace, f_lo_hz, f_hi_hz);
+        const double t = (win.off_hi > win.seg_lo)
+                             ? std::clamp((off_hz - win.seg_lo) / (win.off_hi - win.seg_lo), 0.0, 1.0)
+                             : 0.0;
+        const double limit_dbm =
+            seg.start_limit_dbm + t * (seg.stop_limit_dbm - seg.start_limit_dbm);
+        const double margin_db = limit_dbm - meas_dbm;
+        if (!std::isfinite(margin_db)) {
+            io.pass = false;
+            io.worst_margin_db = -999.0;
+        } else {
+            if (margin_db < io.worst_margin_db) {
+                io.worst_margin_db = margin_db;
+                io.worst_offset_hz = sign_dir * off_hz;
             }
+            if (margin_db < 0.0) io.pass = false;
         }
-        if (off_hz >= off_hi) break;
     }
 }
 
@@ -138,8 +180,14 @@ void eval_sem_single_side(const SpectrumTrace& trace,
                                              double bw_hz,
                                              bool use_rrc,
                                              bool& covered_out) noexcept {
+    if (!std::isfinite(offset_hz) || !std::isfinite(bw_hz) ||
+        !(bw_hz > 0.0) || !(std::abs(offset_hz) > 0.0)) {
+        covered_out = false;
+        return -80.0;
+    }
     const double fc_hz = center_freq_hz + offset_hz;
-    if (!span_covers(trace, fc_hz - 0.5 * bw_hz, fc_hz + 0.5 * bw_hz)) {
+    const double half_bw = 0.5 * (use_rrc ? 1.22 : 1.0) * bw_hz;
+    if (!span_covers(trace, fc_hz - half_bw, fc_hz + half_bw)) {
         covered_out = false;
         return -80.0;
     }
@@ -186,8 +234,10 @@ double integrate_band_power_dbm(const SpectrumTrace& trace,
     if (n_bins == 1) {
         const float bval = trace.power_dbm[0];
         if (!std::isfinite(bval)) return std::numeric_limits<double>::quiet_NaN();
+        const double weight = std::min(raw_hi, 1.0) - std::max(raw_lo, -1.0);
+        if (!(weight > 0.0)) return -140.0;
         const double p_mw =
-            std::pow(10.0, static_cast<double>(bval) / 10.0) * (raw_hi - raw_lo) * scale;
+            std::pow(10.0, static_cast<double>(bval) / 10.0) * weight * scale;
         return 10.0 * std::log10(std::max(1e-20, p_mw));
     }
 
@@ -195,9 +245,8 @@ double integrate_band_power_dbm(const SpectrumTrace& trace,
     const int i1 = safe_clamped_bin(std::ceil(raw_hi - 0.5), n_bins);
     double sum_mw = 0.0;
     for (int i = i0; i <= i1; ++i) {
-        const double cell_lo =
-            (i == 0) ? -std::numeric_limits<double>::infinity() : (static_cast<double>(i) - 0.5);
-        const double cell_hi = (i == n_bins - 1) ? std::numeric_limits<double>::infinity()
+        const double cell_lo = (i == 0) ? -1.0 : (static_cast<double>(i) - 0.5);
+        const double cell_hi = (i == n_bins - 1) ? static_cast<double>(n_bins)
                                                  : (static_cast<double>(i) + 0.5);
         const double weight = std::min(raw_hi, cell_hi) - std::max(raw_lo, cell_lo);
         if (!(weight > 0.0)) continue;
@@ -259,6 +308,10 @@ AclrResult evaluate_3gpp_aclr(const SpectrumTrace& trace,
         !(spec.main_integ_bw_hz > 0.0) || !(spec.adj_integ_bw_hz > 0.0)) {
         res.available = !trace.power_dbm.empty();
         if (res.available) res.worst_adj_dbc = 999.0;
+        return res;
+    }
+    if (!span_covers(trace, center_freq_hz - 0.5 * spec.main_integ_bw_hz,
+                     center_freq_hz + 0.5 * spec.main_integ_bw_hz)) {
         return res;
     }
     res.carrier_power_dbm = integrate_band_power_dbm(

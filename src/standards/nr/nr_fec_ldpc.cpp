@@ -25,10 +25,7 @@ constexpr std::array<std::size_t, 51> kLiftingSizes{{
 
 [[nodiscard]] bool should_use_ldpc_bg2(std::size_t payload_bits, double code_rate) noexcept {
     // 3GPP TS 38.212 §6.2.2 / §7.2.2 BG2 selection rule.
-    if (payload_bits <= 292 || (payload_bits <= 3824 && code_rate <= 0.67) || code_rate <= 0.25) {
-        return (payload_bits + 16 <= 10 * kLiftingSizes.back());
-    }
-    return false;
+    return payload_bits <= 292 || (payload_bits <= 3824 && code_rate <= 0.67) || code_rate <= 0.25;
 }
 
 [[nodiscard]] const NrBaseGraphView& select_base_graph_for_zc(bool use_bg2,
@@ -371,6 +368,9 @@ Result<std::vector<std::uint8_t>> nr_ldpc_encode_tb(std::span<const std::uint8_t
     const bool use_bg2 = should_use_ldpc_bg2(payload_bits.size(), target_code_rate);
     const std::size_t k_cb_max = use_bg2 ? 3840u : 8448u;
     if (tb_with_crc.size() <= k_cb_max) {
+        if (tb_with_crc.size() > out_coded_bits) {
+            return make_error(ErrorCode::InvalidArgument, "NR LDPC code rate exceeds 1.0");
+        }
         return encode_single_ldpc_cb(use_bg2, tb_with_crc, out_coded_bits, rv_idx, qm);
     }
 
@@ -390,6 +390,9 @@ Result<std::vector<std::uint8_t>> nr_ldpc_encode_tb(std::span<const std::uint8_t
             threegpp::CrcType::Crc24B);
         bit_off += seg_info;
         const std::size_t e_r = compute_cb_rate_match_len(out_coded_bits, num_cbs, r, qm);
+        if (cb_crc.size() > e_r) {
+            return make_error(ErrorCode::InvalidArgument, "NR LDPC CB code rate exceeds 1.0");
+        }
         const auto enc_cb = encode_single_ldpc_cb(use_bg2, cb_crc, e_r, rv_idx, qm);
         out.insert(out.end(), enc_cb.begin(), enc_cb.end());
     }
@@ -417,6 +420,9 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
 
     NrLdpcDecodeOutput out;
     if (b <= k_cb_max) {
+        if (b > coded_llrs.size()) {
+            return make_error(ErrorCode::InvalidArgument, "NR LDPC code rate exceeds 1.0");
+        }
         std::vector<std::uint8_t> cand;
         out.crc_pass = decode_single_ldpc_cb(
             use_bg2, coded_llrs, b, tb_crc, rv_idx, max_iters, qm, cand);
@@ -436,6 +442,9 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
     for (std::size_t r = 0; r < num_cbs; ++r) {
         const std::size_t seg_info = (b / num_cbs) + ((r < (b % num_cbs)) ? 1u : 0u);
         const std::size_t e_r = compute_cb_rate_match_len(coded_llrs.size(), num_cbs, r, qm);
+        if (seg_info + 24 > e_r) {
+            return make_error(ErrorCode::InvalidArgument, "NR LDPC CB code rate exceeds 1.0");
+        }
         std::vector<std::uint8_t> cb_cand;
         const bool cb_ok = decode_single_ldpc_cb(
             use_bg2, coded_llrs.subspan(llr_off, e_r), seg_info + 24, threegpp::CrcType::Crc24B,

@@ -156,51 +156,30 @@ bool verify_crc_bits(std::span<const std::uint8_t> bits_with_crc,
     return rx_crc == expected;
 }
 
-Result<std::vector<std::uint8_t>> encode_small_uci_bits(std::span<const std::uint8_t> info_bits,
-                                                        std::size_t out_coded_bits) {
+Result<std::vector<std::uint8_t>> encode_rm32_uci_bits(std::span<const std::uint8_t> info_bits,
+                                                       std::size_t out_coded_bits) {
     const std::size_t k = info_bits.size();
     if (k == 0 || k > 11 || out_coded_bits == 0) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Small UCI encoder requires 1..11 info bits and non-zero output length");
+                          "RM32 UCI encoder requires 1..11 info bits and non-zero output length");
     }
-    std::vector<std::uint8_t> out(out_coded_bits);
-    if (k == 1) {
-        std::fill(out.begin(), out.end(), static_cast<std::uint8_t>(info_bits[0] & 1u));
-        return out;
-    }
-    if (k == 2) {
-        const std::array<std::uint8_t, 3> simplex{{
-            static_cast<std::uint8_t>(info_bits[0] & 1u),
-            static_cast<std::uint8_t>(info_bits[1] & 1u),
-            static_cast<std::uint8_t>((info_bits[0] ^ info_bits[1]) & 1u),
-        }};
-        for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = simplex[i % 3];
-        return out;
-    }
-
     std::uint16_t word = 0u;
     for (std::size_t n = 0; n < k; ++n) {
         if (info_bits[n] & 1u) word |= static_cast<std::uint16_t>(1u << n);
     }
     std::array<std::uint8_t, 32> base{};
     for (std::size_t r = 0; r < 32; ++r) base[r] = rm_base_bit(word, k, r);
+    std::vector<std::uint8_t> out(out_coded_bits);
     for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = base[i & 31u];
     return out;
 }
 
-Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> coded_llrs,
-                                                        std::size_t num_info_bits) {
+Result<std::vector<std::uint8_t>> decode_rm32_uci_llrs(std::span<const float> coded_llrs,
+                                                       std::size_t num_info_bits) {
     if (num_info_bits == 0 || num_info_bits > 11 || coded_llrs.empty()) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Small UCI decoder requires 1..11 info bits and non-empty LLRs");
+                          "RM32 UCI decoder requires 1..11 info bits and non-empty LLRs");
     }
-    if (num_info_bits == 1) {
-        double sum = 0.0;
-        for (float l : coded_llrs) sum += static_cast<double>(l);
-        return std::vector<std::uint8_t>{static_cast<std::uint8_t>(sum < 0.0 ? 1u : 0u)};
-    }
-    if (num_info_bits == 2) return decode_simplex_2bit(coded_llrs);
-
     std::array<double, 32> folded{};
     for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
         folded[i & 31u] += static_cast<double>(coded_llrs[i]);
@@ -223,6 +202,45 @@ Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> c
         decoded[n] = static_cast<std::uint8_t>((best_word >> n) & 1u);
     }
     return decoded;
+}
+
+Result<std::vector<std::uint8_t>> encode_small_uci_bits(std::span<const std::uint8_t> info_bits,
+                                                        std::size_t out_coded_bits) {
+    const std::size_t k = info_bits.size();
+    if (k == 0 || k > 11 || out_coded_bits == 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Small UCI encoder requires 1..11 info bits and non-zero output length");
+    }
+    std::vector<std::uint8_t> out(out_coded_bits);
+    if (k == 1) {
+        std::fill(out.begin(), out.end(), static_cast<std::uint8_t>(info_bits[0] & 1u));
+        return out;
+    }
+    if (k == 2) {
+        const std::array<std::uint8_t, 3> simplex{{
+            static_cast<std::uint8_t>(info_bits[0] & 1u),
+            static_cast<std::uint8_t>(info_bits[1] & 1u),
+            static_cast<std::uint8_t>((info_bits[0] ^ info_bits[1]) & 1u),
+        }};
+        for (std::size_t i = 0; i < out_coded_bits; ++i) out[i] = simplex[i % 3];
+        return out;
+    }
+    return encode_rm32_uci_bits(info_bits, out_coded_bits);
+}
+
+Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> coded_llrs,
+                                                        std::size_t num_info_bits) {
+    if (num_info_bits == 0 || num_info_bits > 11 || coded_llrs.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Small UCI decoder requires 1..11 info bits and non-empty LLRs");
+    }
+    if (num_info_bits == 1) {
+        double sum = 0.0;
+        for (float l : coded_llrs) sum += static_cast<double>(l);
+        return std::vector<std::uint8_t>{static_cast<std::uint8_t>(sum < 0.0 ? 1u : 0u)};
+    }
+    if (num_info_bits == 2) return decode_simplex_2bit(coded_llrs);
+    return decode_rm32_uci_llrs(coded_llrs, num_info_bits);
 }
 
 Result<std::vector<std::uint8_t>> encode_pucch_f2_rm20(std::span<const std::uint8_t> info_bits) {

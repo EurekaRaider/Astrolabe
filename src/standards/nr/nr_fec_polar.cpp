@@ -55,7 +55,8 @@ struct PolarChannelPlan {
 }
 
 // 3GPP TS 38.212 §5.3.1 mother code length N = 2^n selection (n_max = 9 for DL, 10 for UL).
-[[nodiscard]] std::size_t select_polar_mother_n(std::size_t k_tot,
+[[nodiscard]] std::size_t select_polar_mother_n(std::size_t k_crc,
+                                                std::size_t k_tot,
                                                 std::size_t e_out,
                                                 bool is_downlink) noexcept {
     const std::size_t n_max = is_downlink ? 9u : 10u;
@@ -63,20 +64,21 @@ struct PolarChannelPlan {
     const std::size_t ceil_log2_e = static_cast<std::size_t>(std::countr_zero(ceil_pow2_e));
     const std::size_t half_pow = std::size_t{1} << (ceil_log2_e - 1u);
     const std::size_t n1 =
-        (8u * e_out <= 9u * half_pow && 16u * k_tot < 9u * e_out) ? (ceil_log2_e - 1u)
+        (8u * e_out <= 9u * half_pow && 16u * k_crc < 9u * e_out) ? (ceil_log2_e - 1u)
                                                                   : ceil_log2_e;
     const std::size_t n2 = static_cast<std::size_t>(
-        std::countr_zero(std::bit_ceil(std::max<std::size_t>(32, 8u * k_tot))));
+        std::countr_zero(std::bit_ceil(std::max<std::size_t>(32, 8u * k_crc))));
     const std::size_t n = std::max<std::size_t>(5u, std::min({n1, n2, n_max}));
     return std::max(std::size_t{1} << n, std::bit_ceil(k_tot));
 }
 
 void mark_polar_rate_frozen(std::size_t n_mother,
+                            std::size_t k_crc,
                             std::size_t k_tot,
                             std::size_t e_len,
                             std::array<std::uint8_t, kMaxPolarMotherN>& rate_frozen) noexcept {
     if (e_len >= n_mother) return;
-    if (16u * k_tot > 7u * e_len) {
+    if (16u * k_crc > 7u * e_len) {
         for (std::size_t n = e_len; n < n_mother; ++n) {
             rate_frozen[polar_subblock_j(n, n_mother)] = 1u;
         }
@@ -105,9 +107,9 @@ void mark_polar_rate_frozen(std::size_t n_mother,
                                                         bool is_downlink) {
     const std::size_t k_tot = k_crc + n_pc;
     PolarChannelPlan plan;
-    plan.n_mother = select_polar_mother_n(k_tot, e_len, is_downlink);
+    plan.n_mother = select_polar_mother_n(k_crc, k_tot, e_len, is_downlink);
     std::array<std::uint8_t, kMaxPolarMotherN> rate_frozen{};
-    mark_polar_rate_frozen(plan.n_mother, k_tot, e_len, rate_frozen);
+    mark_polar_rate_frozen(plan.n_mother, k_crc, k_tot, e_len, rate_frozen);
 
     const auto rel = build_polar_reliability_order(plan.n_mother);
     std::vector<std::size_t> unfrozen_asc;
@@ -120,7 +122,8 @@ void mark_polar_rate_frozen(std::size_t n_mother,
 
     for (std::size_t pos : unfrozen_asc) plan.leaf_types[pos] = PolarLeaf::Info;
     if (n_pc == 3u && unfrozen_asc.size() >= 3u) {
-        const std::size_t n_pc_wm = (e_len + n_pc > k_crc + 192u) ? 1u : 0u;
+        // 3GPP TS 38.212 §6.3.1.2.1: n_PC^wm = 1 iff E - K + 1 > 192 (K = A + L = k_crc).
+        const std::size_t n_pc_wm = (e_len + 1u > k_crc + 192u) ? 1u : 0u;
         plan.leaf_types[unfrozen_asc[0]] = PolarLeaf::ParityCheck;
         plan.leaf_types[unfrozen_asc[1]] = PolarLeaf::ParityCheck;
         std::size_t third_idx = 2u;
@@ -316,11 +319,8 @@ void scl_advance_leaf(SclPingPong& pool,
     active_cnt = next_cnt;
 }
 
-void init_polar_root_path(SclPath& root,
-                          std::span<const float> rm_llrs,
-                          std::size_t k_tot,
-                          std::size_t n_mother,
-                          float max_abs_llr) noexcept {
+void init_polar_root_path(SclPath& root, std::span<const float> rm_llrs, std::size_t k_crc,
+                          std::size_t n_mother, float max_abs_llr) noexcept {
     root.metric = 0.0;
     std::fill_n(root.llr_tree.begin(), n_mother << 1u, 0.0f);
     std::fill_n(root.bit_tree.begin(), n_mother << 1u, std::uint8_t{0});
@@ -331,7 +331,7 @@ void init_polar_root_path(SclPath& root,
     const std::size_t e_len = rm_llrs.size();
     if (e_len >= n_mother) {
         for (std::size_t k = 0; k < e_len; ++k) y_llrs[k % n_mother] += rm_llrs[k];
-    } else if (16u * k_tot > 7u * e_len) {
+    } else if (16u * k_crc > 7u * e_len) {
         const float known_zero_llr = std::min(1e20f, std::max(1e4f, 8.0f * max_abs_llr));
         for (std::size_t k = 0; k < e_len; ++k) y_llrs[k] = rm_llrs[k];
         for (std::size_t k = e_len; k < n_mother; ++k) y_llrs[k] = known_zero_llr;
@@ -339,21 +339,22 @@ void init_polar_root_path(SclPath& root,
         const std::size_t punc = n_mother - e_len;
         for (std::size_t k = 0; k < e_len; ++k) y_llrs[punc + k] = rm_llrs[k];
     }
-
     float* ch_llrs = root.llr_tree.data() + n_mother;
-    for (std::size_t n = 0; n < n_mother; ++n) {
-        ch_llrs[polar_subblock_j(n, n_mother)] = y_llrs[n];
-    }
+    for (std::size_t n = 0; n < n_mother; ++n) ch_llrs[polar_subblock_j(n, n_mother)] = y_llrs[n];
+}
+
+[[nodiscard]] bool verify_polar_crc(std::span<const std::uint8_t> bits, threegpp::CrcType crc_type,
+                                    std::uint32_t rnti_mask, bool crc_ones_init) {
+    if (!crc_ones_init) return threegpp::verify_crc_bits(bits, crc_type, rnti_mask);
+    std::vector<std::uint8_t> pref(threegpp::crc_bit_width(crc_type), 1u);
+    pref.insert(pref.end(), bits.begin(), bits.end());
+    return threegpp::verify_crc_bits(pref, crc_type, rnti_mask);
 }
 
 [[nodiscard]] NrPolarDecodeOutput select_polar_crc_output(
-    const std::array<SclPath, kSclListSize>& paths,
-    std::size_t active_cnt,
-    std::span<const std::size_t> info_positions,
-    std::size_t payload_bits_len,
-    threegpp::CrcType crc_type,
-    std::uint32_t rnti_mask,
-    bool is_downlink) {
+    const std::array<SclPath, kSclListSize>& paths, std::size_t active_cnt,
+    std::span<const std::size_t> info_positions, std::size_t payload_bits_len,
+    threegpp::CrcType crc_type, std::uint32_t rnti_mask, bool is_downlink, bool crc_ones_init) {
     const std::size_t k_crc = info_positions.size();
     const bool use_il = is_downlink && k_crc <= polar_tables::kPolarPilMax164.size();
     const auto il_perm = use_il ? build_dl_input_il_perm(k_crc) : std::vector<std::size_t>{};
@@ -361,42 +362,42 @@ void init_polar_root_path(SclPath& root,
     std::array<std::uint8_t, 512> cand_bits{};
     auto extract_path = [&](std::size_t p) {
         for (std::size_t i = 0; i < k_crc; ++i) {
-            const std::uint8_t b = paths[p].u_decisions[info_positions[i]];
-            cand_bits[use_il ? il_perm[i] : i] = b;
+            cand_bits[use_il ? il_perm[i] : i] = paths[p].u_decisions[info_positions[i]];
         }
     };
     for (std::size_t p = 0; p < active_cnt; ++p) {
         extract_path(p);
-        if (threegpp::verify_crc_bits(std::span<const std::uint8_t>(cand_bits.data(), k_crc),
-                                      crc_type, rnti_mask)) {
-            NrPolarDecodeOutput ok;
-            ok.crc_pass = true;
-            ok.payload_bits.assign(cand_bits.begin(),
-                                   cand_bits.begin() + static_cast<std::ptrdiff_t>(payload_bits_len));
-            return ok;
+        if (verify_polar_crc(std::span<const std::uint8_t>(cand_bits.data(), k_crc), crc_type,
+                             rnti_mask, crc_ones_init)) {
+            return NrPolarDecodeOutput{
+                {cand_bits.begin(), cand_bits.begin() + static_cast<std::ptrdiff_t>(payload_bits_len)},
+                true};
         }
     }
-
     extract_path(0);
-    NrPolarDecodeOutput fail;
-    fail.crc_pass = false;
-    fail.payload_bits.assign(cand_bits.begin(),
-                             cand_bits.begin() + static_cast<std::ptrdiff_t>(payload_bits_len));
-    return fail;
+    return NrPolarDecodeOutput{
+        {cand_bits.begin(), cand_bits.begin() + static_cast<std::ptrdiff_t>(payload_bits_len)},
+        false};
 }
 
 } // namespace
 
 Result<std::vector<std::uint8_t>> nr_polar_encode_with_crc(
-    std::span<const std::uint8_t> payload_bits,
-    threegpp::CrcType crc_type,
-    std::size_t out_coded_bits,
-    std::uint32_t rnti_mask,
-    bool is_downlink) {
+    std::span<const std::uint8_t> payload_bits, threegpp::CrcType crc_type,
+    std::size_t out_coded_bits, std::uint32_t rnti_mask, bool is_downlink, bool crc_ones_init) {
     if (payload_bits.empty() || payload_bits.size() > 480 || out_coded_bits == 0) {
         return make_error(ErrorCode::InvalidArgument, "Invalid payload/output size for NR Polar");
     }
-    const auto raw_crc = threegpp::append_crc_bits(payload_bits, crc_type, rnti_mask);
+    std::vector<std::uint8_t> raw_crc;
+    if (crc_ones_init) {
+        std::vector<std::uint8_t> pref(threegpp::crc_bit_width(crc_type), 1u);
+        pref.insert(pref.end(), payload_bits.begin(), payload_bits.end());
+        const auto parity = threegpp::compute_crc_bits(pref, crc_type, rnti_mask);
+        raw_crc.assign(payload_bits.begin(), payload_bits.end());
+        raw_crc.insert(raw_crc.end(), parity.begin(), parity.end());
+    } else {
+        raw_crc = threegpp::append_crc_bits(payload_bits, crc_type, rnti_mask);
+    }
     const std::size_t k_crc = raw_crc.size();
     const std::size_t n_pc = polar_ul_pc_bits(payload_bits.size(), crc_type, is_downlink);
     const std::size_t k_tot = k_crc + n_pc;
@@ -430,7 +431,7 @@ Result<std::vector<std::uint8_t>> nr_polar_encode_with_crc(
     for (std::size_t n = 0; n < plan.n_mother; ++n) y[n] = u[polar_subblock_j(n, plan.n_mother)];
 
     std::vector<std::uint8_t> e_bits(out_coded_bits);
-    if (out_coded_bits >= plan.n_mother || 16u * k_tot > 7u * out_coded_bits) {
+    if (out_coded_bits >= plan.n_mother || 16u * k_crc > 7u * out_coded_bits) {
         for (std::size_t k = 0; k < out_coded_bits; ++k) e_bits[k] = y[k % plan.n_mother];
     } else {
         const std::size_t punc = plan.n_mother - out_coded_bits;
@@ -445,11 +446,8 @@ Result<std::vector<std::uint8_t>> nr_polar_encode_with_crc(
 }
 
 Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
-    std::span<const float> coded_llrs,
-    std::size_t payload_bits_len,
-    threegpp::CrcType crc_type,
-    std::uint32_t rnti_mask,
-    bool is_downlink) {
+    std::span<const float> coded_llrs, std::size_t payload_bits_len, threegpp::CrcType crc_type,
+    std::uint32_t rnti_mask, bool is_downlink, bool crc_ones_init) {
     if (payload_bits_len == 0 || payload_bits_len > 480 || coded_llrs.empty()) {
         return make_error(ErrorCode::InvalidArgument, "Invalid input for NR Polar CA-SCL decoder");
     }
@@ -480,17 +478,16 @@ Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
 
     const auto plan = build_polar_channel_plan(k_crc, n_pc, e_len, is_downlink);
     const std::size_t log2_n = static_cast<std::size_t>(std::countr_zero(plan.n_mother));
-
     auto pool = std::make_unique<SclPingPong>();
-    std::size_t active_bank = 0;
-    std::size_t active_cnt = 1;
-    init_polar_root_path(pool->banks[0][0], rm_llrs, k_tot, plan.n_mother, max_abs_llr);
+    std::size_t active_bank = 0, active_cnt = 1;
+    init_polar_root_path(pool->banks[0][0], rm_llrs, k_crc, plan.n_mother, max_abs_llr);
     for (std::size_t leaf = 0; leaf < plan.n_mother; ++leaf) {
         scl_advance_leaf(*pool, active_bank, active_cnt, plan.n_mother, log2_n, leaf,
                          plan.leaf_types[leaf]);
     }
     return select_polar_crc_output(pool->banks[active_bank], active_cnt, plan.info_positions,
-                                   payload_bits_len, crc_type, rnti_mask, is_downlink);
+                                   payload_bits_len, crc_type, rnti_mask, is_downlink,
+                                   crc_ones_init);
 }
 
 } // namespace astrolabe::standards::nr

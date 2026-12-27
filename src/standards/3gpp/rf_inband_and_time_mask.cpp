@@ -11,9 +11,17 @@ namespace astrolabe::standards::threegpp {
 
 namespace {
 
+[[nodiscard]] double carrier_leakage_limit_dbc(double carrier_power_dbm) noexcept {
+    const double p = std::isfinite(carrier_power_dbm) ? carrier_power_dbm : 0.0;
+    if (p > 10.0) return -28.0;
+    if (p >= 0.0) return -25.0;
+    if (p >= -30.0) return -20.0;
+    return -10.0;
+}
+
 // 3GPP TS 36.101 Table 6.5.2.3.1-1 / TS 38.101-1 Table 6.4.2.3-1 per-RB in-band emission limit
 // (dBc relative to mean allocated RB power): linear power sum of general EVM/RB regrowth curve,
-// mirrored IQ image term (-25/-28 dBc), and center DC-RB carrier-leakage term (-28 dBc of total).
+// mirrored IQ image term (-25/-28 dBc), and power-dependent center DC-RB carrier-leakage term.
 [[nodiscard]] double compute_3gpp_ibe_limit_dbc(std::size_t rb,
                                                 std::size_t n_rb,
                                                 std::size_t a0,
@@ -48,8 +56,8 @@ namespace {
         const bool even_nrb = (n_rb % 2 == 0);
         const bool is_dc_rb = (rb == n_rb / 2) || (even_nrb && (rb + 1 == n_rb / 2));
         if (is_dc_rb) {
-            const double dc_share = even_nrb ? 0.5 : 1.0;
-            p_dc = dc_share * alloc_d * std::pow(10.0, -28.0 / 10.0);
+            const double dc_dbc = carrier_leakage_limit_dbc(carrier_power_dbm);
+            p_dc = alloc_d * std::pow(10.0, dc_dbc / 10.0);
         }
     }
 
@@ -65,7 +73,9 @@ void accumulate_grid_rb_powers(const ResourceGrid& grid,
         if (l >= grid.num_symbols) return;
         const auto row = grid.symbol_row(l);
         for (std::size_t sc = 0; sc < n_rb * 12; ++sc) {
-            rb_pwr[sc / 12] += static_cast<double>(std::norm(row[sc]));
+            const double re = row[sc].real();
+            const double im = row[sc].imag();
+            rb_pwr[sc / 12] += re * re + im * im;
         }
     };
     if (active_symbols.empty()) {
@@ -93,7 +103,9 @@ ResourceBlockProfile build_rb_power_profile(const ResourceGrid& grid,
         if (l >= grid.num_symbols) return;
         const auto row = grid.symbol_row(l);
         for (std::size_t sc = 0; sc < n_rb * 12; ++sc) {
-            const double p = static_cast<double>(std::norm(row[sc]));
+            const double re = row[sc].real();
+            const double im = row[sc].imag();
+            const double p = re * re + im * im;
             if (std::isfinite(p)) rb_pwr[sc / 12] += p;
         }
     };
@@ -145,6 +157,13 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
 
     std::vector<double> rb_pwr;
     accumulate_grid_rb_powers(grid, n_rb, active_symbols, rb_pwr);
+    for (double p : rb_pwr) {
+        if (!std::isfinite(p)) {
+            res.pass = false;
+            res.worst_margin_db = -999.0;
+            return res;
+        }
+    }
     double alloc_mean = 0.0;
     for (std::size_t rb = a0; rb < alloc_end; ++rb) {
         alloc_mean += rb_pwr[rb];
@@ -158,11 +177,6 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
     if (!(alloc_mean > 1e-20)) return res;
 
     for (std::size_t rb = 0; rb < n_rb; ++rb) {
-        if (!std::isfinite(rb_pwr[rb])) {
-            res.pass = false;
-            res.worst_margin_db = -999.0;
-            return res;
-        }
         if (rb >= a0 && rb < alloc_end) continue;
         const double rel_dbc = 10.0 * std::log10(std::max(1e-20, rb_pwr[rb] / alloc_mean));
         res.max_unalloc_rb_dbc = std::max(res.max_unalloc_rb_dbc, rel_dbc);
@@ -205,7 +219,9 @@ TddOnOffMaskResult evaluate_tdd_on_off_mask(std::span<const ComplexF> iq,
         peak_blk_mw = std::max(peak_blk_mw, blk_mw[b]);
     }
 
-    const double on_thresh_mw = peak_blk_mw * 0.25;
+    // -17 dB below peak 10 us block avoids misclassifying deep 1-RB CP-OFDM fades as OFF
+    // while still separating true OFF leakage behind active ON bursts.
+    const double on_thresh_mw = peak_blk_mw * 0.02;
     const double raw_ramp =
         std::clamp(std::ceil(std::max(0.0, ramp_exclusion_us) / 10.0), 1.0, static_cast<double>(n_blk));
     const auto ramp_blks = static_cast<std::size_t>(raw_ramp);

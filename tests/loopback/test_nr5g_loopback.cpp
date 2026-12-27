@@ -47,7 +47,9 @@ protected:
     }
 
     void TearDown() override {
-        (void)engine->stop_tx();
+        if (engine) (void)engine->stop_tx();
+        router.reset();
+        engine.reset();
         std::error_code ec;
         std::filesystem::remove(db_path, ec);
         std::filesystem::remove(db_path.string() + "-wal", ec);
@@ -217,6 +219,32 @@ TEST_F(Nr5gLoopbackTest, ValidationGuardsAndLdpcBenchmark) {
             EXPECT_TRUE(r && r->pass);
         }
     }
+}
+
+TEST_F(Nr5gLoopbackTest, PucchPi2BpskSingleDmrsAndMultiRootPrach) {
+    (void)router->execute_line(
+        "VSG:FREQ 3500e6; :VSG:POW -10.0; :VSA:FREQ 3500e6; :VSA:SRAT 30.72e6; "
+        ":VSA:BW 20e6; :VSA:REFL 0.0; :VSA:CAPT:TIME 0.0015");
+    (void)router->execute_line(
+        "VSG:PLAY:STAT ON,NR5G,\"ch=pucch;bw=20;scs=30;pucch_fmt=4;mod=PI2BPSK;"
+        "dual_dmrs=0;pucch_occ_len=4;pucch_occ_idx=2;uci_bits=8\"");
+    (void)router->execute_line(
+        "NR5G:PRES NONE; :NR5G:BW 20; :NR5G:SCS 30; :NR5G:PUCCh:FORM 4; :NR5G:PUCCh:MOD PI2BPSK; "
+        ":NR5G:PUCCh:DMRS:DUAL 0; :NR5G:PUCCh:OCC:LEN 4; :NR5G:PUCCh:OCC:IND 2; "
+        ":NR5G:PUCCh:BITS 8; :NR5G:INIT");
+    const auto pucch_res = engine->last_result("NR5G");
+    ASSERT_TRUE(pucch_res && pucch_res->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(pucch_res, "UCI_PASS"), 1.0);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(pucch_res, "EVM_RMS_PCT"), 1.5);
+
+    (void)router->execute_line("VSA:CAPT:TIME 0.002");
+    (void)router->execute_line(
+        "VSG:PLAY:STAT ON,NR5G,\"ch=prach;bw=20;scs=30;prach_fmt=A1;prach_ncs=13;prach_idx=17\"");
+    (void)router->execute_line(
+        "NR5G:PRACh:FORM A1; :NR5G:PRACh:NCS 13; :NR5G:PRACh:IND 17; :NR5G:INIT");
+    const auto prach_res = engine->last_result("NR5G");
+    ASSERT_TRUE(prach_res && prach_res->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(prach_res, "DETECTED_PREAMBLE_IDX"), 17.0);
 }
 
 } // namespace

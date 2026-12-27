@@ -54,10 +54,11 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg, dsp::
     auto slot_iq = threegpp::modulate_slot_grid(grid_spec, grid, slot_in_sf, fft);
     if (!slot_iq) return std::unexpected(slot_iq.error());
 
+    const std::size_t eff_rb_num = std::max<std::size_t>(1u, (srs_seq->size() * ktc) / 12u);
     IdealBasebandWaveform wf{"NR5G",
                              "NR5G FR1 UL SRS Comb-" + std::to_string(ktc),
                              grid_spec.sample_rate_hz(),
-                             static_cast<double>(cfg.rb_num * 12) * cfg.grid.scs_hz(),
+                             static_cast<double>(eff_rb_num * 12u) * cfg.grid.scs_hz(),
                              0.0,
                              1,
                              0,
@@ -72,6 +73,7 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg, dsp::
                                                     const CalibratedBurstMeta& meta,
                                                     const NrResolvedConfig& cfg,
                                                     std::size_t ktc,
+                                                    std::size_t eff_rb_num,
                                                     std::span<const std::size_t> srs_syms,
                                                     const threegpp::SlotSyncResult& sync,
                                                     const threegpp::AnnexFEvmResult& evm,
@@ -94,7 +96,7 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg, dsp::
     res.hw_gain_db = meta.hw_gain_db;
     res.spectrum = std::move(spec_tr);
     res.rb_profile = threegpp::build_rb_power_profile(
-        evm.center_raw_grid, cfg.rb_start, cfg.rb_num, static_cast<double>(cfg.grid.scs_khz),
+        evm.center_raw_grid, cfg.rb_start, eff_rb_num, static_cast<double>(cfg.grid.scs_khz),
         srs_syms);
     res.metrics = {
         {"POWER_RMS", p_rms_dbm, "dBm"},
@@ -109,6 +111,26 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg, dsp::
         {"SRS_FLATNESS_DB", evm.spectral_flatness_db, "dB"},
     };
     return res;
+}
+
+[[nodiscard]] bool nr_srs_needs_leading_zero_pad(std::span<const ComplexF> iq,
+                                                 std::size_t slot_len) noexcept {
+    if (iq.size() < slot_len) return true;
+    constexpr std::size_t kBlk = 32;
+    const std::size_t n_blk = iq.size() / kBlk;
+    if (n_blk == 0) return false;
+    double peak_mw = 0.0;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        peak_mw = std::max(peak_mw, dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw);
+    }
+    if (!(peak_mw > 1e-20)) return false;
+    const double thresh = 0.10 * peak_mw;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        if (dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw >= thresh) {
+            return (b * kBlk) < slot_len;
+        }
+    }
+    return false;
 }
 
 Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
@@ -131,9 +153,19 @@ Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
         pilots.push_back(threegpp::DmrsSymbolPilot{sym_l, cfg.srs_comb_off % ktc, ktc, *srs_seq});
         srs_syms.push_back(sym_l);
     }
-    const std::size_t sc_start = 12 * cfg.rb_start, sc_count = 12 * cfg.rb_num;
+    const std::size_t eff_rb_num = std::max<std::size_t>(1u, (srs_seq->size() * ktc) / 12u);
+    const std::size_t sc_start = 12 * cfg.rb_start, sc_count = 12 * eff_rb_num;
+    const std::size_t active_off = srs_active_offset_samples(grid_spec, slot_in_sf, n_sym);
+    const std::size_t slot_len = threegpp::slot_total_samples(grid_spec, slot_in_sf);
+    std::vector<ComplexF> padded_iq;
+    std::span<const ComplexF> sync_iq = iq;
+    if (nr_srs_needs_leading_zero_pad(iq, slot_len)) {
+        padded_iq.assign(active_off, ComplexF{0.0f, 0.0f});
+        padded_iq.insert(padded_iq.end(), iq.begin(), iq.end());
+        sync_iq = padded_iq;
+    }
     auto sync =
-        threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, sc_count, pilots, fft);
+        threegpp::acquire_slot_sync(sync_iq, grid_spec, slot_in_sf, sc_start, sc_count, pilots, fft);
     if (!sync) return std::unexpected(sync.error());
 
     threegpp::AnnexFEvmConfig evm_cfg{
@@ -148,7 +180,7 @@ Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
         srs_td, meta.center_freq_hz, grid_spec.sample_rate_hz(), fft, 2048);
     if (!spec_tr) return std::unexpected(spec_tr.error());
     return build_nr_srs_result(
-        srs_td, meta, cfg, ktc, srs_syms, *sync, *evm, std::move(*spec_tr));
+        srs_td, meta, cfg, ktc, eff_rb_num, srs_syms, *sync, *evm, std::move(*spec_tr));
 }
 
 } // namespace astrolabe::standards::nr

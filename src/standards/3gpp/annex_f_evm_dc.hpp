@@ -8,6 +8,20 @@
 
 namespace astrolabe::standards::threegpp::annex_f_detail {
 
+[[nodiscard]] double estimate_sc_phase_slope(std::span<const std::size_t> pos,
+                                             std::span<const ComplexF> h_vals,
+                                             double* out_h2_sum = nullptr) noexcept;
+
+void interpolate_pilot_row(std::vector<std::size_t>& known_pos,
+                           std::vector<ComplexF>& known_ref,
+                           std::vector<ComplexF>& known_h,
+                           std::size_t alloc_sc_count,
+                           std::vector<ComplexF>& h_alloc);
+
+[[nodiscard]] ComplexF estimate_pilot_dc_seed(const SlotGridSpec& spec,
+                                              const ResourceGrid& raw_grid,
+                                              const AnnexFEvmConfig& cfg);
+
 void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
                                       const AnnexFEvmConfig& cfg,
                                       std::span<const std::size_t> pilot_syms,

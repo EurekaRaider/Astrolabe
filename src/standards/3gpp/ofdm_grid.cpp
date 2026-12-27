@@ -117,8 +117,8 @@ void prepare_demod_symbol_input(const SlotGridSpec& spec,
 
 bool is_valid_slot_grid_spec(const SlotGridSpec& spec) noexcept {
     if (spec.symbols_per_slot == 0 || spec.symbols_per_slot > 14 || spec.n_fft < 128 ||
-        spec.total_sc() == 0 || spec.total_sc() >= spec.n_fft || !std::isfinite(spec.scs_hz) ||
-        !(spec.scs_hz > 0.0)) {
+        spec.n_fft > 65536 || spec.total_rb == 0 || spec.total_rb > (spec.n_fft - 1) / 12 ||
+        !std::isfinite(spec.scs_hz) || !(spec.scs_hz > 0.0)) {
         return false;
     }
     const std::size_t safe_mu = std::min<std::size_t>(spec.mu, 6);
@@ -159,16 +159,15 @@ std::size_t annex_f_evm_window_samples(const SlotGridSpec& spec, bool is_lte) no
     const std::size_t base_cp = (144 * spec.n_fft) / 2048;
     const std::size_t max_w = std::max<std::size_t>(2, base_cp - 2);
     if (is_lte) {
-        // 3GPP TS 36.101 Table F.5.3-1 normal-CP EVM window lengths W.
-        switch (spec.n_fft) {
-            case 128: return 5;
-            case 256: return 12;
-            case 512: return 32;
-            case 1024: return 66;
-            case 1536: return 102;
-            case 2048: return 136;
-            default: return std::clamp<std::size_t>((136 * spec.n_fft) / 2048, 2, max_w);
-        }
+        // 3GPP TS 36.101 Table F.5.3-1 normal-CP EVM window lengths W (in T_s = 1/30.72M s units).
+        const std::size_t w_ts = (spec.total_rb <= 6)
+                                     ? 80u
+                                     : ((spec.total_rb <= 15)
+                                            ? 96u
+                                            : ((spec.total_rb <= 25)
+                                                   ? 128u
+                                                   : ((spec.total_rb <= 50) ? 132u : 136u)));
+        return std::clamp<std::size_t>((w_ts * spec.n_fft) / 2048, 2, max_w);
     }
     // 3GPP TS 38.101-1 Tables F.5.3-1..3: W = 50% of N_CP_normal = 72 * N_fft / 2048.
     return std::clamp<std::size_t>((72 * spec.n_fft) / 2048, 2, max_w);
@@ -243,11 +242,12 @@ Result<ResourceGrid> demodulate_slot_grid(const SlotGridSpec& spec,
     const float inv_sqrt_n = static_cast<float>(1.0 / std::sqrt(static_cast<double>(spec.n_fft)));
     ComplexF dc_acc{0.0f, 0.0f};
 
+    const std::size_t base_cp = (144 * spec.n_fft) / 2048;
     std::size_t sym_base = 0;
     for (std::size_t l = 0; l < spec.symbols_per_slot; ++l) {
         const std::size_t cp_len = cps[l];
         const int delta_from_ideal =
-            std::clamp(cp_sample_offset - static_cast<int>(cp_len / 2),
+            std::clamp(cp_sample_offset - static_cast<int>(base_cp / 2),
                        -static_cast<int>(cp_len), 0);
         const auto fft_start = static_cast<std::size_t>(
             static_cast<int>(sym_base + cp_len) + delta_from_ideal);

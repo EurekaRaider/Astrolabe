@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -138,14 +139,17 @@ namespace {
                                                  std::vector<std::uint8_t>& occupied,
                                                  const NrResolvedConfig& cfg,
                                                  std::size_t slot_in_frame) {
-    const std::size_t pdcch_sc = std::min<std::size_t>(grid.num_subcarriers, 288);
+    const bool is_tm = cfg.dl_profile.starts_with("NR-FR1-TM");
+    // TS 38.141-1 §4.9.2.2: NR-FR1-TM* uses a single CCE (6 RBs = 72 subcarriers) for PDCCH.
+    const std::size_t pdcch_sc = std::min<std::size_t>(grid.num_subcarriers, is_tm ? 72u : 288u);
     std::size_t data_re = 0;
     for (std::size_t k = 0; k < pdcch_sc; ++k) {
         if ((k % 4) != 1) ++data_re;
     }
     const auto dci_bits = threegpp::generate_gold_bits(0xDC10u + cfg.cell_id, 40);
+    // TS 38.212 §7.3.2: PDCCH DCI prepends 24 one-bits during CRC-24C calculation.
     auto dci_coded = nr_polar_encode_with_crc(
-        dci_bits, threegpp::CrcType::Crc24C, data_re * 2, cfg.rnti, true);
+        dci_bits, threegpp::CrcType::Crc24C, data_re * 2, cfg.rnti, true, true);
     if (!dci_coded) return std::unexpected(dci_coded.error());
     const auto dci_scr = threegpp::scramble_bits_gold(
         *dci_coded, (static_cast<std::uint32_t>(cfg.rnti) << 16u) + cfg.cell_id);
@@ -199,6 +203,62 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
     }
 }
 
+[[nodiscard]] Result<void> fill_nr_tm_split_pdsch(threegpp::ResourceGrid& grid,
+                                                  const std::vector<std::uint8_t>& occupied,
+                                                  const NrResolvedConfig& cfg,
+                                                  std::size_t sc_lo,
+                                                  std::size_t sc_hi,
+                                                  std::size_t rb_num,
+                                                  std::uint32_t c_init) {
+    const std::size_t n_sc = grid.num_subcarriers;
+    const bool is_tm32 = (cfg.dl_profile == "NR-FR1-TM3.2");
+    const std::size_t n_pri =
+        std::max<std::size_t>(1u, is_tm32 ? ((rb_num * 3u + 2u) / 5u) : (rb_num / 2u));
+    const std::size_t n_bal = (rb_num > n_pri) ? (rb_num - n_pri) : 0u;
+    const double p_pri = is_tm32 ? 0.5011872336 : 0.2511886432; // -3 dB / -6 dB
+    const float g_pri = static_cast<float>(std::sqrt(p_pri));
+    const float g_bal =
+        (n_bal > 0)
+            ? static_cast<float>(std::sqrt(std::max(
+                  0.01, (static_cast<double>(rb_num) - static_cast<double>(n_pri) * p_pri) /
+                            static_cast<double>(n_bal))))
+            : 1.0f;
+    std::size_t pri_res = 0, bal_res = 0;
+    for (std::size_t l = 1; l < 14; ++l) {
+        for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
+            if (occupied[l * n_sc + sc] != 0u) continue;
+            if (((sc - sc_lo) / 12u) < n_pri) ++pri_res;
+            else ++bal_res;
+        }
+    }
+    const auto pri_mod = is_tm32 ? threegpp::ModScheme::Qam16 : threegpp::ModScheme::Qpsk;
+    std::vector<ComplexF> pri_syms;
+    std::vector<ComplexF> bal_syms;
+    if (pri_res > 0) {
+        const auto pri_bits =
+            threegpp::generate_gold_bits(c_init, pri_res * threegpp::bits_per_symbol(pri_mod));
+        auto res = threegpp::modulate_3gpp_bits(pri_bits, pri_mod);
+        if (!res) return std::unexpected(res.error());
+        pri_syms = std::move(*res);
+    }
+    if (bal_res > 0) {
+        const auto bal_bits = threegpp::generate_gold_bits(c_init ^ 0x5A5Au, bal_res * 2u);
+        auto res = threegpp::modulate_3gpp_bits(bal_bits, threegpp::ModScheme::Qpsk);
+        if (!res) return std::unexpected(res.error());
+        bal_syms = std::move(*res);
+    }
+    std::size_t p_idx = 0, b_idx = 0;
+    for (std::size_t l = 1; l < 14; ++l) {
+        auto row = grid.symbol_row(l);
+        for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
+            if (occupied[l * n_sc + sc] != 0u) continue;
+            const bool is_pri = (((sc - sc_lo) / 12u) < n_pri);
+            row[sc] = is_pri ? (pri_syms[p_idx++] * g_pri) : (bal_syms[b_idx++] * g_bal);
+        }
+    }
+    return {};
+}
+
 [[nodiscard]] Result<void> fill_nr_pdsch_grid(threegpp::ResourceGrid& grid,
                                               const std::vector<std::uint8_t>& occupied,
                                               const NrResolvedConfig& cfg,
@@ -208,6 +268,11 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
     const std::size_t n_sc = grid.num_subcarriers;
     const std::size_t sc_lo = std::min(12 * rb_start, n_sc);
     const std::size_t sc_hi = std::min(sc_lo + 12 * rb_num, n_sc);
+    const std::uint32_t c_init =
+        (static_cast<std::uint32_t>(cfg.rnti) << 15u) + static_cast<std::uint32_t>(cfg.cell_id);
+    if (cfg.dl_profile == "NR-FR1-TM3.2" || cfg.dl_profile == "NR-FR1-TM3.3") {
+        return fill_nr_tm_split_pdsch(grid, occupied, cfg, sc_lo, sc_hi, rb_num, c_init);
+    }
     std::size_t pdsch_res = 0;
     for (std::size_t l = 1; l < 14; ++l) {
         for (std::size_t sc = sc_lo; sc < sc_hi; ++sc) {
@@ -217,17 +282,13 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
     if (pdsch_res == 0) return {};
 
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
-    const std::uint32_t c_init =
-        (static_cast<std::uint32_t>(cfg.rnti) << 15u) + static_cast<std::uint32_t>(cfg.cell_id);
     std::vector<std::uint8_t> scr_bits;
-    if (cfg.dl_profile.rfind("NR-FR1-TM", 0) == 0) {
+    if (cfg.dl_profile.starts_with("NR-FR1-TM")) {
         scr_bits = threegpp::generate_gold_bits(c_init, pdsch_res * qm);
     } else {
         const auto tb = threegpp::generate_gold_bits(
             0xD500u + static_cast<std::uint32_t>(slot_in_frame), cfg.tbs_bits);
-        const double nom_r =
-            static_cast<double>(cfg.tbs_bits) / static_cast<double>(pdsch_res * qm);
-        auto coded = nr_ldpc_encode_tb(tb, pdsch_res * qm, nom_r, 0, qm);
+        auto coded = nr_ldpc_encode_tb(tb, pdsch_res * qm, nr_mcs_target_code_rate(cfg), 0, qm);
         if (!coded) return std::unexpected(coded.error());
         scr_bits = threegpp::scramble_bits_gold(*coded, c_init);
     }
@@ -259,8 +320,10 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
     std::size_t rb_start = 0;
     std::size_t rb_num = 0;
     resolve_nr_pdsch_rb_bounds(cfg, cfg.grid.max_rb, rb_start, rb_num);
-    if (auto r = map_nr_ssb_candidates(grid, occupied, cfg, slot_in_frame); !r) {
-        return std::unexpected(r.error());
+    if (!cfg.dl_profile.starts_with("NR-FR1-TM")) {
+        if (auto r = map_nr_ssb_candidates(grid, occupied, cfg, slot_in_frame); !r) {
+            return std::unexpected(r.error());
+        }
     }
     if (auto r = map_nr_coreset0_pdcch(grid, occupied, cfg, slot_in_frame); !r) {
         return std::unexpected(r.error());
@@ -271,6 +334,26 @@ void map_nr_pdsch_dmrs(threegpp::ResourceGrid& grid,
     }
     return threegpp::modulate_slot_grid(
         grid_spec, grid, nr_slot_in_subframe(slot_in_frame, cfg.grid.mu), fft);
+}
+
+[[nodiscard]] double compute_nr_dl_occupied_bw_hz(const NrResolvedConfig& cfg,
+                                                  std::size_t total_sc) noexcept {
+    const bool is_tm = cfg.dl_profile.starts_with("NR-FR1-TM");
+    std::size_t rb_start = 0, rb_num = 0;
+    resolve_nr_pdsch_rb_bounds(cfg, cfg.grid.max_rb, rb_start, rb_num);
+    std::size_t min_sc = 0;
+    std::size_t max_sc = std::min<std::size_t>(total_sc, is_tm ? 72u : 288u);
+    max_sc = std::max(max_sc, std::min(total_sc, 12u * (rb_start + rb_num)));
+    if (!is_tm && total_sc >= 240u) {
+        for (std::size_t s = 0; s < cfg.num_slots; ++s) {
+            const std::size_t sf = (cfg.slot_idx + s) % nr_slots_per_frame(cfg.grid.mu);
+            if (!nr_ssb_candidate_starts(cfg, sf).empty()) {
+                max_sc = std::max(max_sc, (total_sc - 240u) / 2u + 240u);
+                break;
+            }
+        }
+    }
+    return static_cast<double>(max_sc - min_sc) * cfg.grid.scs_hz();
 }
 
 } // namespace
@@ -284,7 +367,7 @@ Result<IdealBasebandWaveform> generate_nr_downlink(const NrResolvedConfig& cfg,
                      "MHz/" + std::to_string(cfg.grid.scs_khz) + "kHz " +
                      std::string(threegpp::mod_scheme_name(cfg.mod));
     wf.sample_rate_hz = grid_spec.sample_rate_hz();
-    wf.occupied_bw_hz = static_cast<double>(cfg.rb_num * 12) * cfg.grid.scs_hz();
+    wf.occupied_bw_hz = compute_nr_dl_occupied_bw_hz(cfg, grid_spec.total_sc());
     wf.num_channels = 1;
 
     for (std::size_t s = 0; s < cfg.num_slots; ++s) {

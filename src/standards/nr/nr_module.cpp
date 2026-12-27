@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,13 +65,25 @@ constexpr auto kNrScpiRules = std::to_array<ScpiParamRule>({
     {"PUSCh:WAVEform", "waveform", "", "CPOFDM", "", ScpiParamArity::Single, "ch", "PUSCH"},
     {"PUSCh:DMRS:MAP", "dmrs_type_map", "", "A", "", ScpiParamArity::Single, "ch", "PUSCH"},
     {"PUSCh:DMRS:TYPE", "dmrs_type", "", "1", "", ScpiParamArity::Single, "ch", "PUSCH"},
+    {"PUSCh:DMRS:DUAL", "dual_dmrs", "", "1", "", ScpiParamArity::Single, "ch", "PUSCH"},
+    {"PUSCh:TBS", "tbs", "", "1536", "", ScpiParamArity::Single, "ch", "PUSCH"},
+    {"PUSCh:UCI", "mux_uci", "", "0", "", ScpiParamArity::Single, "ch", "PUSCH"},
     {"PUCCh:FORMat", "pucch_fmt", "", "2", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:RB", "rb_start", "rb_num", "0", "1", ScpiParamArity::PairCsv, "ch", "PUCCH"},
+    {"PUCCh:MODulation", "mod", "", "QPSK", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:DMRS:DUAL", "dual_dmrs", "", "1", "", ScpiParamArity::Single, "ch", "PUCCH"},
     {"PUCCh:BITS", "uci_bits", "", "16", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:OCC:LENgth", "pucch_occ_len", "", "2", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:OCC:INDex", "pucch_occ_idx", "", "0", "", ScpiParamArity::Single, "ch", "PUCCH"},
+    {"PUCCh:PAYLoad", "uci_payload", "", "23100", "", ScpiParamArity::Single, "ch", "PUCCH"},
     {"PRACh:FORMat", "prach_fmt", "", "A1", "", ScpiParamArity::Single, "ch", "PRACH"},
     {"PRACh:INDex", "prach_idx", "", "23", "", ScpiParamArity::Single, "ch", "PRACH"},
     {"PRACh:ROOT", "prach_root", "", "1", "", ScpiParamArity::Single, "ch", "PRACH"},
     {"PRACh:NCS", "prach_ncs", "", "2", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"PRACh:RBOFfset", "prach_rb_offset", "", "2", "", ScpiParamArity::Single, "ch", "PRACH"},
+    {"SRS:RB", "rb_start", "rb_num", "0", "48", ScpiParamArity::PairCsv, "ch", "SRS"},
     {"SRS:COMB", "srs_comb", "", "2", "", ScpiParamArity::Single, "ch", "SRS"},
+    {"SRS:COMB:OFFSet", "srs_comb_off", "", "0", "", ScpiParamArity::Single, "ch", "SRS"},
     {"SRS:SYMBols", "srs_symbols", "", "1", "", ScpiParamArity::Single, "ch", "SRS"},
     {"CC#:BANDwidth", "cc#.bw", "", "100", "", ScpiParamArity::Single},
     {"CC#:BW", "cc#.bw", "", "100", "", ScpiParamArity::Single},
@@ -86,13 +99,24 @@ constexpr auto kNrScpiRules = std::to_array<ScpiParamRule>({
     {"CC#:PUSCh:WAVEform", "cc#.waveform", "", "CPOFDM", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
     {"CC#:PUSCh:DMRS:MAP", "cc#.dmrs_type_map", "", "A", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
     {"CC#:PUSCh:DMRS:TYPE", "cc#.dmrs_type", "", "1", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
+    {"CC#:PUSCh:DMRS:DUAL", "cc#.dual_dmrs", "", "1", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
+    {"CC#:PUSCh:TBS", "cc#.tbs", "", "1536", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
+    {"CC#:PUSCh:UCI", "cc#.mux_uci", "", "0", "", ScpiParamArity::Single, "cc#.ch", "PUSCH"},
     {"CC#:PUCCh:FORMat", "cc#.pucch_fmt", "", "2", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:RB", "cc#.rb_start", "cc#.rb_num", "0", "1", ScpiParamArity::PairCsv, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:MODulation", "cc#.mod", "", "QPSK", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:DMRS:DUAL", "cc#.dual_dmrs", "", "1", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
     {"CC#:PUCCh:BITS", "cc#.uci_bits", "", "16", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:OCC:LENgth", "cc#.pucch_occ_len", "", "2", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
+    {"CC#:PUCCh:OCC:INDex", "cc#.pucch_occ_idx", "", "0", "", ScpiParamArity::Single, "cc#.ch", "PUCCH"},
     {"CC#:PRACh:FORMat", "cc#.prach_fmt", "", "A1", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
     {"CC#:PRACh:INDex", "cc#.prach_idx", "", "23", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
     {"CC#:PRACh:ROOT", "cc#.prach_root", "", "1", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
     {"CC#:PRACh:NCS", "cc#.prach_ncs", "", "2", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:PRACh:RBOFfset", "cc#.prach_rb_offset", "", "2", "", ScpiParamArity::Single, "cc#.ch", "PRACH"},
+    {"CC#:SRS:RB", "cc#.rb_start", "cc#.rb_num", "0", "48", ScpiParamArity::PairCsv, "cc#.ch", "SRS"},
     {"CC#:SRS:COMB", "cc#.srs_comb", "", "2", "", ScpiParamArity::Single, "cc#.ch", "SRS"},
+    {"CC#:SRS:COMB:OFFSet", "cc#.srs_comb_off", "", "0", "", ScpiParamArity::Single, "cc#.ch", "SRS"},
     {"CC#:SRS:SYMBols", "cc#.srs_symbols", "", "1", "", ScpiParamArity::Single, "cc#.ch", "SRS"},
 });
 
@@ -161,9 +185,12 @@ constexpr auto kNrScpiRules = std::to_array<ScpiParamRule>({
 
     const double fs0_hz = make_nr_slot_grid(cfg0->grid).sample_rate_hz();
     const double fs1_hz = make_nr_slot_grid(cfg1->grid).sample_rate_hz();
-    auto sub0 = threegpp::extract_cc_subburst(burst, off0_hz, fs0_hz, cfg0->grid.bw_hz());
+    const double occ0_hz = cfg0->grid.occupied_bw_hz(), occ1_hz = cfg1->grid.occupied_bw_hz();
+    auto sub0 = threegpp::extract_cc_subburst(
+        burst, off0_hz, fs0_hz, cfg0->grid.bw_hz(), occ0_hz, spacing_hz - 0.5 * occ1_hz);
     if (!sub0) return std::unexpected(sub0.error());
-    auto sub1 = threegpp::extract_cc_subburst(burst, off1_hz, fs1_hz, cfg1->grid.bw_hz());
+    auto sub1 = threegpp::extract_cc_subburst(
+        burst, off1_hz, fs1_hz, cfg1->grid.bw_hz(), occ1_hz, spacing_hz - 0.5 * occ0_hz);
     if (!sub1) return std::unexpected(sub1.error());
 
     auto res0 = analyze_single_nr_cc(*sub0, *cfg0, fft);
@@ -216,6 +243,57 @@ private:
     std::unique_ptr<dsp::IFftBackend> fft_;
 };
 
+[[nodiscard]] Result<IdealBasebandWaveform> generate_nr_2cc(
+    const ParameterMap& params,
+    std::optional<double> target_srate_hz,
+    dsp::IFftBackend& fft) {
+    auto cfg0 = resolve_nr_config(params, "cc0.");
+    if (!cfg0) return std::unexpected(cfg0.error());
+    auto cfg1 = resolve_nr_config(params, "cc1.");
+    if (!cfg1) return std::unexpected(cfg1.error());
+    auto wf0 = generate_single_nr_cc(*cfg0, fft);
+    if (!wf0) return wf0;
+    auto wf1 = generate_single_nr_cc(*cfg1, fft);
+    if (!wf1) return wf1;
+
+    const double max_scs_khz =
+        static_cast<double>(std::max(cfg0->grid.scs_khz, cfg1->grid.scs_khz));
+    const double spacing_hz = threegpp::compute_nr_fr1_2cc_spacing_hz(
+        static_cast<double>(cfg0->grid.bw_mhz), static_cast<double>(cfg1->grid.bw_mhz),
+        max_scs_khz, static_cast<double>(cfg0->grid.scs_khz),
+        static_cast<double>(cfg1->grid.scs_khz));
+    const auto [off0_hz, off1_hz] = threegpp::compute_2cc_center_offsets_hz(
+        cfg0->grid.bw_hz(), cfg1->grid.bw_hz(), spacing_hz);
+    const double agg_bw_hz = spacing_hz + 0.5 * (cfg0->grid.bw_hz() + cfg1->grid.bw_hz());
+    const double wide_fs_hz =
+        target_srate_hz.value_or(default_nr_2cc_sample_rate_hz(agg_bw_hz));
+    const double min_fs_hz =
+        2.0 * std::max(std::abs(off0_hz) + 0.5 * cfg0->grid.bw_hz(),
+                       std::abs(off1_hz) + 0.5 * cfg1->grid.bw_hz());
+    if (wide_fs_hz + 1.0 < min_fs_hz) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Requested 2CC sample rate violates Nyquist for NR5G CA span");
+    }
+    return threegpp::combine_2cc_waveforms(*wf0, *wf1, off0_hz, off1_hz, wide_fs_hz, agg_bw_hz);
+}
+
+[[nodiscard]] double compute_nr_nyquist_span_hz(const NrResolvedConfig& cfg,
+                                                double occupied_bw_hz) noexcept {
+    if (cfg.dir == NrLinkDir::Downlink) {
+        return std::max(occupied_bw_hz, cfg.grid.occupied_bw_hz());
+    }
+    const double half_rb = 0.5 * static_cast<double>(cfg.grid.max_rb);
+    const std::size_t r0 =
+        (cfg.ul_ch == NrUlChannel::Prach) ? cfg.prach_rb_offset : cfg.rb_start;
+    const double r_span = (cfg.ul_ch == NrUlChannel::Prach)
+                              ? (occupied_bw_hz / (12.0 * cfg.grid.scs_hz()))
+                              : static_cast<double>(cfg.rb_num);
+    const double max_off_rb =
+        std::max(std::abs(static_cast<double>(r0) - half_rb),
+                 std::abs(static_cast<double>(r0) + r_span - half_rb));
+    return std::max(occupied_bw_hz, 2.0 * max_off_rb * 12.0 * cfg.grid.scs_hz());
+}
+
 class NrWaveformGenerator final : public IWaveformGenerator {
 public:
     NrWaveformGenerator() : fft_(dsp::create_default_fft_backend()) {}
@@ -229,40 +307,18 @@ public:
             }
             target_srate_hz = *v;
         }
-        if (!is_nr_2cc(params)) {
-            auto cfg = resolve_nr_config(params);
-            if (!cfg) return std::unexpected(cfg.error());
-            auto wf = generate_single_nr_cc(*cfg, *fft_);
-            if (!wf) return wf;
-            if (auto r = threegpp::resample_3gpp_waveform_if_needed(
-                    *wf, target_srate_hz, wf->occupied_bw_hz, "NR5G");
-                !r) {
-                return std::unexpected(r.error());
-            }
-            return wf;
+        if (is_nr_2cc(params)) return generate_nr_2cc(params, target_srate_hz, *fft_);
+        auto cfg = resolve_nr_config(params);
+        if (!cfg) return std::unexpected(cfg.error());
+        auto wf = generate_single_nr_cc(*cfg, *fft_);
+        if (!wf) return wf;
+        const double nyquist_span_hz = compute_nr_nyquist_span_hz(*cfg, wf->occupied_bw_hz);
+        if (auto r = threegpp::resample_3gpp_waveform_if_needed(
+                *wf, target_srate_hz, nyquist_span_hz, "NR5G");
+            !r) {
+            return std::unexpected(r.error());
         }
-
-        auto cfg0 = resolve_nr_config(params, "cc0.");
-        if (!cfg0) return std::unexpected(cfg0.error());
-        auto cfg1 = resolve_nr_config(params, "cc1.");
-        if (!cfg1) return std::unexpected(cfg1.error());
-        auto wf0 = generate_single_nr_cc(*cfg0, *fft_);
-        if (!wf0) return wf0;
-        auto wf1 = generate_single_nr_cc(*cfg1, *fft_);
-        if (!wf1) return wf1;
-
-        const double max_scs_khz =
-            static_cast<double>(std::max(cfg0->grid.scs_khz, cfg1->grid.scs_khz));
-        const double spacing_hz = threegpp::compute_nr_fr1_2cc_spacing_hz(
-            static_cast<double>(cfg0->grid.bw_mhz), static_cast<double>(cfg1->grid.bw_mhz),
-            max_scs_khz, static_cast<double>(cfg0->grid.scs_khz),
-            static_cast<double>(cfg1->grid.scs_khz));
-        const auto [off0_hz, off1_hz] = threegpp::compute_2cc_center_offsets_hz(
-            cfg0->grid.bw_hz(), cfg1->grid.bw_hz(), spacing_hz);
-        const double agg_bw_hz = spacing_hz + 0.5 * (cfg0->grid.bw_hz() + cfg1->grid.bw_hz());
-        const double wide_fs_hz =
-            target_srate_hz.value_or(default_nr_2cc_sample_rate_hz(agg_bw_hz));
-        return threegpp::combine_2cc_waveforms(*wf0, *wf1, off0_hz, off1_hz, wide_fs_hz, agg_bw_hz);
+        return wf;
     }
 
 private:
@@ -343,7 +399,14 @@ SignalCharacteristics NrModule::signal_characteristics(const VsaConfig& vsa,
         auto c0 = resolve_nr_config(params, "cc0.");
         auto c1 = resolve_nr_config(params, "cc1.");
         if (c0 && c1) {
-            sc.occupied_bw_hz = c0->grid.occupied_bw_hz() + c1->grid.occupied_bw_hz();
+            const double max_scs_khz =
+                static_cast<double>(std::max(c0->grid.scs_khz, c1->grid.scs_khz));
+            const double sp_hz = threegpp::compute_nr_fr1_2cc_spacing_hz(
+                static_cast<double>(c0->grid.bw_mhz), static_cast<double>(c1->grid.bw_mhz),
+                max_scs_khz, static_cast<double>(c0->grid.scs_khz),
+                static_cast<double>(c1->grid.scs_khz));
+            sc.occupied_bw_hz =
+                sp_hz + 0.5 * (c0->grid.occupied_bw_hz() + c1->grid.occupied_bw_hz());
             apply_mod_reqs(c0->mod);
             apply_mod_reqs(c1->mod);
         }
@@ -359,24 +422,29 @@ SignalCharacteristics NrModule::signal_characteristics(const VsaConfig& vsa,
     return sc;
 }
 
-Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& trace,
-                                                           double center_freq_hz,
-                                                           const ParameterMap& params) const {
-    if (!std::isfinite(center_freq_hz) ||
+[[nodiscard]] Result<void> validate_nr_stitched_trace(const SpectrumTrace& trace,
+                                                      double center_freq_hz) {
+    const bool bad_geom =
+        !std::isfinite(center_freq_hz) ||
         (!trace.power_dbm.empty() &&
          (!std::isfinite(trace.start_freq_hz) || !std::isfinite(trace.bin_spacing_hz) ||
           trace.bin_spacing_hz <= 0.0 || !std::isfinite(trace.rbw_hz) || trace.rbw_hz <= 0.0 ||
           !std::isfinite(trace.start_freq_hz +
-                         static_cast<double>(trace.power_dbm.size() - 1) *
-                             trace.bin_spacing_hz)))) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "Invalid SpectrumTrace geometry for 5G NR stitched spectral mask");
-    }
+                         static_cast<double>(trace.power_dbm.size() - 1) * trace.bin_spacing_hz)));
+    if (bad_geom) return make_error(ErrorCode::InvalidArgument, "Invalid NR5G stitched trace geometry");
     for (float p_dbm : trace.power_dbm) {
         if (!std::isfinite(p_dbm)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "5G NR stitched SpectrumTrace contains non-finite PSD bin");
+            return make_error(ErrorCode::InvalidArgument, "NR5G stitched trace has non-finite PSD bin");
         }
+    }
+    return {};
+}
+
+Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& trace,
+                                                           double center_freq_hz,
+                                                           const ParameterMap& params) const {
+    if (auto r = validate_nr_stitched_trace(trace, center_freq_hz); !r) {
+        return std::unexpected(r.error());
     }
     auto spec = resolve_nr_stitched_mask_spec(params);
     if (!spec) return std::unexpected(spec.error());
@@ -407,24 +475,24 @@ Result<MeasurementResult> NrModule::evaluate_stitched_mask(const SpectrumTrace& 
         MetricEntry{"ACP_ADJ2", aclr.adj_upper_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_LOWER_DBC", aclr.utra1_lower_dbc, "dBc"},
         MetricEntry{"ACLR_UTRA1_UPPER_DBC", aclr.utra1_upper_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_LOWER_DBC", aclr.utra2_lower_dbc, "dBc"},
+        MetricEntry{"ACLR_UTRA2_UPPER_DBC", aclr.utra2_upper_dbc, "dBc"},
         MetricEntry{"ACLR_LIMIT_DBC", spec->aclr_lim_dbc, "dBc"},
         MetricEntry{"STITCHED_SEGMENTS", static_cast<double>(trace.stitched_segments), ""},
     };
     return res;
 }
 
-std::span<const ScpiParamRule> NrModule::scpi_param_rules() const noexcept {
-    return kNrScpiRules;
-}
+std::span<const ScpiParamRule> NrModule::scpi_param_rules() const noexcept { return kNrScpiRules; }
 
-void NrModule::merge_param_entry(ParameterMap& params,
-                                 std::string_view key,
-                                 std::string_view value) const {
+void NrModule::merge_param_entry(ParameterMap& params, std::string_view key, std::string_view value) const {
     threegpp::merge_3gpp_param_entry(params, key, value);
 }
 
-std::shared_ptr<IStandardModule> create_nr_module() {
-    return std::make_shared<NrModule>();
+void NrModule::merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
+    threegpp::merge_3gpp_param_map(dst, incoming);
 }
+
+std::shared_ptr<IStandardModule> create_nr_module() { return std::make_shared<NrModule>(); }
 
 } // namespace astrolabe::standards

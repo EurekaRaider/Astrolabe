@@ -70,11 +70,10 @@ void CpPrefixTables::build(std::span<const ComplexF> iq, std::size_t n_fft) {
     prod_ps.assign(n_pairs + 1, {0.0, 0.0});
     pwr_ps.assign(n_pairs + 1, 0.0);
     for (std::size_t i = 0; i < n_pairs; ++i) {
-        const ComplexF a = iq[i];
-        const ComplexF b = iq[i + n_fft];
-        const ComplexF p = std::conj(a) * b;
-        prod_ps[i + 1] = prod_ps[i] + std::complex<double>(p.real(), p.imag());
-        pwr_ps[i + 1] = pwr_ps[i] + 0.5 * static_cast<double>(std::norm(a) + std::norm(b));
+        const std::complex<double> ad(iq[i].real(), iq[i].imag());
+        const std::complex<double> bd(iq[i + n_fft].real(), iq[i + n_fft].imag());
+        prod_ps[i + 1] = prod_ps[i] + std::conj(ad) * bd;
+        pwr_ps[i + 1] = pwr_ps[i] + 0.5 * (std::norm(ad) + std::norm(bd));
     }
 }
 

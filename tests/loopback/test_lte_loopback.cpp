@@ -49,7 +49,9 @@ protected:
     }
 
     void TearDown() override {
-        (void)engine->stop_tx();
+        if (engine) (void)engine->stop_tx();
+        router.reset();
+        engine.reset();
         std::error_code ec;
         std::filesystem::remove(db_path, ec);
         std::filesystem::remove(db_path.string() + "-wal", ec);
@@ -202,6 +204,29 @@ TEST_F(LteLoopbackTest, ValidationGuardsAndTurboBenchmark) {
             EXPECT_TRUE(r && r->pass);
         }
     }
+}
+
+TEST_F(LteLoopbackTest, MultiBurstTddActivePowerAndMultiRootPrach) {
+    (void)router->execute_line(
+        "VSG:FREQ 1950e6; :VSG:POW -10.0; :VSA:FREQ 1950e6; :VSA:SRAT 30.72e6; "
+        ":VSA:BW 20e6; :VSA:REFL 0.0; :VSA:CAPT:TIME 0.004");
+    (void)router->execute_line(
+        "VSG:PLAY:STAT ON,LTE,\"duplex=tdd;bw=10;rb_start=0;rb_num=50;mod=64QAM;idle_us=1000\"");
+    (void)router->execute_line(
+        "LTE:CONF preset=NONE,duplex=tdd,ch=pusch,bw=10,rb_start=0,rb_num=50,mod=64QAM; :LTE:INIT");
+    const auto tdd_res = engine->last_result("LTE");
+    ASSERT_TRUE(tdd_res && tdd_res->pass);
+    EXPECT_NEAR(ASTROLABE_EXPECT_METRIC(tdd_res, "POWER_RMS"), -10.0, 0.6);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(tdd_res, "CRC_PASS"), 1.0);
+
+    (void)router->execute_line("VSA:CAPT:TIME 0.002");
+    (void)router->execute_line(
+        "VSG:PLAY:STAT ON,LTE,\"ch=prach;bw=20;prach_fmt=0;prach_ncs=26;prach_idx=35\"");
+    (void)router->execute_line(
+        "LTE:CONF preset=NONE,ch=prach,bw=20,prach_fmt=0,prach_ncs=26,prach_idx=35; :LTE:INIT");
+    const auto pr_res = engine->last_result("LTE");
+    ASSERT_TRUE(pr_res && pr_res->pass);
+    EXPECT_EQ(ASTROLABE_EXPECT_METRIC(pr_res, "DETECTED_PREAMBLE_IDX"), 35.0);
 }
 
 } // namespace

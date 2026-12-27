@@ -45,6 +45,27 @@ namespace {
     return std::abs(slope_acc) / std::max(norm_den, 1e-20);
 }
 
+[[nodiscard]] bool srs_needs_leading_zero_pad(std::span<const ComplexF> iq,
+                                              std::size_t sym13_off,
+                                              std::size_t slot_len) noexcept {
+    if (iq.size() < slot_len) return true;
+    constexpr std::size_t kBlk = 32;
+    const std::size_t n_blk = iq.size() / kBlk;
+    if (n_blk == 0) return false;
+    double peak_mw = 0.0;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        peak_mw = std::max(peak_mw, dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw);
+    }
+    if (!(peak_mw > 1e-20)) return false;
+    const double thresh = 0.10 * peak_mw;
+    for (std::size_t b = 0; b < n_blk; ++b) {
+        if (dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw >= thresh) {
+            return (b * kBlk) < sym13_off;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 Result<IdealBasebandWaveform> generate_lte_srs(const LteResolvedConfig& cfg,
@@ -125,7 +146,16 @@ Result<MeasurementResult> analyze_lte_srs(std::span<const ComplexF> iq,
 
     const std::vector<threegpp::DmrsSymbolPilot> pilots{{13, cfg.srs_comb & 1u, 2, *srs_seq}};
     const std::size_t sc_start = 12 * cfg.rb_start, sc_count = 12 * cfg.rb_num;
-    auto sync = threegpp::acquire_slot_sync(iq, grid_spec, 0, sc_start, sc_count, pilots, fft);
+    const std::size_t sym13_off = compute_sym13_offset(grid_spec);
+    const std::size_t slot_len = threegpp::slot_total_samples(grid_spec, 0);
+    std::vector<ComplexF> padded_iq;
+    std::span<const ComplexF> sync_iq = iq;
+    if (srs_needs_leading_zero_pad(iq, sym13_off, slot_len)) {
+        padded_iq.assign(sym13_off, ComplexF{0.0f, 0.0f});
+        padded_iq.insert(padded_iq.end(), iq.begin(), iq.end());
+        sync_iq = padded_iq;
+    }
+    auto sync = threegpp::acquire_slot_sync(sync_iq, grid_spec, 0, sc_start, sc_count, pilots, fft);
     if (!sync) return std::unexpected(sync.error());
 
     threegpp::AnnexFEvmConfig evm_cfg;

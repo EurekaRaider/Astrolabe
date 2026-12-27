@@ -34,6 +34,8 @@ public:
     void merge_param_entry(ParameterMap& params,
                            std::string_view key,
                            std::string_view value) const override;
+
+    void merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const override;
 };
 
 [[nodiscard]] std::shared_ptr<IStandardModule> create_lte_module();

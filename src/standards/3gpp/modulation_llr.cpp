@@ -75,14 +75,14 @@ void slice_axis_pam(float x,
                     float& best_lvl,
                     std::uint8_t& best_bits) noexcept {
     const auto tbl = pam_table_for(bits_per_axis);
-    float best_d2 = std::numeric_limits<float>::infinity();
-    best_lvl = 0.0f;
+    best_lvl = tbl[0];
     best_bits = 0u;
-    for (std::size_t b = 0; b < tbl.size(); ++b) {
-        const float diff = x - tbl[b];
-        const float d2 = diff * diff;
-        if (d2 < best_d2) {
-            best_d2 = d2;
+    if (!std::isfinite(x)) return;
+    double best_d = std::abs(static_cast<double>(x) - static_cast<double>(tbl[0]));
+    for (std::size_t b = 1; b < tbl.size(); ++b) {
+        const double d = std::abs(static_cast<double>(x) - static_cast<double>(tbl[b]));
+        if (d < best_d) {
+            best_d = d;
             best_lvl = tbl[b];
             best_bits = static_cast<std::uint8_t>(b);
         }
@@ -93,16 +93,21 @@ void demap_axis_llrs(float x,
                      std::size_t bits_per_axis,
                      float inv_sigma2,
                      float* out_axis_llrs) noexcept {
+    if (!std::isfinite(x)) {
+        std::fill_n(out_axis_llrs, bits_per_axis, 0.0f);
+        return;
+    }
     const auto tbl = pam_table_for(bits_per_axis);
-    std::array<float, 16> d2_buf{};
+    const double xd = static_cast<double>(x);
+    std::array<double, 16> d2_buf{};
     for (std::size_t b = 0; b < tbl.size(); ++b) {
-        const float diff = x - tbl[b];
+        const double diff = xd - static_cast<double>(tbl[b]);
         d2_buf[b] = diff * diff;
     }
     for (std::size_t bit_pos = 0; bit_pos < bits_per_axis; ++bit_pos) {
         const auto mask = static_cast<std::size_t>(1u << (bits_per_axis - 1 - bit_pos));
-        float min_d0 = std::numeric_limits<float>::infinity();
-        float min_d1 = std::numeric_limits<float>::infinity();
+        double min_d0 = std::numeric_limits<double>::infinity();
+        double min_d1 = std::numeric_limits<double>::infinity();
         for (std::size_t b = 0; b < tbl.size(); ++b) {
             if ((b & mask) == 0u) {
                 min_d0 = std::min(min_d0, d2_buf[b]);
@@ -110,7 +115,9 @@ void demap_axis_llrs(float x,
                 min_d1 = std::min(min_d1, d2_buf[b]);
             }
         }
-        out_axis_llrs[bit_pos] = std::clamp((min_d1 - min_d0) * inv_sigma2, -40.0f, 40.0f);
+        const double val = (min_d1 - min_d0) * static_cast<double>(inv_sigma2);
+        out_axis_llrs[bit_pos] =
+            std::isfinite(val) ? static_cast<float>(std::clamp(val, -40.0, 40.0)) : 0.0f;
     }
 }
 
@@ -238,7 +245,7 @@ std::vector<float> demodulate_3gpp_llrs(std::span<const ComplexF> syms,
                                         float noise_var) {
     const std::size_t qm = bits_per_symbol(scheme);
     std::vector<float> llrs(syms.size() * qm, 0.0f);
-    const float safe_var = std::max(noise_var, 1e-5f);
+    const float safe_var = std::isfinite(noise_var) ? std::max(noise_var, 1e-5f) : 1.0f;
     const float inv_sigma2 = 1.0f / safe_var;
     constexpr float kSqrt2 = 1.4142135623730951f;
 
@@ -249,8 +256,15 @@ std::vector<float> demodulate_3gpp_llrs(std::span<const ComplexF> syms,
                     ? ComplexF(syms[i].imag(), -syms[i].real())
                     : syms[i];
             // Match exact ||y - s_1||^2 - ||y - s_0||^2 = 2 * sqrt(2) * (y_I + y_Q) distance metric.
-            const float proj = (derot.real() + derot.imag()) * (2.0f * kSqrt2);
-            llrs[i] = std::clamp(proj * inv_sigma2, -40.0f, 40.0f);
+            if (!std::isfinite(derot.real()) || !std::isfinite(derot.imag())) {
+                llrs[i] = 0.0f;
+                continue;
+            }
+            const double proj = (static_cast<double>(derot.real()) +
+                                 static_cast<double>(derot.imag())) *
+                                (2.0 * static_cast<double>(kSqrt2));
+            const double val = proj * static_cast<double>(inv_sigma2);
+            llrs[i] = std::isfinite(val) ? static_cast<float>(std::clamp(val, -40.0, 40.0)) : 0.0f;
         }
         return llrs;
     }

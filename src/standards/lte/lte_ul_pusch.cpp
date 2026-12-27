@@ -6,6 +6,7 @@
 #include <astrolabe/standards/3gpp/sequences.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -53,46 +54,97 @@ namespace {
     if (!seq1) return std::unexpected(seq1.error());
 
     return std::vector<threegpp::DmrsSymbolPilot>{
-        threegpp::DmrsSymbolPilot{3, 0, 1, std::move(*seq0)},
-        threegpp::DmrsSymbolPilot{10, 0, 1, std::move(*seq1)},
+        {3, 0, 1, std::move(*seq0)},
+        {10, 0, 1, std::move(*seq1)},
     };
+}
+
+// 3GPP TS 36.212 §5.2.2.8 Table 5.2.2.8-2 normal-CP DMRS-adjacent columns for PUSCH UCI.
+constexpr std::array<std::size_t, 4> kPuschUciCols{{2, 3, 8, 9}};
+
+[[nodiscard]] std::vector<std::uint8_t> interleave_pusch_channel_bits(
+    std::span<const std::uint8_t> ulsch_bits, std::span<const std::uint8_t> uci_bits,
+    std::size_t m_sc, std::size_t qm, std::size_t uci_syms) {
+    constexpr std::size_t kCols = 12;
+    std::vector<std::uint8_t> is_uci(m_sc * kCols, 0u), out(m_sc * kCols * qm, 0u);
+    for (std::size_t i = 0; i < uci_syms; ++i) {
+        const std::size_t c = kPuschUciCols[i & 3u], r = m_sc - 1u - (i / 4u);
+        is_uci[r * kCols + c] = 1u;
+        std::copy_n(uci_bits.data() + i * qm, qm, out.data() + (c * m_sc + r) * qm);
+    }
+    std::size_t u_sym = 0;
+    for (std::size_t r = 0; r < m_sc; ++r) {
+        for (std::size_t c = 0; c < kCols; ++c) {
+            if (is_uci[r * kCols + c] != 0u) continue;
+            std::copy_n(ulsch_bits.data() + (u_sym++) * qm, qm, out.data() + (c * m_sc + r) * qm);
+        }
+    }
+    return out;
+}
+
+void deinterleave_pusch_channel_llrs(std::span<const float> descr_llrs, std::size_t m_sc,
+                                     std::size_t qm, std::size_t uci_syms,
+                                     std::vector<float>& ulsch_out, std::vector<float>& uci_out) {
+    constexpr std::size_t kCols = 12;
+    std::vector<std::uint8_t> is_uci(m_sc * kCols, 0u);
+    uci_out.resize(uci_syms * qm);
+    for (std::size_t i = 0; i < uci_syms; ++i) {
+        const std::size_t c = kPuschUciCols[i & 3u], r = m_sc - 1u - (i / 4u);
+        is_uci[r * kCols + c] = 1u;
+        std::copy_n(descr_llrs.data() + (c * m_sc + r) * qm, qm, uci_out.data() + i * qm);
+    }
+    ulsch_out.clear();
+    ulsch_out.reserve((m_sc * kCols - uci_syms) * qm);
+    for (std::size_t r = 0; r < m_sc; ++r) {
+        for (std::size_t c = 0; c < kCols; ++c) {
+            if (is_uci[r * kCols + c] != 0u) continue;
+            const auto* src = descr_llrs.data() + (c * m_sc + r) * qm;
+            ulsch_out.insert(ulsch_out.end(), src, src + qm);
+        }
+    }
+}
+
+[[nodiscard]] std::size_t compute_pusch_uci_syms(const LteResolvedConfig& cfg,
+                                                 std::size_t m_sc,
+                                                 std::size_t qm) noexcept {
+    if (!cfg.pusch_mux_uci) return 0;
+    if (cfg.uci_bits <= 11) return std::min<std::size_t>(24u, m_sc / 2u);
+    return std::min<std::size_t>(
+        4u * m_sc, std::max<std::size_t>(24u, (2u * (cfg.uci_bits + 8u) + qm - 1u) / qm));
 }
 
 [[nodiscard]] Result<std::vector<std::uint8_t>> build_pusch_mux_bits(const LteResolvedConfig& cfg,
                                                                      std::size_t sf_idx) {
     const std::size_t m_sc = 12 * cfg.rb_num;
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
-    const std::size_t uci_syms = cfg.pusch_mux_uci ? std::min<std::size_t>(24, m_sc / 2) : 0;
-    const std::size_t total_data_syms = 12 * m_sc;
-    const std::size_t ulsch_syms = total_data_syms - uci_syms;
+    const std::size_t uci_syms = compute_pusch_uci_syms(cfg, m_sc, qm);
+    if (uci_syms > 0 && cfg.uci_bits > 11 && uci_syms * qm < cfg.uci_bits + 8u) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "LTE PUSCH RB allocation too small for muxed UCI bits");
+    }
+    const std::size_t ulsch_syms = 12 * m_sc - uci_syms;
 
-    const std::size_t sf_in_frame = sf_idx % 10u;
     const auto tb_bits = threegpp::generate_gold_bits(
-        0xA500u + static_cast<std::uint32_t>(sf_in_frame), cfg.tbs_bits);
+        0xA500u + static_cast<std::uint32_t>(sf_idx % 10u), cfg.tbs_bits);
     auto coded_ulsch = (cfg.tbs_bits > 6120)
                            ? lte_turbo_encode_segmented_tb(tb_bits, ulsch_syms * qm, 0, qm)
                            : lte_turbo_encode_tb(tb_bits, ulsch_syms * qm, 0);
     if (!coded_ulsch) return std::unexpected(coded_ulsch.error());
 
-    std::vector<std::uint8_t> mux_bits;
-    mux_bits.reserve(total_data_syms * qm);
-    const std::size_t sym2_bit_pos = 2 * m_sc * qm;
-    mux_bits.insert(mux_bits.end(), coded_ulsch->begin(),
-                    coded_ulsch->begin() + static_cast<std::ptrdiff_t>(sym2_bit_pos));
+    std::vector<std::uint8_t> uci_coded;
     if (uci_syms > 0) {
         const auto uci_info = build_lte_uci_info_bits(cfg.uci_bits, cfg.uci_payload);
-        auto uci_coded =
+        auto res =
             (uci_info.size() <= 11)
                 ? threegpp::encode_small_uci_bits(uci_info, uci_syms * qm)
                 : lte_tbcc_encode_ratematch(
                       threegpp::append_crc_bits(uci_info, threegpp::CrcType::Crc8), uci_syms * qm);
-        if (!uci_coded) return std::unexpected(uci_coded.error());
-        mux_bits.insert(mux_bits.end(), uci_coded->begin(), uci_coded->end());
+        if (!res) return std::unexpected(res.error());
+        uci_coded = std::move(*res);
     }
-    mux_bits.insert(mux_bits.end(),
-                    coded_ulsch->begin() + static_cast<std::ptrdiff_t>(sym2_bit_pos),
-                    coded_ulsch->end());
-    return threegpp::scramble_bits_gold(mux_bits, pusch_c_init(cfg, sf_idx));
+    const auto interleaved =
+        interleave_pusch_channel_bits(*coded_ulsch, uci_coded, m_sc, qm, uci_syms);
+    return threegpp::scramble_bits_gold(interleaved, pusch_c_init(cfg, sf_idx));
 }
 
 [[nodiscard]] Result<std::vector<ComplexF>> synthesize_pusch_subframe(
@@ -127,20 +179,30 @@ namespace {
     return threegpp::modulate_slot_grid(grid_spec, grid, 0, fft);
 }
 
+[[nodiscard]] bool has_valid_llr_energy(std::span<const float> llrs) noexcept {
+    if (llrs.empty()) return false;
+    double abs_sum = 0.0;
+    for (float v : llrs) {
+        if (!std::isfinite(v)) return false;
+        abs_sum += std::abs(static_cast<double>(v));
+    }
+    return (abs_sum / static_cast<double>(llrs.size())) >= 0.35;
+}
+
 [[nodiscard]] bool decode_pusch_mux_uci(std::span<const float> uci_span,
                                         const LteResolvedConfig& cfg,
                                         double evm_rms_pct) {
+    if (!std::isfinite(evm_rms_pct) || evm_rms_pct > 40.0 || !has_valid_llr_energy(uci_span)) {
+        return false;
+    }
     if (cfg.uci_bits <= 11) {
         auto udec = threegpp::decode_small_uci_llrs(uci_span, cfg.uci_bits);
-        if (!udec) return false;
-        const double rm_ratio = compute_small_uci_rm_corr_ratio(uci_span, *udec);
-        const bool snr_ok = std::isfinite(evm_rms_pct) && (evm_rms_pct <= 40.0) &&
-                            (rm_ratio >= 0.55);
+        if (!udec || compute_small_uci_rm_corr_ratio(uci_span, *udec) < 0.55) return false;
         if (cfg.expected_uci_payload.has_value()) {
             const auto expected = build_lte_uci_info_bits(cfg.uci_bits, *cfg.expected_uci_payload);
-            return snr_ok && (*udec == expected);
+            return *udec == expected;
         }
-        return snr_ok;
+        return true;
     }
     auto udec = lte_tbcc_deratematch_decode(uci_span, cfg.uci_bits + 8);
     if (!udec || !threegpp::verify_crc_bits(*udec, threegpp::CrcType::Crc8)) return false;
@@ -158,29 +220,25 @@ void decode_pusch_payload_and_uci(const threegpp::AnnexFEvmResult& evm,
                                   bool& uci_ok) {
     const std::size_t m_sc = 12 * cfg.rb_num;
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
-    const std::size_t uci_syms = cfg.pusch_mux_uci ? std::min<std::size_t>(24, m_sc / 2) : 0;
+    const std::size_t uci_syms = compute_pusch_uci_syms(cfg, m_sc, qm);
     const auto raw_llrs =
         threegpp::demodulate_3gpp_llrs(evm.equalized_data_symbols, cfg.mod, evm.post_eq_noise_var);
     const auto descr = threegpp::descramble_llrs_gold(raw_llrs, pusch_c_init(cfg, sf_idx));
-
-    const std::size_t split = std::min(2 * m_sc * qm, descr.size());
-    const std::size_t uci_bit_len = uci_syms * qm;
-    std::vector<float> ulsch_llrs(descr.begin(), descr.begin() + static_cast<std::ptrdiff_t>(split));
-    if (split + uci_bit_len < descr.size()) {
-        ulsch_llrs.insert(ulsch_llrs.end(),
-                          descr.begin() + static_cast<std::ptrdiff_t>(split + uci_bit_len),
-                          descr.end());
+    if (descr.size() != 12 * m_sc * qm) {
+        crc_ok = false;
+        uci_ok = false;
+        return;
     }
+
+    std::vector<float> ulsch_llrs;
+    std::vector<float> uci_llrs;
+    deinterleave_pusch_channel_llrs(descr, m_sc, qm, uci_syms, ulsch_llrs, uci_llrs);
 
     auto dec_tb = (cfg.tbs_bits > 6120)
                       ? lte_turbo_decode_segmented_tb(ulsch_llrs, cfg.tbs_bits, 0, 6, qm)
                       : lte_turbo_decode_tb(ulsch_llrs, cfg.tbs_bits, 0, 6);
     crc_ok = dec_tb.has_value() && dec_tb->crc_pass;
-    uci_ok = true;
-    if (uci_syms > 0 && split + uci_bit_len <= descr.size()) {
-        const auto uci_span = std::span<const float>(descr.data() + split, uci_bit_len);
-        uci_ok = decode_pusch_mux_uci(uci_span, cfg, evm.evm_annex_f_rms_pct);
-    }
+    uci_ok = (uci_syms == 0) || decode_pusch_mux_uci(uci_llrs, cfg, evm.evm_annex_f_rms_pct);
 }
 
 struct PuschRfEval {
@@ -305,17 +363,73 @@ Result<IdealBasebandWaveform> generate_lte_pusch(const LteResolvedConfig& cfg,
     return wf;
 }
 
-[[nodiscard]] std::span<const ComplexF> slice_scaled_active_burst(
+[[nodiscard]] std::span<const ComplexF> slice_scaled_active_subframe(
     std::span<const ComplexF> full_iq,
     double fs_ratio,
-    const threegpp::SlotSyncResult& sync) noexcept {
+    std::size_t slot_start_sample,
+    std::size_t slot_len_samples) noexcept {
     const std::size_t act_s = std::min(
         full_iq.size() - 1,
-        static_cast<std::size_t>(std::round(static_cast<double>(sync.active_burst_start) * fs_ratio)));
+        static_cast<std::size_t>(std::round(static_cast<double>(slot_start_sample) * fs_ratio)));
     const std::size_t act_l = std::clamp<std::size_t>(
-        static_cast<std::size_t>(std::round(static_cast<double>(sync.active_burst_len) * fs_ratio)),
+        static_cast<std::size_t>(std::round(static_cast<double>(slot_len_samples) * fs_ratio)),
         1, full_iq.size() - act_s);
     return full_iq.subspan(act_s, act_l);
+}
+
+void try_pusch_collisions_and_half_slip(
+    std::span<const ComplexF> iq,
+    const threegpp::SlotGridSpec& grid_spec,
+    const LteResolvedConfig& cfg,
+    const std::vector<std::vector<threegpp::DmrsSymbolPilot>>& dmrs_sets,
+    std::size_t win,
+    const threegpp::AnnexFEvmConfig& evm_cfg,
+    threegpp::SlotSyncResult& sync,
+    threegpp::AnnexFEvmResult& evm,
+    bool& crc_ok,
+    bool& uci_ok,
+    dsp::IFftBackend& fft) {
+    auto try_sf_set = [&](const threegpp::AnnexFEvmResult& cand_evm, bool& ok_c, bool& ok_u) {
+        for (std::size_t s = 0; !ok_c && s < dmrs_sets.size(); ++s) {
+            if (s != win && dmrs_sets[s][0].ref_symbols == dmrs_sets[win][0].ref_symbols &&
+                dmrs_sets[s][1].ref_symbols == dmrs_sets[win][1].ref_symbols) {
+                decode_pusch_payload_and_uci(cand_evm, cfg, (cfg.subframe_idx + s) % 10u, ok_c, ok_u);
+            }
+        }
+    };
+    if (!crc_ok) try_sf_set(evm, crc_ok, uci_ok);
+    if (crc_ok || dmrs_sets[win].size() != 2 ||
+        (dmrs_sets.size() == 1 && dmrs_sets[win][0].ref_symbols != dmrs_sets[win][1].ref_symbols)) return;
+    const std::size_t slot_len = threegpp::slot_total_samples(grid_spec, 0);
+    const auto half = static_cast<std::int64_t>(slot_len / 2u);
+    for (std::int64_t sh : {half, -half}) {
+        const std::int64_t alt_s = static_cast<std::int64_t>(sync.slot_start_sample) + sh;
+        if (alt_s < 0 || static_cast<std::size_t>(alt_s) + slot_len > iq.size()) continue;
+        std::vector<ComplexF> shifted(
+            iq.begin() + static_cast<std::ptrdiff_t>(alt_s),
+            iq.begin() + static_cast<std::ptrdiff_t>(alt_s + static_cast<std::int64_t>(slot_len)));
+        dsp::frequency_shift_inplace(
+            shifted, -2.0 * std::numbers::pi * sync.freq_error_hz / grid_spec.sample_rate_hz(), 0.0);
+        // Try both the locked candidate (win) and every other subframe candidate s with its own
+        // DMRS set so (a,a)->(a,b) half-subframe crops lock onto the intact subframe cleanly.
+        for (std::size_t step = 0; step < dmrs_sets.size(); ++step) {
+            const std::size_t s = (step == 0) ? win : ((step <= win) ? (step - 1) : step);
+            auto alt_cfg = evm_cfg;
+            alt_cfg.dmrs_pilots = dmrs_sets[s];
+            auto alt_evm = threegpp::evaluate_slot_annex_f(grid_spec, shifted, alt_cfg, fft);
+            if (!alt_evm) continue;
+            bool alt_c = false, alt_u = true;
+            decode_pusch_payload_and_uci(*alt_evm, cfg, (cfg.subframe_idx + s) % 10u, alt_c, alt_u);
+            if (alt_c) {
+                sync.slot_start_sample = static_cast<std::size_t>(alt_s);
+                sync.cfo_corrected_slot = std::move(shifted);
+                evm = std::move(*alt_evm);
+                crc_ok = alt_c;
+                uci_ok = alt_u;
+                return;
+            }
+        }
+    }
 }
 
 Result<MeasurementResult> analyze_lte_pusch_native(std::span<const ComplexF> iq,
@@ -328,42 +442,42 @@ Result<MeasurementResult> analyze_lte_pusch_native(std::span<const ComplexF> iq,
         make_lte_slot_grid(cfg.bw, false, cfg.half_sc_shift, meta.sample_rate_hz);
     const std::size_t sc_start = 12 * cfg.rb_start, sc_count = 12 * cfg.rb_num;
     const std::size_t max_cands = std::max<std::size_t>(1, cfg.num_subframes);
-    std::vector<std::vector<threegpp::DmrsSymbolPilot>> dmrs_sets;
+    std::vector<std::vector<threegpp::DmrsSymbolPilot>> dmrs_sets(max_cands);
     std::vector<threegpp::SlotSyncCandidate> cands;
-    dmrs_sets.reserve(max_cands);
     cands.reserve(max_cands);
     for (std::size_t s = 0; s < max_cands; ++s) {
         auto dmrs = build_pusch_dmrs(cfg, (cfg.subframe_idx + s) % 10u);
         if (!dmrs) return std::unexpected(dmrs.error());
-        dmrs_sets.push_back(std::move(*dmrs));
-    }
-    for (std::size_t s = 0; s < max_cands; ++s) {
+        dmrs_sets[s] = std::move(*dmrs);
         cands.push_back(threegpp::SlotSyncCandidate{s, 0, dmrs_sets[s]});
     }
     auto msync = threegpp::acquire_multi_slot_sync(iq, grid_spec, sc_start, sc_count, cands, 0.72, fft);
     if (!msync) return std::unexpected(msync.error());
     const std::size_t win = msync->best_slot_idx;
 
-    threegpp::AnnexFEvmConfig evm_cfg;
+    threegpp::AnnexFEvmConfig evm_cfg{};
     evm_cfg.alloc_sc_start = sc_start;
     evm_cfg.alloc_sc_count = sc_count;
     evm_cfg.mod_scheme = cfg.mod;
     evm_cfg.transform_precoding = true;
     evm_cfg.enable_ptrs_cpe = false;
     evm_cfg.is_lte_window = true;
-    evm_cfg.dmrs_pilots = std::move(dmrs_sets[win]);
+    evm_cfg.dmrs_pilots = dmrs_sets[win];
     evm_cfg.data_symbol_indices = {0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13};
     auto evm = threegpp::evaluate_slot_annex_f(grid_spec, msync->sync.cfo_corrected_slot, evm_cfg, fft);
     if (!evm) return std::unexpected(evm.error());
 
     bool crc_ok = false, uci_ok = true;
     decode_pusch_payload_and_uci(*evm, cfg, (cfg.subframe_idx + win) % 10u, crc_ok, uci_ok);
+    try_pusch_collisions_and_half_slip(iq, grid_spec, cfg, dmrs_sets, win, evm_cfg, msync->sync,
+                                       *evm, crc_ok, uci_ok, fft);
 
     const bool has_native = !native_iq.empty() && std::isfinite(native_fs_hz) && native_fs_hz > 0.0;
     const auto spec_full = has_native ? native_iq : iq;
     const double spec_fs_hz = has_native ? native_fs_hz : grid_spec.sample_rate_hz();
-    const auto active_iq =
-        slice_scaled_active_burst(spec_full, spec_fs_hz / grid_spec.sample_rate_hz(), msync->sync);
+    const auto active_iq = slice_scaled_active_subframe(
+        spec_full, spec_fs_hz / grid_spec.sample_rate_hz(), msync->sync.slot_start_sample,
+        threegpp::slot_total_samples(grid_spec, 0));
     const std::size_t psd_fft = std::clamp<std::size_t>(
         std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, spec_fs_hz / 7500.0))), 4096, 16384);
     auto spec_tr = threegpp::build_burst_spectrum_trace(
