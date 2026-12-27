@@ -51,7 +51,8 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
 - `astrolabe_std_3gpp_common` → **ONLY** `astrolabe_core` + `astrolabe_dsp`.
 - `astrolabe_std_gprf`, `astrolabe_std_bt`, `astrolabe_std_wifi` → **ONLY** `astrolabe_core` + `astrolabe_plugin` + `astrolabe_dsp`; `astrolabe_std_lte`, `astrolabe_std_nr` → **ONLY** `astrolabe_core` + `astrolabe_plugin` + `astrolabe_dsp` + `astrolabe_std_3gpp_common`.
   - **Zero HAL or calibration coupling**: Never include `hal/` or `cal/` headers in any standard module.
-- `astrolabe_hal_virtual`, `astrolabe_hal_uhd` → **ONLY** `astrolabe_core` + `astrolabe_dsp`.
+- `astrolabe_hal_common` → **ONLY** `astrolabe_core` + `astrolabe_dsp` (shared 2D/per-band `LinearCalibrationSnapshot`, `LinearHardwareCalibrator`, and VSA/VSG HAL guardrails).
+- `astrolabe_hal_virtual`, `astrolabe_hal_uhd` → **ONLY** `astrolabe_hal_common` (`astrolabe_core` + `astrolabe_dsp`).
   - **Zero standard, SCPI, or dynamic-loader coupling** in HAL backends.
 - `astrolabe_engine` → `core`, `plugin`, `dsp`, `cal`, `waveform` (zero concrete HAL or concrete standard dependencies).
 - `astrolabe_scpi` → `astrolabe_engine`: SCPI-1999 parser/router, Raw TCP server, HiSLIP 1.1 server.
@@ -70,8 +71,8 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
   - Canonical `HostEngine` header is `include/astrolabe/engine/host_engine.hpp` (`include/astrolabe/core/host_engine.hpp` is a compatibility forwarding header).
 - `src/<module>/` & `web/`: Matching implementations (including embedded offline Web Console assets in `web/`), plus `src/app/astrolabe_host/` and `src/app/astrolabe_wavegen/`.
 - `plugins/sample_zigbee/`: Reference pure-C11 external plugin.
-- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 20 CTest suites — 18 GoogleTest/GMock C++ unit/loopback suites (`unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_std_{nr,lte,wifi,bt_gprf}`, `unit_engine_gmock`, `unit_scpi_hislip`, `unit_waveform_plugin_cal`, `unit_web_codecs`, `unit_concurrency_and_vsg_race`, `unit_web_server`, plus 6 loopback suites) and 2 Python live TCP/HiSLIP/Web E2E suites (`e2e_scpi_tcp`, `e2e_web_console`).
-- `cmake/`: CPack packaging (`AstrolabePackaging.cmake`) and GoogleTest v1.15.2 integration (`AstrolabeGTest.cmake`).
+- `tests/unit/`, `tests/loopback/`, `tests/e2e/`: 28 CTest suites — 23 GoogleTest/GMock C++ unit/loopback/fuzz/soak/truth-table/mock-UHD suites (`unit_core_dsp_cal`, `unit_3gpp_common_and_dsp`, `unit_std_{nr,lte,wifi,bt_gprf}`, `unit_engine_gmock`, `unit_scpi_hislip`, `unit_waveform_plugin_cal`, `unit_web_codecs`, `unit_concurrency_and_vsg_race`, `unit_web_server`, `unit_fuzz_{parsers_codecs,rf_standards}`, `unit_spec_truth_tables`, `unit_soak_memory_and_perf`, `unit_uhd_hal_mock`, plus 6 loopback suites) and 5 Python suites (`e2e_scpi_tcp`, `e2e_web_console`, `e2e_golden_vectors`, `e2e_protocol_fuzzer`, `e2e_static_architecture_gate`).
+- `cmake/`: Compiler options (`AstrolabeCompilerOptions.cmake`), CTest suite definitions (`AstrolabeTests.cmake`), CPack packaging (`AstrolabePackaging.cmake`), GoogleTest v1.15.2 integration (`AstrolabeGTest.cmake`), and offline Web asset embedding (`EmbedWebAssets.cmake`).
 
 ## Code Style, Modularity & Size Guardrails
 
@@ -87,7 +88,7 @@ cpack --config build/default/CPackConfig.cmake -B build/packages
   - Keep helpers `private`, in anonymous namespaces, or in `*_internal.hpp`; expose minimal narrow public interfaces. Prefer composition over deep inheritance; forbid circular dependencies and unused/transitive includes (Include What You Use).
 - **Function & file size guardrails**:
   - **Functions (~40-line soft limit)**: Keep functions short, single-purpose, and flat (early returns; nesting <= 3 levels). Split cohesive helpers above ~40 lines unless splitting hurts clarity.
-  - **Source files (~500-line soft limit)**: Avoid "god files". Split growing files along natural domain boundaries (following existing splits like `wifi_ofdm_{sync,tx,rx}.cpp`, `bt_{framing,tx,rx_gfsk,rx_edr}.cpp`, `host_engine_vsg_multidut.cpp`) without over-fragmenting into trivial tiny files.
+  - **Source files (~500-line soft limit)**: Avoid "god files". Split growing files along natural domain boundaries (following existing splits like `wifi_ofdm_{sync,tx,rx}.cpp`, `bt_{framing,tx,rx_gfsk,rx_edr}.cpp`, `host_engine_multidut{,_plan,_ddc}.cpp`) without over-fragmenting into trivial tiny files.
 
 ## Concurrency, Lifecycle & Runtime Invariants
 

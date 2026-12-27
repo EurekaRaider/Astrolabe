@@ -168,7 +168,7 @@ def host(s: Svg) -> None:
 
     s.layer(402, 190, "02", "Host Engine", ["astrolabe_engine", "core · dsp · cal", "waveform"], c["engine"])
     wide = (CHIP_W * 3 + CHIP_GAP * 2 - CHIP_GAP) / 2
-    engine = (("VSA / VSG orchestration", "trigger · SPSC multi-burst"), ("Multi-DUT arbiter", "shared LO · polyphase DDC"),
+    engine = (("VSA / VSG orchestration", "trigger · semaphore multi-burst"), ("Multi-DUT arbiter", "shared LO · polyphase DDC"),
               ("Dynamic range guard", "PAPR · BW · EVM → -222"), ("Spectrum stitcher", "N-segment masks ≤ 960 MHz"),
               ("SIMD DSP", "NEON · AVX2 · FFTW3 / vDSP"), ("Zero-copy runtime", "slab pools · SPSC · RCU"))
     for i, (t, d) in enumerate(engine):

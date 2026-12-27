@@ -128,7 +128,7 @@ ctest --preset default --output-on-failure
 import pyvisa
 
 host = pyvisa.ResourceManager("@py").open_resource("TCPIP::127.0.0.1::hislip0::INSTR")
-print(host.query("*IDN?"))           # Astrolabe,Virtual USRP X410,SIM-X410-0001,1.0.0
+print(host.query("*IDN?"))           # Astrolabe,Virtual USRP X410 (ZBX),SIM-X410-0001,1.0.0
 print(host.query("SYST:STD:LIST?"))  # ZIGB,NR5G,LTE,WIFI,BT,GPRF
 ```
 
@@ -148,7 +148,7 @@ host.write("SYST:LOG:STAT ON")
 # Configure 2-channel MIMO VSA, trigger Wi-Fi 7 320 MHz 4096-QAM 2x2 measurement, and check guardrails
 host.write("VSA:FREQ 6105e6; :VSA:SRAT 320e6; :VSA:BW 320e6; :VSA:REFL -10; :VSA:CHAN 0,1")
 host.write("WIFI:CONF 11BE,320,13,2; :WIFI:INIT")
-print("EVM (dB, %, Pwr):", host.query("FETC:WIFI:EVM?"))
+print("EVM (dB, %, Peak dB):", host.query("FETC:WIFI:EVM?"))
 print("Errors:", host.query("SYST:ERR?"))
 
 # Host-driven VSA / VSG auto-calibration with external cable loss (takes effect immediately, zero restart)
@@ -283,7 +283,7 @@ Astrolabe/
 ├── CMakeLists.txt                 Acyclic CMake DAG, FFTW3 SIMD, TSan/ASan & opt-in UHD switches
 ├── CMakePresets.json              Release, Debug, TSan, ASan+UBSan, coverage, fallback-fft, UHD & MSVC presets
 ├── assets/                        Brand emblem, local SVG badges & README media
-├── cmake/                         CPack installers (.pkg/.deb/.rpm/.exe), GoogleTest & EmbedWebAssets.cmake
+├── cmake/                         Compiler options, CTest suites, CPack installers, GoogleTest & EmbedWebAssets.cmake
 ├── include/astrolabe/
 │   ├── core/                      AlignedSlabPool, SPSC, ThreadPool, AtomicSnapshot, AsyncLogger, string_utils
 │   ├── engine/                    HostEngine VSA/VSG, Calibration, Fixture & Multi-DUT orchestrator
@@ -298,18 +298,19 @@ Astrolabe/
 ├── src/
 │   ├── core/ cal/ dsp/ waveform/  Pure C++23 foundation libraries
 │   ├── plugin/ engine/            Isolated C-ABI plugin loader, declarative SCPI rules & modular HostEngine
+│   ├── hal/common/                Shared 2D linear calibration & VSA/VSG HAL guardrails
 │   ├── hal/virtual/               Virtual USRP B200/X410 simulator + VirtualHardwareCalibrator
 │   ├── hal/uhd/                   Optional Ettus UHD backend (ASTROLABE_ENABLE_UHD=ON)
 │   ├── scpi/                      Modular SCPI router, managed TCP (:5025) & IVI-6.1 HiSLIP 1.1 (:4880)
 │   ├── web/                       HTTP/1.1, JSON, SSE, binary trace encoders & read-only/token guard
 │   ├── standards/                 GPRF, Bluetooth, Wi-Fi 11b–11be, 3GPP LTE & 5G NR (FR1) engines
 │   └── app/                       astrolabe-host daemon & astrolabe-wavegen offline CLI
-├── web/                           Offline embedded Web UI (index.html, CSS, modular JS plots & controls)
+├── web/                           Offline embedded Web UI (index.html, partials/, CSS, modular JS plots & controls)
 ├── plugins/sample_zigbee/         Standalone pure-C11 dynamic plugin (libastrolabe_plugin_zigbee)
 ├── tests/
-│   ├── unit/                      Core/DSP/Cal, 3GPP math, TSan concurrency/VSG race & Web Server security
+│   ├── unit/                      Core/DSP/Cal, 3GPP/std unit, GMock, fuzz, truth-tables, soak, mock_uhd/, TSan & Web
 │   ├── loopback/                  GPRF + hot-cal, BT + SigMF, Wi-Fi MIMO/Mask, LTE, NR5G & Multi-DUT
-│   └── e2e/                       Live TCP/HiSLIP/CLI & Web Console (ASPC/ATDM/ACNS/SSE) E2E tests
+│   └── e2e/                       Live TCP/HiSLIP/Web E2E, golden vectors, protocol fuzzer & modular static arch gate
 └── docs/
     ├── architecture/              Module map, generated light/dark SVG diagram, viewer & design specs (EN / ZH)
     ├── theory/                    First-principles PHY demodulation theory + C++23 walkthrough (EN / ZH)
@@ -347,7 +348,7 @@ Any VISA stack (PyVISA, NI-VISA, Keysight IO Libraries) or a plain TCP client ca
 | **System &amp; logging** | `*IDN?`, `*RST`, `*OPC?`, `SYSTem:ERRor?`, `SYSTem:INSTance?`, `SYSTem:STD:LIST?`, `SYSTem:LOG:STATe ON\|OFF`, `SYSTem:LOG:LEVel`, `SYSTem:LOG:DIRectory`, `SYSTem:LOG:ROTate` |
 | **Hardware &amp; Multi-DUT** | `HW:LIST?`, `HW:CAPabilities?`, `ROUTe:INSTance?`, `ROUTe:FIXTure <id>`, `ROUTe:FIXTure:LIST?`, `ROUTe:<PORT\|VSA<n>\|VSG<n>>:LOSS:TABLe <f1>,<l1>[,...]`, `ROUTe:<PORT>:LOSS:ADD`, `ROUTe:<PORT>:LOSS? [<freq>]`, `ROUTe:INST<n>:BIND`, `ROUTe:INST<n>:CONF`, `ROUTe:INST:PAR:RUN?` |
 | **Atomic calibration** | `CALibration:VSA:LOSS`, `CALibration:VSA:MEASure? <sg_dbm>[,<loss_db>[,<gain_db>]]` (returns `,SATURATED,<max_gain>` at knee without halting), `CALibration:VSG:LOSS`, `CALibration:VSG:CW`, `CALibration:VSG:MEASure?`, `CALibration:FREQuency:MEASure?`, `CALibration:IQDC`, `CALibration:TXIQdc`, `CALibration:COMMit`, `CALibration:ACTivate`, `CALibration:STATus?` |
-| **VSA / VSG &amp; SigMF** | `VSA:FREQuency`, `VSA:SRATe`, `VSA:BANDwidth`, `VSA:REFLevel`, `VSA:GAIN [<db>\|AUTO]`, `VSA:GAIN:EFFective?`, `VSA:TRIGger:SOURce`, `VSA:TRIGger:LEVel`, `VSA:LOSS <db\|AUTO>`, `VSA:LOSS:EFFective?`, `VSA:CAPTure:TIME`, `VSA:MASK:STITch`, `VSA:MASK:AGAIn`, `VSG:FREQuency`, `VSG:POWer`, `VSG:GAIN [<db>\|AUTO]`, `VSG:GAIN:EFFective?`, `VSG:CHANnels`, `VSG:LOSS <db\|AUTO>`, `VSG:LOSS:EFFective?`, `VSG:WAVEform:LOAD`, `VSG:PLAY:STATe` |
+| **VSA / VSG &amp; SigMF** | `VSA:FREQuency`, `VSA:SRATe`, `VSA:BANDwidth`, `VSA:REFLevel`, `VSA:GAIN [<db>\|AUTO]`, `VSA:GAIN:EFFective?`, `VSA:TRIGger:SOURce`, `VSA:TRIGger:LEVel`, `VSA:LOSS <db\|AUTO>`, `VSA:LOSS:EFFective?`, `VSA:CAPTure:TIME`, `VSA:CAPTure:COUNt`, `VSA:MASK:STITch`, `VSA:MASK:AGAIn`, `VSG:FREQuency`, `VSG:POWer`, `VSG:GAIN [<db>\|AUTO]`, `VSG:GAIN:EFFective?`, `VSG:CHANnels`, `VSG:LOSS <db\|AUTO>`, `VSG:LOSS:EFFective?`, `VSG:WAVEform:LOAD`, `VSG:WAVEform:GENerate`, `VSG:PLAY:COUNt`, `VSG:PLAY:STATe` |
 | **Standards (dynamic)** | `GPRF:*`, `BT:*`, `WIFI:*` (`WIFI:MASK:STIT?`), `LTE:*` (`LTE:CC<n>:*`, `LTE:MASK:STIT?`), `NR5G:*` (`NR5G:CC<n>:*`, `NR5G:MASK:STIT?`), `ZIGB:*` (external C-ABI plugin) |
 
 The full reference, with every parameter, recipe, and error code, lives in the **[SCPI manual](docs/user-guide/scpi_manual_en.html)** ([中文](docs/user-guide/scpi_manual_zh.html)).
@@ -380,7 +381,7 @@ SigMF waveforms, `astrolabe_cal.db`, log formats, SCPI / HiSLIP wire formats, an
 
 ## 🧪 Testing
 
-`ctest` runs **20 suites**: 18 GoogleTest unit and loopback suites, plus 2 live Python E2E suites that exercise TCP, HiSLIP, the Web Console, hot calibration, and plugins against a real `astrolabe-host` process.
+`ctest` runs **28 suites**: 23 GoogleTest/GMock unit, loopback, fuzz, spec truth-table, soak, and offline mock-UHD suites, plus 5 Python suites covering live TCP/HiSLIP/Web E2E, external golden vectors, concurrent protocol fuzzing, and the exhaustive static architecture gate.
 
 | Preset | What it checks |
 |---|---|
