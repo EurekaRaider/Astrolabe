@@ -3,16 +3,20 @@
 #include <astrolabe/cal/calibration_store.hpp>
 #include <astrolabe/core/async_logger.hpp>
 #include <astrolabe/hal/virtual/virtual_rf_device.hpp>
+#include <astrolabe/plugin/scpi_param_rule.hpp>
 #include <astrolabe/plugin/standard_module.hpp>
 #include <astrolabe/waveform/sigmf.hpp>
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,7 +45,8 @@ IdealBasebandWaveform make_mimo_test_waveform(std::size_t per_ch = 256) {
 }
 
 TEST(SigMfCodecUnitTest, RoundtripsCf32Ci16RawAndRejectsMalformedOrAllZeroInputs) {
-    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_sigmf";
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_sigmf");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
 
     EXPECT_EQ(SigMfCodec::strip_sigmf_suffix("foo/bar.sigmf-meta"), "foo/bar");
@@ -95,11 +100,11 @@ TEST(SigMfCodecUnitTest, RoundtripsCf32Ci16RawAndRejectsMalformedOrAllZeroInputs
     const auto zero_imp = SigMfCodec::import_raw(zero_raw, 20e6, SampleEncoding::Cf32Le);
     ASSERT_FALSE(zero_imp.has_value());
     EXPECT_EQ(zero_imp.error().code, ErrorCode::InvalidArgument);
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(SigMfCodecUnitTest, RejectsMalformedMetadataNanAndCorruptLengths) {
-    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_sigmf_neg";
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_sigmf_neg");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     const auto wf = make_mimo_test_waveform(256);
     const auto raw_cf32 = (tmp / "raw.cf32").string();
@@ -137,11 +142,74 @@ TEST(SigMfCodecUnitTest, RejectsMalformedMetadataNanAndCorruptLengths) {
         d.write("abc", 3);
     }
     EXPECT_FALSE(SigMfCodec::import_raw(bad_stem + ".sigmf-data", 1e6).has_value());
-    std::filesystem::remove_all(tmp);
+}
+
+TEST(SigMfCodecUnitTest, ZeroPacketSamplesWithIdleRoundtripsAndRejectsInvalidRanges) {
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_sigmf_idle");
+    const auto& tmp = tmp_guard.path();
+    std::filesystem::create_directories(tmp);
+
+    auto wf = make_mimo_test_waveform(256);
+    wf.packet_samples = 0;
+    wf.idle_samples = 32;
+    const auto stem = (tmp / "zero_pkt_idle").string();
+    ASSERT_TRUE(SigMfCodec::save(stem, wf, SampleEncoding::Cf32Le).has_value());
+    const auto loaded = SigMfCodec::load(stem);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    EXPECT_EQ(loaded->packet_samples, 224u);
+    EXPECT_EQ(loaded->idle_samples, 32u);
+
+    wf.idle_samples = 256; // idle_samples == per_ch with packet_samples == 0 leaves 0 active samples
+    const auto all_idle = SigMfCodec::save((tmp / "all_idle").string(), wf);
+    ASSERT_FALSE(all_idle.has_value());
+    EXPECT_EQ(all_idle.error().code, ErrorCode::InvalidArgument);
+
+    auto over_rate = make_mimo_test_waveform(64);
+    over_rate.sample_rate_hz = 10.1e9;
+    const auto rate_res = SigMfCodec::save((tmp / "over_rate").string(), over_rate);
+    ASSERT_FALSE(rate_res.has_value());
+    EXPECT_EQ(rate_res.error().code, ErrorCode::InvalidArgument);
+}
+
+TEST(PluginLoaderUnitTest, RegistryTrimsPrefixesAndScpiRulesValidateAtomicallyAndStrictly) {
+    struct StubStd final : public IStandardModule {
+        std::string pfx;
+        explicit StubStd(std::string p) : pfx(std::move(p)) {}
+        std::string name() const override { return "STUB"; }
+        std::string scpi_prefix() const override { return pfx; }
+        std::string version() const override { return "1.0"; }
+        std::unique_ptr<IDemodulator> create_demodulator() const override { return nullptr; }
+        std::unique_ptr<IWaveformGenerator> create_waveform_generator() const override { return nullptr; }
+    };
+
+    StandardRegistry reg;
+    EXPECT_FALSE(reg.register_module(std::make_shared<StubStd>("   ")).has_value());
+    ASSERT_TRUE(reg.register_module(std::make_shared<StubStd>("  tst  ")).has_value());
+    EXPECT_NE(reg.find_by_prefix(" TST "), nullptr);
+
+    constexpr std::array<ScpiParamRule, 2> rules{{
+        {"BW", "bw", "", "20", "", ScpiParamArity::Single, "", ""},
+        {"RB", "rb_start", "rb_num", "0", "100", ScpiParamArity::PairCsv, "ca", "2cc"},
+    }};
+    ParameterMap pm;
+    std::optional<std::string> qout;
+    const std::vector<std::string> sub_rb{"RB"};
+    const std::vector<std::string> sub_bw{"BW"};
+
+    const auto bad_pair = apply_scpi_param_rules(rules, sub_rb, std::vector<std::string>{"10", "   "}, false, pm, qout);
+    ASSERT_FALSE(bad_pair.has_value());
+    EXPECT_EQ(bad_pair.error().code, ErrorCode::ScpiSyntaxError);
+    EXPECT_TRUE(pm.empty()); // Atomic: neither implied_key nor key_first mutated
+
+    EXPECT_FALSE(apply_scpi_param_rules(rules, sub_bw, std::vector<std::string>{"20", "extra"}, false, pm, qout).has_value());
+    EXPECT_FALSE(apply_scpi_param_rules(rules, sub_rb, std::vector<std::string>{"10", "50", "extra"}, false, pm, qout).has_value());
+    EXPECT_FALSE(apply_scpi_param_rules(rules, sub_bw, std::vector<std::string>{"arg"}, true, pm, qout).has_value());
+    EXPECT_TRUE(pm.empty());
 }
 
 TEST(PluginLoaderUnitTest, HandlesInvalidDirsCorruptLibrariesAndZigbeePluginEdgeCases) {
-    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_plugin";
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_plugin");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
 
     StandardRegistry reg;
@@ -176,7 +244,6 @@ TEST(PluginLoaderUnitTest, HandlesInvalidDirsCorruptLibrariesAndZigbeePluginEdge
     const auto corrupt_res = reg.load_external_plugins_from_dir(bad_dir.string());
     ASSERT_FALSE(corrupt_res.has_value());
     EXPECT_EQ(corrupt_res.error().code, ErrorCode::PluginLoadError);
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(PluginLoaderUnitTest, ZigbeePluginDemodAndExtremeParamValidation) {
@@ -271,11 +338,70 @@ TEST(PluginLoaderUnitTest, ZigbeePluginNoiseRejectionAndMultiBurstIsolation) {
 #endif
 }
 
+CalibratedIqBurst synthesize_zigbee_oqpsk_burst(double fs_hz,
+                                                std::size_t n_syms,
+                                                std::size_t pad_lead,
+                                                std::size_t total_samples) {
+    static constexpr int kPn0[32] = {1,  1,  -1, 1,  1,  -1, -1, 1,  1,  1, -1, -1, -1, -1, 1,  1,
+                                     -1, 1,  -1, 1,  -1, -1, 1,  -1, -1, -1, 1, -1, 1,  1,  1, -1};
+    CalibratedIqBurst b;
+    b.meta = {.center_freq_hz = 2.405e9, .sample_rate_hz = fs_hz, .bandwidth_hz = 4e6,
+              .num_channels = 1, .samples_per_channel = total_samples};
+    b.samples.assign(total_samples, ComplexF{0.0f, 0.0f});
+    constexpr double kTcS = 0.5e-6;
+    constexpr double kTwoTcS = 1.0e-6;
+    const double t_lead = static_cast<double>(pad_lead) / fs_hz;
+    for (std::size_t n = 0; n < total_samples; ++n) {
+        const double t = (static_cast<double>(n) + 0.5) / fs_hz - t_lead;
+        if (t < 0.0) continue;
+        const auto mi = static_cast<std::size_t>(std::floor(t / kTwoTcS));
+        float re = 0.0f, im = 0.0f;
+        if (mi < n_syms * 16) {
+            const double fi = (t - static_cast<double>(mi) * kTwoTcS) / kTwoTcS;
+            re = static_cast<float>(kPn0[2 * (mi % 16)] * 0.2 * std::sin(std::numbers::pi * fi));
+        }
+        if (t >= kTcS) {
+            const auto mq = static_cast<std::size_t>(std::floor((t - kTcS) / kTwoTcS));
+            if (mq < n_syms * 16) {
+                const double fq = (t - kTcS - static_cast<double>(mq) * kTwoTcS) / kTwoTcS;
+                im = static_cast<float>(kPn0[2 * (mq % 16) + 1] * 0.2 * std::sin(std::numbers::pi * fq));
+            }
+        }
+        b.samples[n] = ComplexF{re, im};
+    }
+    return b;
+}
+
+TEST(PluginLoaderUnitTest, ZigbeePluginX410RateAnd260SampleBoundaryBurst) {
+    StandardRegistry reg;
+#ifdef ASTROLABE_PLUGINS_DIR
+    ASSERT_TRUE(reg.load_external_plugins_from_dir(ASTROLABE_PLUGINS_DIR).has_value());
+    auto demod = reg.find_by_prefix("ZIGB")->create_demodulator();
+    ASSERT_NE(demod, nullptr);
+
+    // 1. USRP X410 native 122.88 MSps O-QPSK burst passes with require_mod=1 and low EVM.
+    const auto x410_burst = synthesize_zigbee_oqpsk_burst(122.88e6, 24, 128, 48000);
+    const auto x410_res = demod->analyze(x410_burst, {{"chan", "11"}, {"require_mod", "1"}});
+    ASSERT_TRUE(x410_res.has_value());
+    EXPECT_TRUE(x410_res->pass);
+    EXPECT_LT(ASTROLABE_EXPECT_METRIC(x410_res, "EVM_RMS_PCT"), 5.0);
+
+    // 2. Boundary 260-sample 8 MSps O-QPSK burst (n_aligned == 259, % 128 == 3) has finite
+    //    metrics and zero uninitialized-read UB / ASan errors.
+    const auto edge_260 = synthesize_zigbee_oqpsk_burst(8.0e6, 2, 0, 260);
+    const auto edge_res = demod->analyze(edge_260, {{"chan", "11"}});
+    ASSERT_TRUE(edge_res.has_value());
+    for (const auto& m : edge_res->metrics) {
+        EXPECT_TRUE(std::isfinite(m.value)) << m.name;
+    }
+#endif
+}
+
 TEST(CalibrationAndLoggerUnitTest, CoversSqliteStoreVersionsSaturationCeilingsAndLogLevels) {
-    const auto tmp = std::filesystem::temp_directory_path() / "astrolabe_unit_cal_store";
+    const test::ScopedTempPath tmp_guard("astrolabe_unit_cal_store");
+    const auto& tmp = tmp_guard.path();
     std::filesystem::create_directories(tmp);
     const auto db_path = (tmp / "unit_cal.db").string();
-    std::filesystem::remove(db_path);
 
     // 1. Uninitialized SqliteCalibrationStore rejects operations with StorageError
     SqliteCalibrationStore store(db_path);
@@ -312,7 +438,6 @@ TEST(CalibrationAndLoggerUnitTest, CoversSqliteStoreVersionsSaturationCeilingsAn
     EXPECT_EQ(act1->version, 1u);
     EXPECT_TRUE(act1->is_active);
     EXPECT_FALSE(store.activate_version("virtual_usrp", "S1", 999).has_value());
-    std::filesystem::remove_all(tmp);
 }
 
 TEST(CalibrationAndLoggerUnitTest, VirtualCalibratorSaturationCeilingsIqDcAndLogLevels) {

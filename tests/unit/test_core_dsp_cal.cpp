@@ -172,11 +172,47 @@ TEST(CoreDspCalTest, EpochRcuSnapshotMultithreadedMonotonicity) {
     EXPECT_EQ(snap.retired_count(), 0u);
 }
 
+TEST(CoreDspCalTest, EpochRcuSnapshotOverflowMultithreadedStress) {
+    struct Payload {
+        std::uint64_t version{0};
+        double gain{0.0};
+    };
+    astrolabe::AtomicSnapshot<Payload> snap(std::make_unique<const Payload>(Payload{1, 1.0}));
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> readers;
+    // 8 threads x 20 simultaneous ReadGuards = 160 > kMaxReaderSlots (128), exercising
+    // concurrent overflow-slot CAS insertion, reuse, and epoch reclamation.
+    for (int t = 0; t < 8; ++t) {
+        readers.emplace_back([&]() {
+            std::uint64_t prev = 0;
+            for (int round = 0; round < 24; ++round) {
+                std::vector<astrolabe::AtomicSnapshot<Payload>::ReadGuard> batch;
+                batch.reserve(20);
+                for (int k = 0; k < 20; ++k) {
+                    batch.push_back(snap.acquire());
+                    const auto& g = batch.back();
+                    if (!g || g->version < prev ||
+                        std::abs(g->gain - static_cast<double>(g->version)) > 1e-6) {
+                        ok.store(false, std::memory_order_relaxed);
+                    }
+                    prev = g->version;
+                }
+            }
+        });
+    }
+    for (std::uint64_t v = 2; v <= 150; ++v) {
+        snap.publish(std::make_unique<const Payload>(Payload{v, static_cast<double>(v)}));
+    }
+    for (auto& th : readers) th.join();
+    snap.try_reclaim();
+    EXPECT_TRUE(ok.load());
+    EXPECT_EQ(snap.acquire()->version, 150u);
+    EXPECT_EQ(snap.retired_count(), 0u);
+}
+
 TEST(CoreDspCalTest, AsyncLoggerDailyRotation) {
     namespace fs = std::filesystem;
-    const auto log_dir = astrolabe::test::unique_temp_path("astrolabe_unit_logs");
-    std::error_code ec;
-    fs::remove_all(log_dir, ec);
+    const astrolabe::test::ScopedTempPath log_dir("astrolabe_unit_logs");
 
     auto fake_now = std::chrono::sys_days{std::chrono::year{2026} / 11 / 28} + std::chrono::hours(10);
     std::mutex clk_mu;
@@ -187,7 +223,7 @@ TEST(CoreDspCalTest, AsyncLoggerDailyRotation) {
 
     EXPECT_FALSE(logger.is_enabled());
     logger.log(astrolabe::LogLevel::Info, "TEST", "should not be written");
-    EXPECT_FALSE(fs::exists(log_dir));
+    EXPECT_FALSE(fs::exists(log_dir.path()));
 
     ASSERT_TRUE(logger.set_enabled(true).has_value());
     logger.log(astrolabe::LogLevel::Info, "TEST", "day 1 line");
@@ -206,15 +242,13 @@ TEST(CoreDspCalTest, AsyncLoggerDailyRotation) {
     EXPECT_GE(st.rotation_count, 1u);
     EXPECT_EQ(st.written_count, 2u);
     EXPECT_TRUE(logger.set_enabled(false).has_value());
-    fs::remove_all(log_dir, ec);
 }
 
 TEST(CoreDspCalTest, AsyncLoggerRetentionAndActiveFileSafety) {
     namespace fs = std::filesystem;
     std::error_code ec;
     std::mutex clk_mu;
-    const auto prune_dir = astrolabe::test::unique_temp_path("astrolabe_unit_logs_prune");
-    fs::remove_all(prune_dir, ec);
+    const astrolabe::test::ScopedTempPath prune_dir("astrolabe_unit_logs_prune");
     auto p_now = std::chrono::sys_days{std::chrono::year{2026} / 11 / 20} + std::chrono::hours(8);
     astrolabe::AsyncLogger plog(prune_dir.string(), std::chrono::hours(24), 16, 2, [&]() {
         std::lock_guard<std::mutex> lock(clk_mu);
@@ -232,13 +266,11 @@ TEST(CoreDspCalTest, AsyncLoggerRetentionAndActiveFileSafety) {
         p_now += std::chrono::hours(25);
     }
     std::size_t kept = 0;
-    for (const auto& ent : fs::directory_iterator(prune_dir, ec)) kept += ent.is_regular_file();
+    for (const auto& ent : fs::directory_iterator(prune_dir.path(), ec)) kept += ent.is_regular_file();
     EXPECT_LE(kept, 3u);
     EXPECT_TRUE(plog.set_enabled(false).has_value());
-    fs::remove_all(prune_dir, ec);
 
-    const auto keep_dir = astrolabe::test::unique_temp_path("astrolabe_audit_log_keep");
-    fs::remove_all(keep_dir, ec);
+    const astrolabe::test::ScopedTempPath keep_dir("astrolabe_audit_log_keep");
     auto fixed_now = std::chrono::system_clock::time_point{std::chrono::hours(24 * 20000)};
     astrolabe::AsyncLogger klog(keep_dir.string(), std::chrono::hours(24), 64, 2,
                                 [&]() { return fixed_now; });
@@ -249,7 +281,6 @@ TEST(CoreDspCalTest, AsyncLoggerRetentionAndActiveFileSafety) {
         EXPECT_TRUE(fs::exists(klog.stats().active_file, ec));
         ASSERT_TRUE(klog.set_enabled(false).has_value());
     }
-    fs::remove_all(keep_dir, ec);
 }
 
 TEST(CoreDspCalTest, ScpiParserBasicsAndNumericParsers) {

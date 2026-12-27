@@ -66,12 +66,13 @@ std::string lookup_or_default(const ParameterMap& params,
                               const std::string& key,
                               char cc_digit,
                               std::string_view fallback) {
+    const std::string norm = to_lower(trim(key));
+    if (auto it = params.find(norm); it != params.end()) return it->second;
     if (cc_digit == '\0') {
-        if (auto it0 = params.find("cc0." + key); it0 != params.end()) return it0->second;
+        if (auto it0 = params.find("cc0." + norm); it0 != params.end()) return it0->second;
     }
-    if (auto it = params.find(key); it != params.end()) return it->second;
-    if (cc_digit == '0' && key.rfind("cc0.", 0) == 0) {
-        if (auto itb = params.find(key.substr(4)); itb != params.end()) return itb->second;
+    if (cc_digit == '0' && norm.rfind("cc0.", 0) == 0) {
+        if (auto itb = params.find(norm.substr(4)); itb != params.end()) return itb->second;
     }
     return std::string(fallback);
 }
@@ -88,8 +89,21 @@ Result<bool> assign_scpi_rule(const ScpiParamRule& rule,
         return make_error(ErrorCode::ScpiSyntaxError,
                           "SCPI command requires " + std::to_string(needed) + " argument(s)");
     }
+    if (args.size() > needed) {
+        return make_error(ErrorCode::ScpiSyntaxError,
+                          "SCPI command accepts at most " + std::to_string(needed) +
+                              " argument(s)");
+    }
     const std::string a0 = trim(args[0]);
     if (a0.empty()) return make_error(ErrorCode::ScpiSyntaxError, "Empty SCPI parameter value");
+
+    std::string a1;
+    if (rule.arity == ScpiParamArity::PairCsv) {
+        a1 = trim(args[1]);
+        if (a1.empty()) {
+            return make_error(ErrorCode::ScpiSyntaxError, "Empty second SCPI parameter value");
+        }
+    }
 
     auto do_merge = [&](std::string_view key, std::string_view val) {
         if (merge_fn) {
@@ -103,12 +117,7 @@ Result<bool> assign_scpi_rule(const ScpiParamRule& rule,
         do_merge(expand_key_template(rule.implied_key, cc_digit), rule.implied_value);
     }
     do_merge(k1, a0);
-
     if (rule.arity == ScpiParamArity::PairCsv) {
-        const std::string a1 = trim(args[1]);
-        if (a1.empty()) {
-            return make_error(ErrorCode::ScpiSyntaxError, "Empty second SCPI parameter value");
-        }
         do_merge(k2, a1);
     }
     return true;
@@ -163,6 +172,9 @@ Result<bool> apply_scpi_param_rules(std::span<const ScpiParamRule> rules,
     const std::string k2 = expand_key_template(matched->key_second, cc_digit);
     if (!is_query) {
         return assign_scpi_rule(*matched, k1, k2, cc_digit, args, params, merge_fn);
+    }
+    if (!args.empty()) {
+        return make_error(ErrorCode::ScpiSyntaxError, "SCPI query does not accept arguments");
     }
     const std::string v1 = lookup_or_default(params, k1, cc_digit, matched->default_first);
     if (matched->arity == ScpiParamArity::PairCsv) {

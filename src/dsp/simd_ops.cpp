@@ -271,10 +271,10 @@ PowerStats compute_power_stats_mw(std::span<const ComplexF> iq) noexcept {
             peak = p;
         }
     }
-    // Normalize NaN/Inf propagation across NEON vmaxq_f32 vs AVX2 _mm256_max_ps vs scalar '>'.
+    // Fall back to scalar double accumulation if float32 SIMD chunk summation overflowed
+    // on huge finite samples, preserving exact NaN/Inf/float-square-overflow rejection parity.
     if (!std::isfinite(sum)) {
-        const double qnan = std::numeric_limits<double>::quiet_NaN();
-        return PowerStats{qnan, qnan};
+        return compute_power_stats_mw_scalar(iq);
     }
     return PowerStats{
         .mean_mw = sum / static_cast<double>(n),
@@ -333,8 +333,9 @@ PowerBurstBounds detect_power_burst(std::span<const ComplexF> iq,
         return PowerBurstBounds{0, n, 0.0};
     }
     const std::size_t win = std::clamp<std::size_t>(smooth_win, 1, n);
-    const double thresh_sum = stats.peak_mw * std::clamp(rel_threshold, 1e-6, 0.99) *
-                              static_cast<double>(win);
+    const double clamped_rel =
+        std::isfinite(rel_threshold) ? std::clamp(rel_threshold, 1e-6, 0.99) : 0.10;
+    const double thresh_sum = stats.peak_mw * clamped_rel * static_cast<double>(win);
     double win_sum = 0.0;
     std::size_t first_on = n;
     std::size_t last_on = 0;
@@ -349,7 +350,7 @@ PowerBurstBounds detect_power_burst(std::span<const ComplexF> iq,
     }
     if (first_on >= n) return PowerBurstBounds{0, n, stats.peak_mw};
     const std::size_t s = (first_on > pre_margin) ? (first_on - pre_margin) : 0;
-    const std::size_t e = std::min(n - 1, last_on + post_margin);
+    const std::size_t e = (post_margin >= (n - 1) - last_on) ? (n - 1) : (last_on + post_margin);
     return PowerBurstBounds{s, e - s + 1, stats.peak_mw};
 }
 

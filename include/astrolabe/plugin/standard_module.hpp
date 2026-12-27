@@ -93,16 +93,8 @@ public:
         }
     }
 
-    void merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
+    virtual void merge_param_map(ParameterMap& dst, const ParameterMap& incoming) const {
         for (const auto& [k, v] : incoming) {
-            if (to_lower(trim(k)) == "ca") merge_param_entry(dst, k, v);
-        }
-        for (const auto& [k, v] : incoming) {
-            if (to_lower(trim(k)) == "preset") merge_param_entry(dst, k, v);
-        }
-        for (const auto& [k, v] : incoming) {
-            const std::string kl = to_lower(trim(k));
-            if (kl == "ca" || kl == "preset") continue;
             merge_param_entry(dst, k, v);
         }
     }
@@ -120,18 +112,24 @@ public:
         if (!module) {
             return make_error(ErrorCode::InvalidArgument, "Null standard module");
         }
-        std::string key = to_upper(module->scpi_prefix());
+        std::string key = to_upper(trim(module->scpi_prefix()));
         if (key.empty()) {
             return make_error(ErrorCode::InvalidArgument, "Empty SCPI prefix for standard");
         }
-        std::lock_guard<std::mutex> lock(mu_);
-        modules_[key] = std::move(module);
+        // Destroy any displaced module outside mu_ so plugin dlclose/FreeLibrary never runs locked.
+        std::shared_ptr<IStandardModule> displaced;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            auto& slot = modules_[key];
+            displaced = std::move(slot);
+            slot = std::move(module);
+        }
         return {};
     }
 
     [[nodiscard]] std::shared_ptr<IStandardModule> find_by_prefix(
         const std::string& prefix) const {
-        const std::string key = to_upper(prefix);
+        const std::string key = to_upper(trim(prefix));
         std::lock_guard<std::mutex> lock(mu_);
         auto it = modules_.find(key);
         if (it == modules_.end()) {

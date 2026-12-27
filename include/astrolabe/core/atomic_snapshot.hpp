@@ -201,11 +201,11 @@ private:
         }
         auto* fresh = new OverflowSlot();
         fresh->epoch.store(e, std::memory_order_relaxed);
-        OverflowSlot* head = overflow_head_.load(std::memory_order_relaxed);
+        OverflowSlot* head = overflow_head_.load(std::memory_order_acquire);
         do {
             fresh->next.store(head, std::memory_order_relaxed);
         } while (!overflow_head_.compare_exchange_weak(
-            head, fresh, std::memory_order_seq_cst, std::memory_order_relaxed));
+            head, fresh, std::memory_order_seq_cst, std::memory_order_acquire));
         return &fresh->epoch;
     }
 

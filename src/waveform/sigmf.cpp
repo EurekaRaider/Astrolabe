@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -39,24 +40,30 @@ struct SigMfCountFields {
 }
 
 [[nodiscard]] bool validate_waveform_for_write(const IdealBasebandWaveform& waveform,
+                                               SampleEncoding encoding,
                                                bool check_rates_and_counts) noexcept {
+    constexpr std::size_t kMaxEncodedPayloadBytes = 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::size_t kMaxSamplesPerChannel = 200'000'000;
+    const std::size_t bytes_per_sample =
+        (encoding == SampleEncoding::Cf32Le) ? sizeof(ComplexF) : (2 * sizeof(std::int16_t));
     if (waveform.samples.empty() || waveform.num_channels == 0 || waveform.num_channels > 16 ||
         (waveform.samples.size() % waveform.num_channels != 0) ||
+        waveform.samples.size() > (kMaxEncodedPayloadBytes / bytes_per_sample) ||
         !detail::all_samples_finite(waveform.samples)) {
         return false;
     }
     if (!check_rates_and_counts) return true;
     if (!std::isfinite(waveform.sample_rate_hz) || waveform.sample_rate_hz <= 0.0 ||
-        !std::isfinite(waveform.occupied_bw_hz) || waveform.occupied_bw_hz < 0.0 ||
-        !std::isfinite(waveform.papr_db)) {
+        waveform.sample_rate_hz > 10.0e9 || !std::isfinite(waveform.occupied_bw_hz) ||
+        waveform.occupied_bw_hz < 0.0 || !std::isfinite(waveform.papr_db)) {
         return false;
     }
     const std::size_t per_ch = waveform.samples.size() / waveform.num_channels;
-    if (waveform.packet_samples > per_ch) return false;
+    if (per_ch > kMaxSamplesPerChannel || waveform.packet_samples > per_ch) return false;
     if (waveform.packet_samples > 0 && waveform.idle_samples > per_ch - waveform.packet_samples) {
         return false;
     }
-    return !(waveform.packet_samples == 0 && waveform.idle_samples > per_ch);
+    return !(waveform.packet_samples == 0 && waveform.idle_samples >= per_ch);
 }
 
 [[nodiscard]] Result<SigMfCountFields> parse_sigmf_count_fields(
@@ -188,7 +195,7 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
     if (stem.empty()) {
         return make_error(ErrorCode::InvalidArgument, "SigMF output path cannot be empty");
     }
-    if (!validate_waveform_for_write(waveform, /*check_rates_and_counts=*/true)) {
+    if (!validate_waveform_for_write(waveform, encoding, /*check_rates_and_counts=*/true)) {
         return make_error(ErrorCode::InvalidArgument,
                           "Cannot save invalid, non-finite, or misaligned waveform to SigMF");
     }
@@ -209,9 +216,9 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
     auto scale_res = detail::write_iq_payload(data_path, disk_samples, encoding);
     if (!scale_res) return std::unexpected(scale_res.error());
 
+    const std::size_t per_ch = waveform.samples.size() / waveform.num_channels;
     const std::size_t pkt_samples =
-        waveform.packet_samples > 0 ? waveform.packet_samples
-                                    : (waveform.samples.size() / waveform.num_channels);
+        waveform.packet_samples > 0 ? waveform.packet_samples : (per_ch - waveform.idle_samples);
     const std::string meta_str =
         detail::format_sigmf_meta_json(waveform, encoding, pkt_samples, *scale_res);
     std::ofstream meta_out(meta_path, std::ios::binary | std::ios::trunc);
@@ -279,7 +286,7 @@ Result<void> SigMfCodec::export_raw(const std::string& raw_path,
                                     const IdealBasebandWaveform& waveform,
                                     SampleEncoding encoding) {
     if (trim(raw_path).empty() ||
-        !validate_waveform_for_write(waveform, /*check_rates_and_counts=*/false)) {
+        !validate_waveform_for_write(waveform, encoding, /*check_rates_and_counts=*/false)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid path or non-finite/empty waveform");
     }
     std::vector<ComplexF> interleaved_buf;

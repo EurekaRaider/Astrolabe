@@ -94,7 +94,7 @@ template <typename PredicateFn>
             continue;
         }
         any = true;
-        if (pt.freq_hz < min_f) {
+        if (pt.freq_hz <= min_f) {
             min_f = pt.freq_hz;
             min_loss = pt.loss_db;
         }
@@ -106,7 +106,7 @@ template <typename PredicateFn>
             lo_f = pt.freq_hz;
             lo_loss = pt.loss_db;
         }
-        if (pt.freq_hz >= freq_hz && pt.freq_hz < hi_f) {
+        if (pt.freq_hz >= freq_hz && pt.freq_hz <= hi_f) {
             hi_f = pt.freq_hz;
             hi_loss = pt.loss_db;
         }
@@ -214,6 +214,16 @@ public:
         for (auto& c : curves_) {
             std::stable_sort(c.points.begin(), c.points.end(),
                              [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<std::pair<double, double>> dedup;
+            dedup.reserve(c.points.size());
+            for (const auto& pt : c.points) {
+                if (!dedup.empty() && dedup.back().first == pt.first) {
+                    dedup.back().second = pt.second; // Last-wins for duplicate frequencies
+                } else {
+                    dedup.push_back(pt);
+                }
+            }
+            c.points = std::move(dedup);
         }
     }
 

@@ -6,13 +6,13 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #include <process.h>
@@ -38,6 +38,46 @@ namespace astrolabe::test {
     }
     return std::filesystem::temp_directory_path() / (std::string(name) + suffix);
 }
+
+// RAII unique temporary file/directory guard that cleans up SQLite WAL/SHM sidecars on scope exit.
+// Declare BEFORE SqliteCalibrationStore / HostEngine so sqlite3_close() completes before removal.
+class ScopedTempPath {
+public:
+    explicit ScopedTempPath(std::string_view name) : path_(unique_temp_path(name)) {}
+    ScopedTempPath(const ScopedTempPath&) = delete;
+    ScopedTempPath& operator=(const ScopedTempPath&) = delete;
+    ScopedTempPath(ScopedTempPath&& other) noexcept : path_(std::exchange(other.path_, {})) {}
+    ScopedTempPath& operator=(ScopedTempPath&& other) noexcept {
+        if (this != &other) {
+            cleanup();
+            path_ = std::exchange(other.path_, {});
+        }
+        return *this;
+    }
+
+    ~ScopedTempPath() { cleanup(); }
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+    [[nodiscard]] std::string string() const { return path_.string(); }
+
+    void cleanup() const noexcept {
+        if (path_.empty()) return;
+        try {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+            auto wal = path_;
+            wal += "-wal";
+            std::filesystem::remove(wal, ec);
+            auto shm = path_;
+            shm += "-shm";
+            std::filesystem::remove(shm, ec);
+        } catch (...) {
+        }
+    }
+
+private:
+    std::filesystem::path path_;
+};
 
 template <typename Pred>
 [[nodiscard]] inline bool wait_until(Pred&& pred, int timeout_ms, int poll_ms = 5) {

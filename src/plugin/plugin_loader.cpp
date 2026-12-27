@@ -1,4 +1,5 @@
 #include <astrolabe/core/async_logger.hpp>
+#include <astrolabe/core/string_utils.hpp>
 #include <astrolabe/plugin/plugin_abi.h>
 #include <astrolabe/plugin/standard_module.hpp>
 
@@ -130,7 +131,7 @@ public:
     CAbiStandardModule(AstrolabePluginDescriptorC desc, std::shared_ptr<void> lib_handle)
         : desc_(desc),
           name_(desc.standard_name ? desc.standard_name : "UNKNOWN"),
-          prefix_(desc.scpi_prefix ? desc.scpi_prefix : ""),
+          prefix_(desc.scpi_prefix ? trim(desc.scpi_prefix) : ""),
           version_(desc.version_str ? desc.version_str : "0.0.0"),
           lib_handle_(std::move(lib_handle)) {}
 
@@ -183,15 +184,25 @@ struct RegisterCallbackCtx {
     std::vector<std::shared_ptr<IStandardModule>> pending_modules;
 };
 
-std::int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, void* host_ctx) {
+extern "C" {
+static std::int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc,
+                                            void* host_ctx) noexcept {
     if (!desc || !host_ctx || desc->abi_version != ASTROLABE_PLUGIN_ABI_VERSION ||
-        !desc->scpi_prefix || desc->scpi_prefix[0] == '\0') {
+        !desc->analyze_fn || !desc->scpi_prefix) {
         return -1;
     }
-    auto* ctx = static_cast<RegisterCallbackCtx*>(host_ctx);
-    ctx->pending_modules.push_back(std::make_shared<CAbiStandardModule>(*desc, ctx->lib_handle));
-    return 0;
+    try {
+        if (trim_view(desc->scpi_prefix).empty()) {
+            return -1;
+        }
+        auto* ctx = static_cast<RegisterCallbackCtx*>(host_ctx);
+        ctx->pending_modules.push_back(std::make_shared<CAbiStandardModule>(*desc, ctx->lib_handle));
+        return 0;
+    } catch (...) {
+        return -1;
+    }
 }
+} // extern "C"
 
 [[nodiscard]] bool is_shared_lib_extension(const std::filesystem::path& p) {
     const auto ext = p.extension().string();
@@ -313,14 +324,15 @@ std::int32_t c_abi_register_callback(const AstrolabePluginDescriptorC* desc, voi
 } // namespace
 
 StandardRegistry::~StandardRegistry() {
+    std::unordered_map<std::string, std::shared_ptr<IStandardModule>> mods;
     std::unordered_map<std::string, std::shared_ptr<void>> handles;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        modules_.clear();
+        mods.swap(modules_);
         handles.swap(loaded_handles_);
     }
-    // Each shared_ptr<void> unmaps the library ONLY after all CAbiStandardModule and
-    // CAbiDemodulator instances holding it have completed and been destroyed!
+    // Unmap shared libraries outside mu_ ONLY after all modules/demodulators are released.
+    mods.clear();
     handles.clear();
 }
 
@@ -359,8 +371,13 @@ Result<std::size_t> StandardRegistry::load_external_plugins_from_dir(const std::
             const auto canon_path = fs::weakly_canonical(candidate, canon_ec);
             const std::string key_path =
                 canon_ec ? candidate.lexically_normal().string() : canon_path.string();
-            std::lock_guard<std::mutex> lock(mu_);
-            loaded_handles_[key_path] = std::move(shared_handle);
+            std::shared_ptr<void> displaced_handle;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                auto& slot = loaded_handles_[key_path];
+                displaced_handle = std::move(slot);
+                slot = std::move(shared_handle);
+            }
         }
     }
 

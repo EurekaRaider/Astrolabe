@@ -47,7 +47,8 @@ public:
         double total_span_hz,
         double hw_usable_flat_bw_hz,
         double hw_max_sample_rate_hz,
-        double target_rbw_hz = 100e3);
+        double target_rbw_hz = 100e3,
+        bool lock_sample_rate = false);
 
     // Compute Welch overlapped Hann-windowed PSD (FFT-shifted) in dBm per RBW bin
     // from calibrated baseband IQ (units = sqrt(mW)).

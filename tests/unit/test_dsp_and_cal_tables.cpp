@@ -1,11 +1,14 @@
 #include "../test_utils.hpp"
 
 #include <astrolabe/cal/calibration_store.hpp>
+#include <astrolabe/core/fixture_loss.hpp>
 #include <astrolabe/dsp/fft.hpp>
 #include <astrolabe/dsp/fir_filter.hpp>
 #include <astrolabe/dsp/rational_resampler.hpp>
 #include <astrolabe/dsp/simd_ops.hpp>
 #include <astrolabe/dsp/spectrum_stitcher.hpp>
+#include <astrolabe/plugin/scpi_param_rule.hpp>
+#include <astrolabe/hal/hal_common.hpp>
 #include <astrolabe/hal/linear_cal_codec.hpp>
 
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <span>
 #include <string>
@@ -156,11 +160,8 @@ TEST(DspAndCalTablesTest, SegmentedSpectrumPlannerBinCenterAndNanGuards) {
 }
 
 TEST(DspAndCalTablesTest, SqliteCalibrationStoreVersionsAndFixtureIsolation) {
-    const auto tmp = astrolabe::test::unique_temp_path("astrolabe_unit_cal.db");
-    std::error_code ec;
-    std::filesystem::remove(tmp, ec);
-
-    astrolabe::SqliteCalibrationStore store(tmp.string());
+    const astrolabe::test::ScopedTempPath tmp_guard("astrolabe_unit_cal.db");
+    astrolabe::SqliteCalibrationStore store(tmp_guard.string());
     ASSERT_TRUE(store.initialize().has_value());
     ASSERT_EQ(*store.save_and_activate("virtual_x410", "SN001", "m", "kv", "rx=5e9,30,1.5"), 1u);
     ASSERT_EQ(*store.save_and_activate("virtual_x410", "SN001", "m", "kv", "rx=5e9,30,2.5"), 2u);
@@ -186,7 +187,6 @@ TEST(DspAndCalTablesTest, SqliteCalibrationStoreVersionsAndFixtureIsolation) {
     EXPECT_FALSE(store.upsert_fixture_loss({"PORT1", "DEFAULT", -1.0, 1.0}).has_value());
     const std::vector<astrolabe::FixturePathLossPoint> mismatch_pts{{"PORT2", "DEFAULT", 2.4e9, 1.0}};
     EXPECT_FALSE(store.replace_fixture_losses("PORT1", "DEFAULT", mismatch_pts).has_value());
-    std::filesystem::remove(tmp, ec);
 }
 
 TEST(DspAndCalTablesTest, LinearCalCodecRagged2dBisectionAndOrderIndependentIqDc) {
@@ -229,6 +229,191 @@ TEST(DspAndCalTablesTest, LinearCalCodecRagged2dBisectionAndOrderIndependentIqDc
     EXPECT_NEAR(*IndexedGainCeilingTable::build(ceils).lookup(5.18e9, 0), 40.0, 1e-9);
     EXPECT_FALSE(check_and_upsert_cal_gain_point(pts, ceils, {5.18e9, 50.0, 2.1, 0}).gain_saturated);
     EXPECT_FALSE(lookup_linear_max_gain_db(ceils, 5.18e9, 0).has_value());
+}
+
+TEST(DspAndCalTablesTest, SegmentedSpectrumEvenFftMultiSegmentEdgeBins) {
+    auto plan = astrolabe::dsp::SegmentedSpectrumStitcher::plan_segments(
+        1.0e9, 200.0e6, 50.0e6, 50.0e6, 300.0e3);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    ASSERT_EQ(plan->segments.size(), 4u);
+
+    auto fft = astrolabe::dsp::create_default_fft_backend();
+    std::vector<astrolabe::dsp::SegmentPsd> psds;
+    psds.reserve(plan->segments.size());
+    const std::vector<astrolabe::ComplexF> iq(plan->fft_size, {0.25f, 0.0f});
+    for (const auto& seg : plan->segments) {
+        auto psd = astrolabe::dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
+            iq, seg.center_freq_hz, seg.sample_rate_hz, plan->fft_size, *fft);
+        ASSERT_TRUE(psd.has_value()) << psd.error().message;
+        psds.push_back(std::move(*psd));
+    }
+    auto stitched = astrolabe::dsp::SegmentedSpectrumStitcher::stitch(*plan, psds);
+    ASSERT_TRUE(stitched.has_value()) << stitched.error().message;
+    EXPECT_EQ(stitched->stitched_segments, 4u);
+    EXPECT_EQ(stitched->power_dbm.size(), 1024u);
+}
+
+TEST(DspAndCalTablesTest, MultiBandCeilingIsolationChannel0IsolationAndFixtureDedup) {
+    using namespace astrolabe::hal;
+    const std::vector<CalPoint2D> multi_band = {
+        {2.4e9, 30.0, 1.0, 0}, {2.4e9, 40.0, 1.0, 0},
+        {3.6e9, 30.0, 1.5, 0}, {3.6e9, 50.0, 1.5, 0},
+        {5.8e9, 30.0, 2.0, 0}, {5.8e9, 60.0, 2.0, 0},
+    };
+    const auto cal_idx = IndexedCalTable2D::build(multi_band);
+    const std::vector<CalGainCeiling> ceils = {{2.4e9, 40.0, 0}, {3.6e9, 50.0, 0}};
+    const auto ceil_tbl = IndexedGainCeilingTable::build(ceils, &cal_idx);
+
+    ASSERT_TRUE(ceil_tbl.lookup(2.4e9, 0).has_value());
+    EXPECT_NEAR(*ceil_tbl.lookup(2.4e9, 0), 40.0, 1e-9);
+    ASSERT_TRUE(ceil_tbl.lookup(3.0e9, 0).has_value());
+    EXPECT_NEAR(*ceil_tbl.lookup(3.0e9, 0), 45.0, 1e-9);
+    ASSERT_TRUE(ceil_tbl.lookup(3.7e9, 0).has_value());
+    EXPECT_NEAR(*ceil_tbl.lookup(3.7e9, 0), 50.0, 1e-9);
+    EXPECT_FALSE(ceil_tbl.lookup(5.8e9, 0).has_value());
+    EXPECT_FALSE(ceil_tbl.lookup(5.75e9, 0).has_value());
+    EXPECT_FALSE(ceil_tbl.lookup(6.2e9, 0).has_value());
+
+    // Channel 1+ calibration must NEVER cross-contaminate uncalibrated channel 0.
+    const auto ch1_only = IndexedCalTable2D::build({{5.18e9, 30.0, 5.0, 1}});
+    EXPECT_NEAR(ch1_only.interpolate(5.18e9, 30.0, 1), 5.0, 1e-9);
+    EXPECT_NEAR(ch1_only.interpolate(5.18e9, 30.0, 0), 0.0, 1e-9);
+    EXPECT_NEAR(ch1_only.interpolate(5.18e9, 30.0, 2), 0.0, 1e-9);
+
+    // Duplicate fixture loss frequencies must deterministically resolve last-wins.
+    const std::vector<astrolabe::FixturePathLossPoint> dup_fix = {
+        {"PORT1", "DEFAULT", 5.0e9, 1.0},
+        {"PORT1", "DEFAULT", 5.0e9, 3.5},
+        {"PORT1", "DEFAULT", 6.0e9, 5.5},
+    };
+    const astrolabe::IndexedFixtureLossTable fix_tbl(dup_fix);
+    EXPECT_NEAR(fix_tbl.lookup_port_db(5.0e9, "PORT1", "DEFAULT"), 3.5, 1e-9);
+    EXPECT_NEAR(fix_tbl.lookup_port_db(5.5e9, "PORT1", "DEFAULT"), 4.5, 1e-9);
+}
+
+TEST(DspAndCalTablesTest, CommonVsgConfigRejectsNonFiniteOrOutOfRangeSampleRate) {
+    astrolabe::HardwareCapabilities caps;
+    caps.model_name = "Virtual USRP B200";
+    caps.num_tx_channels = 1;
+    caps.min_freq_hz = 70e6;
+    caps.max_freq_hz = 6.0e9;
+    caps.max_sample_rate_hz = 61.44e6;
+
+    astrolabe::VsgConfig cfg;
+    cfg.center_freq_hz = 2.4e9;
+    cfg.power_dbm = -10.0;
+
+    auto make_wf = [](double srate_hz) {
+        auto wf = std::make_shared<astrolabe::IdealBasebandWaveform>();
+        wf->num_channels = 1;
+        wf->sample_rate_hz = srate_hz;
+        wf->samples.assign(64, {1.0f, 0.0f});
+        return wf;
+    };
+
+    for (double bad_fs : {std::numeric_limits<double>::quiet_NaN(),
+                          std::numeric_limits<double>::infinity(),
+                          -std::numeric_limits<double>::infinity(), -1.0, 1.1e11}) {
+        const auto res = astrolabe::hal::validate_common_vsg_config(caps, make_wf(bad_fs), cfg, false);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().code, astrolabe::ErrorCode::InvalidArgument);
+    }
+    EXPECT_TRUE(astrolabe::hal::validate_common_vsg_config(caps, make_wf(0.0), cfg, false).has_value());
+    EXPECT_TRUE(astrolabe::hal::validate_common_vsg_config(caps, make_wf(160e6), cfg, false).has_value());
+    const auto uhd_over = astrolabe::hal::validate_common_vsg_config(caps, make_wf(160e6), cfg, true);
+    ASSERT_FALSE(uhd_over.has_value());
+    EXPECT_EQ(uhd_over.error().code, astrolabe::ErrorCode::HardwareCapabilityExceeded);
+
+    // Non-finite TX IQ samples must be rejected before scaling or DAC streaming.
+    for (float bad_iq : {std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity()}) {
+        auto wf_bad = make_wf(20e6);
+        wf_bad->samples[17] = {bad_iq, 0.0f};
+        const auto iq_res = astrolabe::hal::validate_common_vsg_config(caps, wf_bad, cfg, true);
+        ASSERT_FALSE(iq_res.has_value());
+        EXPECT_EQ(iq_res.error().code, astrolabe::ErrorCode::InvalidArgument);
+    }
+}
+
+TEST(DspAndCalTablesTest, SimdPowerOverflowFallbackAndBurstBounds) {
+    // 1. SIMD float32 chunk-sum overflow must fall back to scalar double accumulation.
+    const std::vector<astrolabe::ComplexF> huge_iq(64, {1e19f, 0.0f});
+    const auto p_simd = astrolabe::dsp::compute_power_stats_mw(huge_iq);
+    const auto p_scal = astrolabe::dsp::compute_power_stats_mw_scalar(huge_iq);
+    EXPECT_TRUE(std::isfinite(p_simd.mean_mw) && std::isfinite(p_simd.peak_mw));
+    EXPECT_NEAR(p_simd.mean_mw, p_scal.mean_mw, p_scal.mean_mw * 1e-5);
+    EXPECT_NEAR(p_simd.peak_mw, p_scal.peak_mw, p_scal.peak_mw * 1e-5);
+
+    const std::vector<astrolabe::ComplexF> huge_iq2(32, {1e18f, 1e18f});
+    const auto p2_simd = astrolabe::dsp::compute_power_stats_mw(huge_iq2);
+    const auto p2_scal = astrolabe::dsp::compute_power_stats_mw_scalar(huge_iq2);
+    EXPECT_TRUE(std::isfinite(p2_simd.mean_mw) && std::isfinite(p2_simd.peak_mw));
+    EXPECT_NEAR(p2_simd.mean_mw, p2_scal.mean_mw, p2_scal.mean_mw * 1e-5);
+
+    // 2. detect_power_burst must sanitize NaN rel_threshold and avoid post_margin wraparound.
+    std::vector<astrolabe::ComplexF> burst(128, {0.0f, 0.0f});
+    for (std::size_t i = 40; i < 80; ++i) burst[i] = {1.0f, 0.0f};
+    for (std::size_t pm : {std::numeric_limits<std::size_t>::max() - 4,
+                           std::numeric_limits<std::size_t>::max() - 60}) {
+        const auto b_ovf = astrolabe::dsp::detect_power_burst(
+            burst, 8, std::numeric_limits<double>::quiet_NaN(), 0, pm);
+        EXPECT_EQ(b_ovf.start, 33u);
+        EXPECT_EQ(b_ovf.start + b_ovf.count, burst.size());
+    }
+
+    // 3. LinearHardwareCalibrator must filter NaN fixture rows before sorting.
+    const astrolabe::hal::LinearHardwareCalibrator cal("virtual", "virtual:x410");
+    const std::vector<astrolabe::FixturePathLossPoint> dirty_losses = {
+        {"PORT1", "DEFAULT", std::numeric_limits<double>::quiet_NaN(), 2.0},
+        {"PORT1", "DEFAULT", 2.4e9, 4.5},
+        {"PORT1", "DEFAULT", 5.0e9, std::numeric_limits<double>::quiet_NaN()},
+    };
+    const auto snap = cal.make_default_snapshot(dirty_losses, "DEFAULT");
+    ASSERT_NE(snap, nullptr);
+    EXPECT_NEAR(snap->lookup_port_fixture_loss_db(2.4e9, "PORT1", "DEFAULT"), 4.5, 1e-9);
+}
+
+TEST(DspAndCalTablesTest, FixtureDupParityOddStitchAndParamRuleQuery) {
+    // 3. interpolate_port_fixture_loss_db must match IndexedFixtureLossTable last-wins on duplicates.
+    const std::vector<astrolabe::FixturePathLossPoint> dups = {
+        {"PORT1", "DEFAULT", 2.0e9, 1.0}, {"PORT1", "DEFAULT", 2.0e9, 3.0},
+        {"PORT1", "DEFAULT", 4.0e9, 2.0}, {"PORT1", "DEFAULT", 4.0e9, 5.0},
+    };
+    const astrolabe::IndexedFixtureLossTable idx(dups);
+    for (double f : {1.5e9, 2.0e9, 3.0e9, 4.0e9, 5.0e9}) {
+        EXPECT_NEAR(astrolabe::interpolate_port_fixture_loss_db(dups, f, "PORT1", "DEFAULT"),
+                    idx.lookup_port_db(f, "PORT1", "DEFAULT"), 1e-9);
+    }
+
+    // 4. Odd fft_size spectrum stitching aligns bin 0 at center - (fft_size / 2) * df.
+    astrolabe::dsp::SpectrumSegmentPlan plan;
+    plan.center_freq_hz = 1.0e9;
+    plan.total_span_hz = 4.0e6;
+    plan.start_freq_hz = 1.0e9 - 2.0e6;
+    plan.bin_spacing_hz = 100e3;
+    plan.rbw_hz = 150e3;
+    plan.fft_size = 101;
+    plan.segments.push_back({1.0e9, 10.1e6, 1.0e9 - 2.0e6, 1.0e9 + 2.0e6, false});
+    astrolabe::dsp::SegmentPsd spsd{1.0e9, 10.1e6, 100e3, 150e3, std::vector<float>(101, -90.0f)};
+    spsd.power_dbm[50] = -10.0f; // exact DC bin for odd 101-pt fftshift
+    const auto stitched = astrolabe::dsp::SegmentedSpectrumStitcher::stitch(plan, {spsd});
+    ASSERT_TRUE(stitched.has_value());
+    const std::size_t dc_idx = static_cast<std::size_t>(
+        std::llround((1.0e9 - stitched->start_freq_hz) / stitched->bin_spacing_hz));
+    ASSERT_LT(dc_idx, stitched->power_dbm.size());
+    EXPECT_NEAR(stitched->power_dbm[dc_idx], -10.0f, 1e-4f);
+
+    // 5. apply_scpi_param_rules query prioritizes explicit key over cc0. alias & normalizes case.
+    const std::array<astrolabe::ScpiParamRule, 1> rules{{{"BW", " BW ", "", "5"}}};
+    const std::vector<std::string> sub{"BW"};
+    std::optional<std::string> qout;
+    astrolabe::ParameterMap pm = {{"bw", "10"}, {"cc0.bw", "20"}};
+    ASSERT_TRUE(astrolabe::apply_scpi_param_rules(rules, sub, {}, true, pm, qout).value_or(false));
+    EXPECT_EQ(qout, std::optional<std::string>("10"));
+    astrolabe::ParameterMap pm_cc0 = {{"cc0.bw", "20"}};
+    qout.reset();
+    ASSERT_TRUE(astrolabe::apply_scpi_param_rules(rules, sub, {}, true, pm_cc0, qout).value_or(false));
+    EXPECT_EQ(qout, std::optional<std::string>("20"));
 }
 
 } // namespace

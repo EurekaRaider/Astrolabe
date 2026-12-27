@@ -148,7 +148,8 @@ double prepare_welch_frame(std::span<const ComplexF> calibrated_iq,
     for (std::size_t s = 0; s < segments.size(); ++s) {
         max_keep_end_hz = std::max(max_keep_end_hz, plan.segments[s].keep_end_freq_hz);
         const auto& psd = segments[s];
-        const double seg_start_hz = psd.center_freq_hz - 0.5 * psd.sample_rate_hz;
+        const double seg_start_hz =
+            psd.center_freq_hz - static_cast<double>(psd.power_dbm.size() / 2) * psd.bin_spacing_hz;
         const double seg_max_hz =
             seg_start_hz + static_cast<double>(psd.power_dbm.size() - 1) * psd.bin_spacing_hz;
         max_psd_freq_hz = std::max(max_psd_freq_hz, seg_max_hz);
@@ -189,8 +190,9 @@ double prepare_welch_frame(std::span<const ComplexF> calibrated_iq,
     const auto b_lo = static_cast<std::size_t>(std::max(0.0, b_lo_f));
     const auto b_hi =
         static_cast<std::size_t>(std::min(static_cast<double>(total_bins - 1), b_hi_f));
-    const double seg_start_freq_hz = psd.center_freq_hz - 0.5 * psd.sample_rate_hz;
     const std::size_t seg_n = psd.power_dbm.size();
+    const double seg_start_freq_hz =
+        psd.center_freq_hz - static_cast<double>(seg_n / 2) * psd.bin_spacing_hz;
 
     for (std::size_t b = b_lo; b <= b_hi; ++b) {
         const double f_hz = trace.start_freq_hz + static_cast<double>(b) * df_hz;
@@ -242,9 +244,14 @@ void build_segment_specs(SpectrumSegmentPlan& plan,
         const double keep_hi_hz = (i + 1 == num_segments) ? (plan.start_freq_hz + grid_span_hz)
                                                           : (keep_lo_hz + slice_bw_hz);
         const double raw_center_hz = 0.5 * (keep_lo_hz + keep_hi_hz);
-        const double snapped_offset_hz =
-            std::round((raw_center_hz - plan.center_freq_hz) / df_hz) * df_hz;
-        const double seg_center_hz = plan.center_freq_hz + snapped_offset_hz;
+        // Even-N FFT bins span [-N/2, N/2 - 1] * df_hz (midpoint at -0.5 * df_hz); shift
+        // multi-segment centers by +0.5 * df_hz before snapping so upper bins stay covered.
+        const double seg_center_hz =
+            (num_segments == 1)
+                ? plan.center_freq_hz
+                : (plan.center_freq_hz +
+                   std::round((raw_center_hz + 0.5 * df_hz - plan.center_freq_hz) / df_hz) *
+                       df_hz);
         plan.segments.push_back(SegmentSpec{
             .center_freq_hz = seg_center_hz,
             .sample_rate_hz = desired_fs_hz,
@@ -263,17 +270,20 @@ Result<SpectrumSegmentPlan> SegmentedSpectrumStitcher::plan_segments(
     double total_span_hz,
     double hw_usable_flat_bw_hz,
     double hw_max_sample_rate_hz,
-    double target_rbw_hz) {
+    double target_rbw_hz,
+    bool lock_sample_rate) {
     if (!validate_planner_inputs(center_freq_hz, total_span_hz, hw_usable_flat_bw_hz,
                                  hw_max_sample_rate_hz, target_rbw_hz)) {
         return make_error(ErrorCode::InvalidArgument,
                           "Invalid span/bandwidth parameters for spectrum stitching");
     }
 
-    const double desired_fs_hz = std::min(
-        hw_max_sample_rate_hz,
-        std::max(hw_usable_flat_bw_hz * 1.25,
-                 std::min(total_span_hz * 1.25, hw_max_sample_rate_hz)));
+    const double desired_fs_hz =
+        lock_sample_rate
+            ? hw_max_sample_rate_hz
+            : std::min(hw_max_sample_rate_hz,
+                       std::max(hw_usable_flat_bw_hz * 1.25,
+                                std::min(total_span_hz * 1.25, hw_max_sample_rate_hz)));
     const double ideal_n = 1.5 * desired_fs_hz / target_rbw_hz;
     const auto clamped_n = static_cast<std::size_t>(std::clamp(ideal_n, 256.0, 32768.0));
     const std::size_t fft_size = std::bit_ceil(clamped_n);
