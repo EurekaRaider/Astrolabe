@@ -24,6 +24,8 @@
 
 namespace astrolabe::hal {
 
+using detail::UhdRfDeviceImpl;
+
 namespace {
 
 [[nodiscard]] Result<void> validate_uhd_tx_request(
@@ -110,8 +112,36 @@ struct ConfiguredUhdTxStream {
     double analog_tx_bw_hz{0.0};
 };
 
+struct UhdTxRunnerTiming {
+    double tuned_freq_hz{0.0};
+    double req_sample_rate_hz{0.0};
+    double actual_sample_rate_hz{0.0};
+    double est_analog_bw_hz{0.0};
+    double actual_analog_bw_hz{0.0};
+    bool has_start_time{false};
+    uhd::time_spec_t start_time{};
+};
+
+[[nodiscard]] Result<void> stamp_uhd_mimo_tx_start_time(UhdRfDeviceImpl& impl,
+                                                        std::size_t num_tx_chs,
+                                                        UhdTxRunnerTiming& timing) {
+    if (num_tx_chs <= 1) {
+        return {};
+    }
+    try {
+        // Stamp timed MIMO SOB after CPU resampling/prescaling so FPGA never drops late bursts.
+        std::lock_guard<std::mutex> lock(impl.hw_mu);
+        timing.has_start_time = true;
+        timing.start_time = impl.usrp->get_time_now() + uhd::time_spec_t(0.05);
+        return {};
+    } catch (const std::exception& ex) {
+        return make_error(ErrorCode::HardwareIoError,
+                          std::string("Failed to read UHD device time for MIMO TX: ") + ex.what());
+    }
+}
+
 [[nodiscard]] Result<ConfiguredUhdTxStream> configure_uhd_tx_hardware(
-    UhdRfDevice::Impl& impl,
+    UhdRfDeviceImpl& impl,
     const IdealBasebandWaveform& waveform,
     const std::vector<std::size_t>& tx_chs,
     const detail::UhdTxGainPlan& plan,
@@ -183,6 +213,7 @@ struct ConfiguredUhdTxStream {
             break;
         }
         md.start_of_burst = false;
+        md.has_time_spec = false;
         offset += sent;
     }
     return true;
@@ -193,12 +224,16 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
                             const std::vector<ComplexF>& scaled_tx,
                             std::size_t num_tx_chs,
                             std::size_t samps_per_ch,
-                            std::uint64_t repeat_count) noexcept {
+                            std::uint64_t repeat_count,
+                            bool has_start_time,
+                            uhd::time_spec_t start_time) noexcept {
     try {
         std::vector<const void*> ch_ptrs(num_tx_chs);
         uhd::tx_metadata_t md;
         md.start_of_burst = true;
         md.end_of_burst = false;
+        md.has_time_spec = has_start_time;
+        md.time_spec = start_time;
 
         std::uint64_t loops = 0;
         while (active.load(std::memory_order_acquire)) {
@@ -214,6 +249,7 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
             ch_ptrs[c] = static_cast<const void*>(scaled_tx.data() + c * samps_per_ch);
         }
         md.start_of_burst = false;
+        md.has_time_spec = false;
         md.end_of_burst = true;
         (void)tx_stream->send(ch_ptrs, 0, md, 0.1);
     } catch (const std::exception& ex) {
@@ -224,22 +260,22 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
     active.store(false, std::memory_order_release);
 }
 
-[[nodiscard]] Result<void> spawn_uhd_tx_runner(UhdRfDevice::Impl& impl,
+[[nodiscard]] Result<void> spawn_uhd_tx_runner(UhdRfDeviceImpl& impl,
                                                const std::vector<std::size_t>& tx_chs,
                                                const std::vector<std::uint64_t>& start_epochs,
-                                               double tuned_tx_freq_hz,
-                                               double req_sample_rate_hz,
-                                               double est_analog_bw_hz,
+                                               const UhdTxRunnerTiming& timing,
                                                uhd::tx_streamer::sptr tx_stream,
                                                std::vector<ComplexF> scaled_tx,
                                                std::size_t eff_samps_per_ch,
                                                std::uint64_t repeat_count) {
     try {
-        auto runner = std::make_unique<UhdRfDevice::Impl::TxRunner>();
+        auto runner = std::make_unique<UhdRfDeviceImpl::TxRunner>();
         runner->channels = tx_chs;
-        runner->tuned_freq_hz = tuned_tx_freq_hz;
-        runner->sample_rate_hz = req_sample_rate_hz;
-        runner->analog_bw_hz = est_analog_bw_hz;
+        runner->tuned_freq_hz = timing.tuned_freq_hz;
+        runner->req_sample_rate_hz = timing.req_sample_rate_hz;
+        runner->actual_sample_rate_hz = timing.actual_sample_rate_hz;
+        runner->est_analog_bw_hz = timing.est_analog_bw_hz;
+        runner->actual_analog_bw_hz = timing.actual_analog_bw_hz;
         runner->active.store(true, std::memory_order_release);
         auto* runner_raw = runner.get();
 
@@ -253,10 +289,11 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
         impl.tx_runners.reserve(impl.tx_runners.size() + 1);
         runner->worker = std::thread([runner_raw, tx_stream = std::move(tx_stream),
                                       scaled_tx = std::move(scaled_tx),
-                                      num_tx_chs = tx_chs.size(), eff_samps_per_ch,
-                                      repeat_count]() {
+                                      num_tx_chs = tx_chs.size(), eff_samps_per_ch, repeat_count,
+                                      has_start_time = timing.has_start_time,
+                                      start_time = timing.start_time]() {
             run_uhd_tx_stream_loop(runner_raw->active, tx_stream, scaled_tx, num_tx_chs,
-                                   eff_samps_per_ch, repeat_count);
+                                   eff_samps_per_ch, repeat_count, has_start_time, start_time);
         });
         impl.tx_runners.push_back(std::move(runner));
         return {};
@@ -323,16 +360,21 @@ Result<void> UhdRfDevice::start_tx_waveform_shared(
     const std::size_t eff_samps_per_ch = eff_wf_res->samples.size() / wf_ch;
     auto scaled_tx =
         prescale_tx_buffer(*eff_wf_res, wf_ch, eff_samps_per_ch, ch_dig_scale, plan_res->ch_tx_iq);
-    return spawn_uhd_tx_runner(*impl_, tx_chs, *epochs_res, tuned_tx_freq_hz,
-                               hw_res->actual_tx_rate_hz, hw_res->analog_tx_bw_hz,
-                               std::move(hw_res->stream), std::move(scaled_tx), eff_samps_per_ch,
-                               cfg.repeat_count);
+    UhdTxRunnerTiming timing{
+        tuned_tx_freq_hz, waveform->sample_rate_hz, hw_res->actual_tx_rate_hz,
+        est_analog_bw_hz, hw_res->analog_tx_bw_hz, false, uhd::time_spec_t{},
+    };
+    if (auto st = stamp_uhd_mimo_tx_start_time(*impl_, tx_chs.size(), timing); !st) {
+        return std::unexpected(st.error());
+    }
+    return spawn_uhd_tx_runner(*impl_, tx_chs, *epochs_res, timing, std::move(hw_res->stream),
+                               std::move(scaled_tx), eff_samps_per_ch, cfg.repeat_count);
 }
 
 Result<void> UhdRfDevice::stop_tx() { return stop_tx_channels({}); }
 
 Result<void> UhdRfDevice::stop_tx_channels(std::span<const std::size_t> channels) {
-    std::vector<std::unique_ptr<Impl::TxRunner>> to_stop;
+    std::vector<std::unique_ptr<UhdRfDeviceImpl::TxRunner>> to_stop;
     {
         std::lock_guard<std::mutex> ctrl_lock(impl_->tx_ctrl_mu);
         if (channels.empty()) {
@@ -370,7 +412,7 @@ bool UhdRfDevice::is_tx_active_on_channels(
     std::lock_guard<std::mutex> ctrl_lock(impl_->tx_ctrl_mu);
     for (const auto& r : impl_->tx_runners) {
         if (r->active.load(std::memory_order_acquire) &&
-            Impl::channels_overlap(r->channels, channels)) {
+            UhdRfDeviceImpl::channels_overlap(r->channels, channels)) {
             return true;
         }
     }

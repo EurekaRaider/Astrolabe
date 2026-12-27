@@ -104,6 +104,25 @@ Result<std::string> LinearHardwareCalibrator::serialize_payload() const {
     return serialize_linear_iq_cal_state(staged_);
 }
 
+namespace {
+
+void populate_finite_sorted_fixture_losses(LinearCalibrationSnapshot& snap,
+                                           const std::vector<FixturePathLossPoint>& raw_losses) {
+    snap.fixture_losses.clear();
+    snap.fixture_losses.reserve(raw_losses.size());
+    for (const auto& pt : raw_losses) {
+        // Filter non-finite rows before std::stable_sort to guarantee strict weak ordering.
+        if (std::isfinite(pt.freq_hz) && std::isfinite(pt.loss_db)) {
+            snap.fixture_losses.push_back(pt);
+        }
+    }
+    std::stable_sort(snap.fixture_losses.begin(), snap.fixture_losses.end(),
+                     [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    snap.fixture_loss_index.build(snap.fixture_losses);
+}
+
+} // namespace
+
 Result<std::unique_ptr<const ICalibrationSnapshot>> LinearHardwareCalibrator::compile_snapshot(
     std::uint64_t version,
     const std::string& payload_blob,
@@ -117,10 +136,7 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> LinearHardwareCalibrator::co
     snap->backend = backend_type_;
     snap->model = model_type_;
     snap->fixture_id = active_fixture.empty() ? "DEFAULT" : active_fixture;
-    snap->fixture_losses = fixture_losses;
-    std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
-              [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
-    snap->fixture_loss_index.build(snap->fixture_losses);
+    populate_finite_sorted_fixture_losses(*snap, fixture_losses);
 
     snap->freq_ppm = parsed->freq_ppm;
     snap->rx_dc_offset = parsed->rx_dc_offset;
@@ -137,8 +153,8 @@ Result<std::unique_ptr<const ICalibrationSnapshot>> LinearHardwareCalibrator::co
     snap->tx_gain_ceilings = std::move(parsed->tx_gain_ceilings);
     snap->rx_index = IndexedCalTable2D::build(snap->rx_power_table);
     snap->tx_index = IndexedCalTable2D::build(snap->tx_power_table);
-    snap->rx_ceiling_index = IndexedGainCeilingTable::build(snap->rx_gain_ceilings);
-    snap->tx_ceiling_index = IndexedGainCeilingTable::build(snap->tx_gain_ceilings);
+    snap->rx_ceiling_index = IndexedGainCeilingTable::build(snap->rx_gain_ceilings, &snap->rx_index);
+    snap->tx_ceiling_index = IndexedGainCeilingTable::build(snap->tx_gain_ceilings, &snap->tx_index);
     compute_iq_compensation_matrix(snap->rx_iq_phase, snap->rx_iq_gain, snap->iq_m10, snap->iq_m11);
     return std::unique_ptr<const ICalibrationSnapshot>(std::move(snap));
 }
@@ -151,10 +167,7 @@ std::unique_ptr<const ICalibrationSnapshot> LinearHardwareCalibrator::make_defau
     snap->backend = backend_type_;
     snap->model = model_type_;
     snap->fixture_id = active_fixture.empty() ? "DEFAULT" : active_fixture;
-    snap->fixture_losses = fixture_losses;
-    std::sort(snap->fixture_losses.begin(), snap->fixture_losses.end(),
-              [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
-    snap->fixture_loss_index.build(snap->fixture_losses);
+    populate_finite_sorted_fixture_losses(*snap, fixture_losses);
     return snap;
 }
 
@@ -223,14 +236,15 @@ Result<void> validate_common_vsa_config(const HardwareCapabilities& caps, const 
         return make_error(ErrorCode::HardwareCapabilityExceeded,
                           "Requested center frequency outside " + caps.model_name + " range");
     }
-    if (cfg.bandwidth_hz <= 0.0 || cfg.bandwidth_hz > caps.max_instantaneous_bw_hz) {
+    if (cfg.bandwidth_hz < 1.0 || cfg.bandwidth_hz > caps.max_instantaneous_bw_hz) {
         return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested single-shot bandwidth exceeds " + caps.model_name +
-                              " instantaneous limit");
+                          "Requested single-shot bandwidth outside " + caps.model_name +
+                              " range (min 1 Hz)");
     }
-    if (cfg.sample_rate_hz <= 0.0 || cfg.sample_rate_hz > caps.max_sample_rate_hz) {
+    if (cfg.sample_rate_hz < 1.0e3 || cfg.sample_rate_hz > caps.max_sample_rate_hz) {
         return make_error(ErrorCode::HardwareCapabilityExceeded,
-                          "Requested sample rate exceeds " + caps.model_name + " limit");
+                          "Requested sample rate outside " + caps.model_name +
+                              " range (min 1 kHz)");
     }
     if (cfg.capture_time_s <= 0.0 || cfg.capture_time_s > 1.0 ||
         (cfg.sample_rate_hz * cfg.capture_time_s) > 67108864.0) {
@@ -260,8 +274,17 @@ Result<void> validate_common_vsg_config(
         (wf->samples.size() % wf->num_channels != 0)) {
         return make_error(ErrorCode::InvalidArgument, "Null, empty, or misaligned TX waveform");
     }
-    if (check_sample_rate && (!std::isfinite(wf->sample_rate_hz) || wf->sample_rate_hz <= 0.0 ||
-                              wf->sample_rate_hz > caps.max_sample_rate_hz)) {
+    if (!dsp::all_finite_iq(wf->samples)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "TX waveform contains non-finite (NaN/Inf) IQ samples");
+    }
+    if (!std::isfinite(wf->sample_rate_hz) || wf->sample_rate_hz < 0.0 ||
+        wf->sample_rate_hz > 1e11) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "TX waveform sample_rate_hz must be finite and within [0, 1e11] Hz");
+    }
+    if (check_sample_rate &&
+        (wf->sample_rate_hz <= 0.0 || wf->sample_rate_hz > caps.max_sample_rate_hz)) {
         return make_error(ErrorCode::HardwareCapabilityExceeded,
                           "TX waveform sample rate outside " + caps.model_name + " limit");
     }

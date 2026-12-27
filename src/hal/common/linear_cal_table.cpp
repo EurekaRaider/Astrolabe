@@ -96,6 +96,36 @@ struct FreqBracket {
     return v0 + br.t * (v1 - v0);
 }
 
+[[nodiscard]] std::vector<IndexedGainCeilingTable::Entry> build_channel_ceiling_entries(
+    std::size_t ch,
+    const std::vector<CalGainCeiling>& sorted_ceilings,
+    const IndexedCalTable2D* cal_index) {
+    std::vector<IndexedGainCeilingTable::Entry> pts;
+    for (const auto& c : sorted_ceilings) {
+        if (c.channel != ch) continue;
+        if (!pts.empty() && std::abs(c.freq_hz - pts.back().freq_hz) <= kFreqColTolHz) {
+            pts.back().max_linear_gain_db = c.max_linear_gain_db;
+        } else {
+            pts.push_back(IndexedGainCeilingTable::Entry{c.freq_hz, c.max_linear_gain_db});
+        }
+    }
+    if (!cal_index) return pts;
+    const auto cd_it = std::find_if(cal_index->channels.begin(), cal_index->channels.end(),
+                                    [ch](const auto& cd) { return cd.channel == ch; });
+    if (cd_it == cal_index->channels.end()) return pts;
+    const std::size_t sat_count = pts.size();
+    pts.reserve(sat_count + cd_it->cols.size());
+    for (const auto& col : cd_it->cols) {
+        const bool has_ceil =
+            std::any_of(pts.begin(), pts.begin() + static_cast<std::ptrdiff_t>(sat_count),
+                        [&](const auto& e) { return std::abs(e.freq_hz - col.freq_hz) <= kFreqColTolHz; });
+        if (!has_ceil) pts.push_back(IndexedGainCeilingTable::Entry{col.freq_hz, std::nullopt});
+    }
+    std::sort(pts.begin(), pts.end(),
+              [](const auto& a, const auto& b) { return a.freq_hz < b.freq_hz; });
+    return pts;
+}
+
 } // namespace
 
 void upsert_channel_iq_dc(std::vector<ChannelIqDc>& vec, const ChannelIqDc& entry) {
@@ -226,9 +256,6 @@ IndexedCalTable2D IndexedCalTable2D::build(const std::vector<CalPoint2D>& table)
         }
         idx.channels.push_back(ChannelData{ch, build_columns(std::move(ch_pts))});
     }
-    if (!idx.channels.empty()) {
-        idx.all_fallback_cols = idx.channels.front().cols;
-    }
     return idx;
 }
 
@@ -260,10 +287,7 @@ const std::vector<IndexedCalTable2D::FreqColumn>* IndexedCalTable2D::select_colu
             if (c.channel == 0 && !c.cols.empty()) return &c.cols;
         }
     }
-    if (!channels.empty() && !channels.front().cols.empty()) {
-        return &channels.front().cols;
-    }
-    return all_fallback_cols.empty() ? nullptr : &all_fallback_cols;
+    return nullptr;
 }
 
 double IndexedCalTable2D::interpolate(double freq_hz,
@@ -307,27 +331,33 @@ double IndexedCalTable2D::resolve_tx_gain_offset(double freq_hz,
     return eval_bracket_at_gain(br, 0.5 * (lo_db + hi_db));
 }
 
-IndexedGainCeilingTable IndexedGainCeilingTable::build(const std::vector<CalGainCeiling>& vec) {
+IndexedGainCeilingTable IndexedGainCeilingTable::build(const std::vector<CalGainCeiling>& vec,
+                                                       const IndexedCalTable2D* cal_index) {
     IndexedGainCeilingTable idx;
     if (vec.empty()) return idx;
     std::vector<CalGainCeiling> sorted = vec;
-    std::sort(sorted.begin(), sorted.end(), [](const CalGainCeiling& a, const CalGainCeiling& b) {
-        if (a.channel != b.channel) return a.channel < b.channel;
-        return a.freq_hz < b.freq_hz;
-    });
-    std::size_t i = 0;
-    while (i < sorted.size()) {
-        const std::size_t ch = sorted[i].channel;
-        std::vector<CalGainCeiling> pts;
-        while (i < sorted.size() && sorted[i].channel == ch) {
-            pts.push_back(sorted[i++]);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [](const CalGainCeiling& a, const CalGainCeiling& b) {
+                         if (a.channel != b.channel) return a.channel < b.channel;
+                         return a.freq_hz < b.freq_hz;
+                     });
+    std::vector<std::size_t> ch_ids;
+    for (const auto& c : sorted) ch_ids.push_back(c.channel);
+    if (cal_index) {
+        for (const auto& cd : cal_index->channels) {
+            if (!cd.cols.empty()) ch_ids.push_back(cd.channel);
         }
-        idx.channels.push_back(ChannelCeilings{ch, std::move(pts)});
+    }
+    std::sort(ch_ids.begin(), ch_ids.end());
+    ch_ids.erase(std::unique(ch_ids.begin(), ch_ids.end()), ch_ids.end());
+    for (std::size_t ch : ch_ids) {
+        auto pts = build_channel_ceiling_entries(ch, sorted, cal_index);
+        if (!pts.empty()) idx.channels.push_back(ChannelCeilings{ch, std::move(pts)});
     }
     return idx;
 }
 
-const std::vector<CalGainCeiling>* IndexedGainCeilingTable::select_points(
+const std::vector<IndexedGainCeilingTable::Entry>* IndexedGainCeilingTable::select_points(
     std::size_t channel) const noexcept {
     for (const auto& c : channels) {
         if (c.channel == channel && !c.pts.empty()) return &c.pts;
@@ -350,15 +380,19 @@ std::optional<double> IndexedGainCeilingTable::lookup(double freq_hz,
 
     const auto it = std::lower_bound(
         pts->begin(), pts->end(), freq_hz,
-        [](const CalGainCeiling& p, double f) { return p.freq_hz < f; });
+        [](const Entry& p, double f) { return p.freq_hz < f; });
     if (it == pts->begin()) return it->max_linear_gain_db;
     if (it == pts->end()) return pts->back().max_linear_gain_db;
     const auto& p1 = *it;
     const auto& p0 = *(it - 1);
+    if (!p0.max_linear_gain_db || !p1.max_linear_gain_db) {
+        const bool p0_closer = (freq_hz - p0.freq_hz) <= (p1.freq_hz - freq_hz);
+        return p0_closer ? p0.max_linear_gain_db : p1.max_linear_gain_db;
+    }
     const double span_hz = p1.freq_hz - p0.freq_hz;
-    if (span_hz <= 0.0) return p0.max_linear_gain_db;
+    if (span_hz <= 0.0) return *p0.max_linear_gain_db;
     const double t = (freq_hz - p0.freq_hz) / span_hz;
-    return p0.max_linear_gain_db + t * (p1.max_linear_gain_db - p0.max_linear_gain_db);
+    return *p0.max_linear_gain_db + t * (*p1.max_linear_gain_db - *p0.max_linear_gain_db);
 }
 
 std::optional<double> lookup_linear_max_gain_db(const std::vector<CalGainCeiling>& vec,

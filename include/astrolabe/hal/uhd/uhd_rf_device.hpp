@@ -2,10 +2,19 @@
 
 #include <astrolabe/hal/rf_device.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace astrolabe::hal {
+
+namespace detail {
+struct UhdRfDeviceImpl;
+} // namespace detail
 
 // Optional Ettus UHD hardware backend (compiled ONLY when ASTROLABE_ENABLE_UHD=ON).
 // Keeps physical SDR driver calls strictly behind the IRfDevice baseband contract.
@@ -56,9 +65,8 @@ public:
         std::span<const std::size_t> channels) const noexcept override;
 
 private:
-    struct Impl;
-    explicit UhdRfDevice(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> impl_;
+    explicit UhdRfDevice(std::unique_ptr<detail::UhdRfDeviceImpl> impl);
+    std::unique_ptr<detail::UhdRfDeviceImpl> impl_;
 };
 
 } // namespace astrolabe::hal

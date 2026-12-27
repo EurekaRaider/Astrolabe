@@ -243,8 +243,16 @@ void mix_tx_downsampled(std::span<ComplexF> out,
                         double rx_fs_hz,
                         ComplexF h_scaled,
                         const TxModulatorParams& mod) noexcept {
+    if (out.empty() || !(tx_fs_hz > 0.0) || !(rx_fs_hz > 0.0) || !std::isfinite(tx_fs_hz) ||
+        !std::isfinite(rx_fs_hz)) {
+        return;
+    }
     const auto& proto = downsample_polyphase_table();
     const double rate_ratio = tx_fs_hz / rx_fs_hz;
+    if (!std::isfinite(rate_ratio) || rate_ratio <= 0.0 || rate_ratio >= 1.0e12 ||
+        static_cast<double>(out.size()) * rate_ratio >= 1.0e15) {
+        return;
+    }
     const double min_fc =
         static_cast<double>(kDownProtoCrossings) / (2.0 * static_cast<double>(kMaxDownHalfTaps));
     const double two_fc = 2.0 * std::clamp(0.42 * rx_fs_hz / tx_fs_hz, min_fc, 0.45);
@@ -285,7 +293,8 @@ std::uint64_t compute_required_tx_samples(std::size_t n_samp,
     }
     const double req = std::ceil(static_cast<double>(n_samp) * (tx_fs_hz / rx_fs_hz));
     if (!std::isfinite(req) || req <= 1.0) return 1;
-    return static_cast<std::uint64_t>(req);
+    // Cap below UINT64_MAX so uint64_t conversion and repeat-rounding additions cannot overflow.
+    return static_cast<std::uint64_t>(std::min(req, 1.0e18));
 }
 
 std::uint64_t compute_max_tx_samples(const VsgConfig& tx_cfg,

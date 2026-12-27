@@ -44,12 +44,11 @@ struct IndexedCalTable2D {
     };
 
     std::vector<ChannelData> channels;
-    std::vector<FreqColumn> all_fallback_cols;
 
     [[nodiscard]] static std::vector<FreqColumn> build_columns(std::vector<CalPoint2D> pts);
     [[nodiscard]] static IndexedCalTable2D build(const std::vector<CalPoint2D>& table);
 
-    [[nodiscard]] bool empty() const noexcept { return channels.empty() && all_fallback_cols.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return channels.empty(); }
 
     [[nodiscard]] static double interp_gain_in_col(const std::vector<CalPoint2D>& pts,
                                                    double g_db) noexcept;
@@ -65,16 +64,23 @@ struct IndexedCalTable2D {
 };
 
 struct IndexedGainCeilingTable {
+    struct Entry {
+        double freq_hz{0.0};
+        // nullopt marks a calibrated frequency band with no saturation ceiling so distant
+        // saturated bands do not extrapolate across an unsaturated calibrated band.
+        std::optional<double> max_linear_gain_db;
+    };
     struct ChannelCeilings {
         std::size_t channel{0};
-        std::vector<CalGainCeiling> pts; // Sorted by freq_hz ascending
+        std::vector<Entry> pts; // Sorted by freq_hz ascending
     };
 
     std::vector<ChannelCeilings> channels;
 
-    [[nodiscard]] static IndexedGainCeilingTable build(const std::vector<CalGainCeiling>& vec);
-    [[nodiscard]] const std::vector<CalGainCeiling>* select_points(
-        std::size_t channel) const noexcept;
+    [[nodiscard]] static IndexedGainCeilingTable build(
+        const std::vector<CalGainCeiling>& vec,
+        const IndexedCalTable2D* cal_index = nullptr);
+    [[nodiscard]] const std::vector<Entry>* select_points(std::size_t channel) const noexcept;
     [[nodiscard]] std::optional<double> lookup(double freq_hz, std::size_t channel) const noexcept;
 };
 

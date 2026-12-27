@@ -18,6 +18,7 @@
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +28,7 @@ namespace astrolabe::hal {
 
 using detail::UhdCalibrationSnapshot;
 using detail::UhdHardwareCalibrator;
+using detail::UhdRfDeviceImpl;
 
 namespace {
 
@@ -72,31 +74,29 @@ void detect_raw_fc32_saturation(const HardwareCapabilities& caps,
     burst.meta.adc_full_scale_dbm = min_adc_fs_dbm;
 }
 
-void invalidate_conflicting_rx_sibling_state(
-    std::vector<UhdRfDevice::Impl::TunedRxChannelState>& states,
-    std::size_t ch) noexcept {
+void invalidate_rx_sibling_if_diff(std::vector<UhdRfDeviceImpl::TunedRxChannelState>& states,
+                                   std::size_t ch,
+                                   double sibling_val,
+                                   double target_val) noexcept {
     const std::size_t sib = ch ^ 1u;
-    if (sib >= states.size() || !states[sib].valid) return;
-    const auto& st = states[ch];
-    const auto& s = states[sib];
-    if (std::abs(s.req_rate_hz - st.req_rate_hz) > 1e-3 ||
-        std::abs(s.center_freq_hz - st.center_freq_hz) > 1e-3 ||
-        std::abs(s.lo_offset_hz - st.lo_offset_hz) > 1e-3 ||
-        std::abs(s.analog_bw_hz - st.analog_bw_hz) > 1e-3) {
+    if (sib < states.size() && states[sib].valid && std::abs(sibling_val - target_val) > 1e-3) {
         states[sib].valid = false;
     }
 }
 
 void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
                                    const HardwareCapabilities& caps,
-                                   std::vector<UhdRfDevice::Impl::TunedRxChannelState>& states,
+                                   std::vector<UhdRfDeviceImpl::TunedRxChannelState>& states,
                                    std::size_t ch,
                                    const VsaConfig& cfg,
                                    double req_rx_gain_db) {
     auto& st = states[ch];
+    const std::size_t sib = ch ^ 1u;
+    const bool has_sib = sib < states.size();
     const bool was_valid = st.valid;
     st.valid = false;
     if (!was_valid || std::abs(st.req_rate_hz - cfg.sample_rate_hz) > 1e-3) {
+        if (has_sib) invalidate_rx_sibling_if_diff(states, ch, states[sib].req_rate_hz, cfg.sample_rate_hz);
         usrp.set_rx_rate(cfg.sample_rate_hz, ch);
         st.req_rate_hz = cfg.sample_rate_hz;
         st.actual_rate_hz = usrp.get_rx_rate(ch);
@@ -108,11 +108,16 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
 
     if (!was_valid || std::abs(st.center_freq_hz - cfg.center_freq_hz) > 1e-3 ||
         std::abs(st.lo_offset_hz - rx_lo_off_hz) > 1e-3) {
+        if (has_sib) {
+            invalidate_rx_sibling_if_diff(states, ch, states[sib].center_freq_hz, cfg.center_freq_hz);
+            invalidate_rx_sibling_if_diff(states, ch, states[sib].lo_offset_hz, rx_lo_off_hz);
+        }
         usrp.set_rx_freq(uhd::tune_request_t(cfg.center_freq_hz, rx_lo_off_hz), ch);
         st.center_freq_hz = cfg.center_freq_hz;
         st.lo_offset_hz = rx_lo_off_hz;
     }
     if (!was_valid || std::abs(st.analog_bw_hz - analog_rx_bw_hz) > 1e-3) {
+        if (has_sib) invalidate_rx_sibling_if_diff(states, ch, states[sib].analog_bw_hz, analog_rx_bw_hz);
         usrp.set_rx_bandwidth(analog_rx_bw_hz, ch);
         st.analog_bw_hz = analog_rx_bw_hz;
     }
@@ -122,10 +127,9 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
         st.actual_gain_db = usrp.get_rx_gain(ch);
     }
     st.valid = true;
-    invalidate_conflicting_rx_sibling_state(states, ch);
 }
 
-[[nodiscard]] uhd::rx_streamer::sptr prepare_rx_burst_locked(UhdRfDevice::Impl& impl,
+[[nodiscard]] uhd::rx_streamer::sptr prepare_rx_burst_locked(UhdRfDeviceImpl& impl,
                                                              const VsaConfig& cfg,
                                                              double req_rx_gain_db,
                                                              std::size_t n_samp,
@@ -194,7 +198,7 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
 }
 
 [[nodiscard]] Result<CalibratedIqBurst> capture_raw_fc32_burst(const UhdRfDevice& dev,
-                                                               UhdRfDevice::Impl& impl,
+                                                               UhdRfDeviceImpl& impl,
                                                                const VsaConfig& cfg,
                                                                std::vector<float>& ch_fs_amp) {
     if (auto v = dev.validate_vsa_config(cfg); !v) {
@@ -241,7 +245,7 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
 
 } // namespace
 
-UhdRfDevice::UhdRfDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+UhdRfDevice::UhdRfDevice(std::unique_ptr<UhdRfDeviceImpl> impl) : impl_(std::move(impl)) {}
 
 UhdRfDevice::~UhdRfDevice() {
     (void)stop_tx();
@@ -252,14 +256,15 @@ UhdRfDevice::~UhdRfDevice() {
 
 Result<std::unique_ptr<UhdRfDevice>> UhdRfDevice::open(const std::string& uhd_args) {
     try {
-        auto impl = std::make_unique<Impl>();
+        auto impl = std::make_unique<UhdRfDeviceImpl>();
         impl->usrp = uhd::usrp::multi_usrp::make(uhd_args);
         if (auto ok = init_uhd_device_capabilities(*impl->usrp, impl->caps); !ok) {
             return std::unexpected(ok.error());
         }
         impl->ch_stop_epoch.assign(impl->caps.num_tx_channels, 0);
         impl->ch_stopping_count.assign(impl->caps.num_tx_channels, 0);
-        impl->rx_tuned_state.assign(impl->caps.num_rx_channels, Impl::TunedRxChannelState{});
+        impl->rx_tuned_state.assign(impl->caps.num_rx_channels,
+                                    UhdRfDeviceImpl::TunedRxChannelState{});
         impl->calibrator = std::make_unique<UhdHardwareCalibrator>(impl->caps.backend_type);
         impl->active_cal.publish(impl->calibrator->make_default_snapshot({}));
         return std::unique_ptr<UhdRfDevice>(new UhdRfDevice(std::move(impl)));
@@ -373,12 +378,12 @@ Result<CalibratedIqBurst> UhdRfDevice::capture_calibrated_burst(const VsaConfig&
     }
 
     // Fold raw fc32 -> sqrt(mW) scaling directly into apply_hal_rx_channel_cal (single memory pass).
-    // Allow +0.25 dB ceiling tolerance to absorb UHD step-attenuator quantization round-trip.
+    // Allow +0.55 dB ceiling tolerance to absorb 1.0 dB UHD step-attenuator quantization round-trip.
     double applied_loss_db = 0.0;
     burst.meta.channel_fixture_loss_db.assign(num_ch, 0.0);
     for (std::size_t c = 0; c < num_ch; ++c) {
         auto loss_res = apply_hal_rx_channel_cal(*this, burst, cfg, ucal, c, rx_gain_db, dphi_rad,
-                                                 /*ceiling_tol_db=*/0.25, ch_fs_amp[c]);
+                                                 /*ceiling_tol_db=*/0.55, ch_fs_amp[c]);
         if (!loss_res) {
             return std::unexpected(loss_res.error());
         }

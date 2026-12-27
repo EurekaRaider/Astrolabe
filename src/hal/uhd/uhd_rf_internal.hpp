@@ -133,12 +133,16 @@ inline void abort_and_drain_rx_stream(const uhd::rx_streamer::sptr& rx_stream,
     }
 }
 
-struct UhdRfDevice::Impl {
+namespace detail {
+
+struct UhdRfDeviceImpl {
     struct TxRunner {
         std::vector<std::size_t> channels;
         double tuned_freq_hz{0.0};
-        double sample_rate_hz{0.0};
-        double analog_bw_hz{0.0};
+        double req_sample_rate_hz{0.0};
+        double actual_sample_rate_hz{0.0};
+        double est_analog_bw_hz{0.0};
+        double actual_analog_bw_hz{0.0};
         std::atomic<bool> active{false};
         std::thread worker;
 
@@ -211,12 +215,17 @@ struct UhdRfDevice::Impl {
                 channels_overlap(r->channels, req_chs)) {
                 continue;
             }
+            const bool freq_ok = std::abs(tuned_freq_hz - r->tuned_freq_hz) <= 1.0;
+            const bool rate_ok = std::abs(req_rate_hz - r->req_sample_rate_hz) <= 1.0 ||
+                                 std::abs(req_rate_hz - r->actual_sample_rate_hz) <= 1.0;
+            const bool bw_ok = std::abs(analog_bw_hz - r->est_analog_bw_hz) <= 1.0 ||
+                               std::abs(analog_bw_hz - r->actual_analog_bw_hz) <= 1.0;
+            if (freq_ok && rate_ok && bw_ok) {
+                continue;
+            }
             for (std::size_t req_ch : req_chs) {
                 for (std::size_t act_ch : r->channels) {
-                    if ((req_ch / 2) == (act_ch / 2) &&
-                        (std::abs(tuned_freq_hz - r->tuned_freq_hz) > 1.0 ||
-                         std::abs(req_rate_hz - r->sample_rate_hz) > 1.0 ||
-                         std::abs(analog_bw_hz - r->analog_bw_hz) > 1.0)) {
+                    if ((req_ch / 2) == (act_ch / 2)) {
                         return make_error(
                             ErrorCode::HardwareCapabilityExceeded,
                             "Daughterboard TX bank conflict: channel " + std::to_string(req_ch) +
@@ -314,5 +323,7 @@ struct UhdRfDevice::Impl {
         }
     }
 };
+
+} // namespace detail
 
 } // namespace astrolabe::hal
