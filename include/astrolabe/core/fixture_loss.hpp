@@ -200,51 +200,26 @@ public:
 
     void build(std::span<const FixturePathLossPoint> losses) {
         curves_.clear();
+        merged_port_curves_.clear();
         for (const auto& pt : losses) {
             if (!std::isfinite(pt.freq_hz) || !std::isfinite(pt.loss_db)) continue;
-            auto it = std::find_if(curves_.begin(), curves_.end(), [&](const Curve& c) {
-                return c.fixture_id == pt.fixture_id && c.port_id == pt.port_id;
-            });
-            if (it == curves_.end()) {
-                curves_.push_back(Curve{pt.fixture_id, pt.port_id, {{pt.freq_hz, pt.loss_db}}});
-            } else {
-                it->points.emplace_back(pt.freq_hz, pt.loss_db);
-            }
+            append_curve_point(curves_, pt.fixture_id, pt.port_id, pt.freq_hz, pt.loss_db);
+            append_curve_point(merged_port_curves_, "", pt.port_id, pt.freq_hz, pt.loss_db);
         }
-        for (auto& c : curves_) {
-            std::stable_sort(c.points.begin(), c.points.end(),
-                             [](const auto& a, const auto& b) { return a.first < b.first; });
-            std::vector<std::pair<double, double>> dedup;
-            dedup.reserve(c.points.size());
-            for (const auto& pt : c.points) {
-                if (!dedup.empty() && dedup.back().first == pt.first) {
-                    dedup.back().second = pt.second; // Last-wins for duplicate frequencies
-                } else {
-                    dedup.push_back(pt);
-                }
-            }
-            c.points = std::move(dedup);
-        }
+        finalize_curves(curves_);
+        finalize_curves(merged_port_curves_);
     }
 
     [[nodiscard]] double lookup_port_db(double freq_hz,
                                         std::string_view port_id,
                                         std::string_view fixture_id) const noexcept {
-        if (curves_.empty() || !std::isfinite(freq_hz)) return 0.0;
+        const auto& pool = fixture_id.empty() ? merged_port_curves_ : curves_;
+        if (pool.empty() || !std::isfinite(freq_hz)) return 0.0;
         auto eval_port = [&](std::string_view target) noexcept -> std::optional<double> {
-            for (const auto& c : curves_) {
+            for (const auto& c : pool) {
                 if (!fixture_id.empty() && c.fixture_id != fixture_id) continue;
                 if (c.port_id != target || c.points.empty()) continue;
-                if (freq_hz <= c.points.front().first) return c.points.front().second;
-                if (freq_hz >= c.points.back().first) return c.points.back().second;
-                const auto hi = std::lower_bound(
-                    c.points.begin(), c.points.end(), freq_hz,
-                    [](const auto& p, double f) noexcept { return p.first < f; });
-                if (hi == c.points.begin()) return hi->second;
-                const auto lo = hi - 1;
-                const double span_hz = hi->first - lo->first;
-                if (span_hz <= 0.0) return lo->second;
-                return lo->second + ((freq_hz - lo->first) / span_hz) * (hi->second - lo->second);
+                return eval_curve_db(c, freq_hz);
             }
             return std::nullopt;
         };
@@ -282,7 +257,53 @@ public:
     }
 
 private:
+    static void append_curve_point(std::vector<Curve>& dst,
+                                   std::string_view fixture_id,
+                                   std::string_view port_id,
+                                   double freq_hz,
+                                   double loss_db) {
+        auto it = std::find_if(dst.begin(), dst.end(), [&](const Curve& c) {
+            return c.fixture_id == fixture_id && c.port_id == port_id;
+        });
+        if (it == dst.end()) {
+            dst.push_back(Curve{std::string(fixture_id), std::string(port_id), {{freq_hz, loss_db}}});
+        } else {
+            it->points.emplace_back(freq_hz, loss_db);
+        }
+    }
+
+    static void finalize_curves(std::vector<Curve>& dst) {
+        for (auto& c : dst) {
+            std::stable_sort(c.points.begin(), c.points.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<std::pair<double, double>> dedup;
+            dedup.reserve(c.points.size());
+            for (const auto& pt : c.points) {
+                if (!dedup.empty() && dedup.back().first == pt.first) {
+                    dedup.back().second = pt.second; // Last-wins for duplicate frequencies
+                } else {
+                    dedup.push_back(pt);
+                }
+            }
+            c.points = std::move(dedup);
+        }
+    }
+
+    [[nodiscard]] static double eval_curve_db(const Curve& c, double freq_hz) noexcept {
+        if (freq_hz <= c.points.front().first) return c.points.front().second;
+        if (freq_hz >= c.points.back().first) return c.points.back().second;
+        const auto hi = std::lower_bound(
+            c.points.begin(), c.points.end(), freq_hz,
+            [](const auto& p, double f) noexcept { return p.first < f; });
+        if (hi == c.points.begin()) return hi->second;
+        const auto lo = hi - 1;
+        const double span_hz = hi->first - lo->first;
+        if (span_hz <= 0.0) return lo->second;
+        return lo->second + ((freq_hz - lo->first) / span_hz) * (hi->second - lo->second);
+    }
+
     std::vector<Curve> curves_;
+    std::vector<Curve> merged_port_curves_;
 };
 
 // Resolve effective loss for channel position `ch_pos` (mapped to physical channel `phys_ch`):

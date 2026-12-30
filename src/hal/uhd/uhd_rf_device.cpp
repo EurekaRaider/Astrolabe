@@ -84,12 +84,13 @@ void invalidate_rx_sibling_if_diff(std::vector<UhdRfDeviceImpl::TunedRxChannelSt
     }
 }
 
-void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
-                                   const HardwareCapabilities& caps,
-                                   std::vector<UhdRfDeviceImpl::TunedRxChannelState>& states,
-                                   std::size_t ch,
-                                   const VsaConfig& cfg,
-                                   double req_rx_gain_db) {
+[[nodiscard]] bool tune_rx_channel_cached_locked(
+    uhd::usrp::multi_usrp& usrp,
+    const HardwareCapabilities& caps,
+    std::vector<UhdRfDeviceImpl::TunedRxChannelState>& states,
+    std::size_t ch,
+    const VsaConfig& cfg,
+    double req_rx_gain_db) {
     auto& st = states[ch];
     const std::size_t sib = ch ^ 1u;
     const bool has_sib = sib < states.size();
@@ -106,6 +107,7 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
     const double analog_rx_bw_hz =
         std::min(caps.max_instantaneous_bw_hz, cfg.bandwidth_hz + 2.0 * std::abs(rx_lo_off_hz));
 
+    bool lo_retuned = false;
     if (!was_valid || std::abs(st.center_freq_hz - cfg.center_freq_hz) > 1e-3 ||
         std::abs(st.lo_offset_hz - rx_lo_off_hz) > 1e-3) {
         if (has_sib) {
@@ -115,6 +117,7 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
         usrp.set_rx_freq(uhd::tune_request_t(cfg.center_freq_hz, rx_lo_off_hz), ch);
         st.center_freq_hz = cfg.center_freq_hz;
         st.lo_offset_hz = rx_lo_off_hz;
+        lo_retuned = true;
     }
     if (!was_valid || std::abs(st.analog_bw_hz - analog_rx_bw_hz) > 1e-3) {
         if (has_sib) invalidate_rx_sibling_if_diff(states, ch, states[sib].analog_bw_hz, analog_rx_bw_hz);
@@ -127,23 +130,37 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
         st.actual_gain_db = usrp.get_rx_gain(ch);
     }
     st.valid = true;
+    return lo_retuned;
 }
 
-[[nodiscard]] uhd::rx_streamer::sptr prepare_rx_burst_locked(UhdRfDeviceImpl& impl,
-                                                             const VsaConfig& cfg,
-                                                             double req_rx_gain_db,
-                                                             std::size_t n_samp,
-                                                             CalibratedIqBurst& burst) {
+[[nodiscard]] Result<uhd::rx_streamer::sptr> prepare_rx_burst_locked(UhdRfDeviceImpl& impl,
+                                                                     const VsaConfig& cfg,
+                                                                     double req_rx_gain_db,
+                                                                     std::size_t& n_samp_out,
+                                                                     CalibratedIqBurst& burst) {
     const std::size_t num_ch = cfg.channels.size();
     burst.meta.channel_hw_gains_db.resize(num_ch, req_rx_gain_db);
+    bool any_lo_retuned = false;
     for (std::size_t c = 0; c < num_ch; ++c) {
         const std::size_t ch = cfg.channels[c];
-        tune_rx_channel_cached_locked(*impl.usrp, impl.caps, impl.rx_tuned_state, ch, cfg,
-                                      req_rx_gain_db);
+        if (tune_rx_channel_cached_locked(*impl.usrp, impl.caps, impl.rx_tuned_state, ch, cfg,
+                                          req_rx_gain_db)) {
+            any_lo_retuned = true;
+        }
         burst.meta.channel_hw_gains_db[c] = impl.rx_tuned_state[ch].actual_gain_db;
     }
-    burst.meta.sample_rate_hz = impl.rx_tuned_state[cfg.channels[0]].actual_rate_hz;
+    const double actual_rate_hz = impl.rx_tuned_state[cfg.channels[0]].actual_rate_hz;
+    if (!std::isfinite(actual_rate_hz) || actual_rate_hz <= 0.0) {
+        return make_error(ErrorCode::HardwareIoError,
+                          "UHD reported invalid coerced RX sample rate");
+    }
+    // Size burst from coerced actual_rate_hz so hardware decimation coercion never truncates frames.
+    n_samp_out = static_cast<std::size_t>(
+        std::clamp<double>(std::round(actual_rate_hz * cfg.capture_time_s), 64.0, 67108864.0));
+    burst.meta.sample_rate_hz = actual_rate_hz;
+    burst.meta.samples_per_channel = n_samp_out;
     burst.meta.hw_gain_db = burst.meta.channel_hw_gains_db[0];
+    burst.samples.resize(num_ch * n_samp_out);
 
     if (!impl.cached_rx_stream || impl.cached_rx_channels != cfg.channels) {
         // Release previous RFNoC streamer before reconnecting overlapping radio ports.
@@ -156,10 +173,11 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
     }
 
     uhd::stream_cmd_t cmd(uhd::stream_cmd_t::STREAM_MODE_NUM_SAMPS_AND_DONE);
-    cmd.num_samps = n_samp;
-    cmd.stream_now = (num_ch == 1);
+    cmd.num_samps = n_samp_out;
+    cmd.stream_now = (num_ch == 1 && !any_lo_retuned);
     if (!cmd.stream_now) {
-        cmd.time_spec = impl.usrp->get_time_now() + uhd::time_spec_t(0.05);
+        const double settle_s = (num_ch > 1) ? 0.05 : 0.005;
+        cmd.time_spec = impl.usrp->get_time_now() + uhd::time_spec_t(settle_s);
     }
     impl.cached_rx_stream->issue_stream_cmd(cmd);
     return impl.cached_rx_stream;
@@ -168,16 +186,21 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
 [[nodiscard]] Result<void> receive_rx_burst_samples(const uhd::rx_streamer::sptr& rx_stream,
                                                     CalibratedIqBurst& burst,
                                                     std::size_t num_ch,
-                                                    std::size_t n_samp) {
+                                                    std::size_t n_samp,
+                                                    double actual_rate_hz) {
     std::size_t received = 0;
     uhd::rx_metadata_t md;
     std::vector<void*> ptrs(num_ch);
+    const double burst_s =
+        (actual_rate_hz > 0.0) ? (static_cast<double>(n_samp) / actual_rate_hz) : 0.0;
+    const double recv_timeout_s = std::max(2.0, burst_s + 1.0);
     try {
         while (received < n_samp) {
             for (std::size_t c = 0; c < num_ch; ++c) {
                 ptrs[c] = static_cast<void*>(burst.samples.data() + c * n_samp + received);
             }
-            const std::size_t got = rx_stream->recv(ptrs, n_samp - received, md, 2.0);
+            const std::size_t got =
+                rx_stream->recv(ptrs, n_samp - received, md, recv_timeout_s, /*one_packet=*/true);
             if (md.error_code != uhd::rx_metadata_t::ERROR_CODE_NONE) {
                 abort_and_drain_rx_stream(rx_stream, num_ch);
                 return make_error(ErrorCode::HardwareIoError, "UHD RX error: " + md.strerror());
@@ -206,8 +229,6 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
     }
     try {
         const std::size_t num_ch = cfg.channels.size();
-        const auto n_samp = static_cast<std::size_t>(
-            std::max<double>(64.0, std::round(cfg.sample_rate_hz * cfg.capture_time_s)));
         const double req_rx_gain_db = cfg.hw_gain_override_db
                                           ? *cfg.hw_gain_override_db
                                           : dev.nominal_rx_gain_db(cfg.ref_level_dbm);
@@ -216,23 +237,29 @@ void tune_rx_channel_cached_locked(uhd::usrp::multi_usrp& usrp,
         burst.meta.center_freq_hz = cfg.center_freq_hz;
         burst.meta.bandwidth_hz = cfg.bandwidth_hz;
         burst.meta.num_channels = num_ch;
-        burst.meta.samples_per_channel = n_samp;
         burst.meta.timestamp_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
         burst.meta.noise_floor_dbm_hz = -174.0 + impl.caps.rx_noise_figure_db;
-        burst.samples.resize(num_ch * n_samp);
 
         std::lock_guard<std::mutex> rx_lock(impl.rx_stream_mu);
         uhd::rx_streamer::sptr rx_stream;
+        std::size_t n_samp = 0;
         {
             std::lock_guard<std::mutex> lock(impl.hw_mu);
-            rx_stream = prepare_rx_burst_locked(impl, cfg, req_rx_gain_db, n_samp, burst);
+            auto prep = prepare_rx_burst_locked(impl, cfg, req_rx_gain_db, n_samp, burst);
+            if (!prep) return std::unexpected(prep.error());
+            rx_stream = std::move(*prep);
         }
 
         // Perform blocking UHD sample receive OUTSIDE hw_mu so concurrent TX setup/stop never waits.
-        if (auto rx_ok = receive_rx_burst_samples(rx_stream, burst, num_ch, n_samp); !rx_ok) {
+        if (auto rx_ok = receive_rx_burst_samples(rx_stream, burst, num_ch, n_samp,
+                                                  burst.meta.sample_rate_hz);
+            !rx_ok) {
+            std::lock_guard<std::mutex> lock(impl.hw_mu);
+            impl.cached_rx_stream.reset();
+            impl.cached_rx_channels.clear();
             return std::unexpected(rx_ok.error());
         }
         detect_raw_fc32_saturation(impl.caps, burst, ch_fs_amp);

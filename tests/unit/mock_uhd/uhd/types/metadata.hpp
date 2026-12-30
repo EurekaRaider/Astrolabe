@@ -27,4 +27,15 @@ struct tx_metadata_t {
     time_spec_t time_spec{};
 };
 
+struct async_metadata_t {
+    enum event_code_t {
+        EVENT_CODE_BURST_ACK = 0x1,
+        EVENT_CODE_UNDERFLOW = 0x2,
+        EVENT_CODE_SEQ_ERROR = 0x4,
+        EVENT_CODE_TIME_ERROR = 0x8,
+        EVENT_CODE_UNDERFLOW_IN_PACKET = 0x10,
+        EVENT_CODE_SEQ_ERROR_IN_BURST = 0x20,
+    } event_code{EVENT_CODE_BURST_ACK};
+};
+
 } // namespace uhd

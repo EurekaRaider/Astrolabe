@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,10 +37,20 @@ namespace {
 }
 
 [[nodiscard]] std::pair<float, double> compute_tx_digital_backoff(
-    const IdealBasebandWaveform& waveform) noexcept {
+    const IdealBasebandWaveform& waveform,
+    std::span<const detail::UhdChTxIqCal> ch_tx_iq = {}) noexcept {
     const float peak_mag =
         static_cast<float>(std::sqrt(dsp::compute_power_stats_mw(waveform.samples).peak_mw));
-    const float dig_backoff_lin = 0.85f / std::max(1.0f, peak_mag);
+    float max_iq_gain = 1.0f;
+    float max_dc_mag = 0.0f;
+    for (const auto& iq : ch_tx_iq) {
+        max_iq_gain = std::max(max_iq_gain, std::abs(iq.m10) + std::abs(iq.m11));
+        max_dc_mag = std::max({max_dc_mag, std::abs(iq.dc.real()), std::abs(iq.dc.imag())});
+    }
+    // Keep peak * 1.15 (+1.2 dB gain residual) * max_iq_gain + max_dc_mag strictly below 0.99f.
+    const float safe_ceiling = std::clamp((0.97f - max_dc_mag) / (1.15f * std::max(1.0f, max_iq_gain)),
+                                          0.1f, 0.85f);
+    const float dig_backoff_lin = safe_ceiling / std::max(1.0f, peak_mag);
     const double dig_backoff_db = -20.0 * std::log10(static_cast<double>(dig_backoff_lin));
     return {dig_backoff_lin, dig_backoff_db};
 }
@@ -144,23 +155,22 @@ struct UhdTxRunnerTiming {
     UhdRfDeviceImpl& impl,
     const IdealBasebandWaveform& waveform,
     const std::vector<std::size_t>& tx_chs,
-    const detail::UhdTxGainPlan& plan,
+    const std::vector<bool>& live_sibling_banks,
     double tuned_tx_freq_hz,
-    double tx_bw_hz,
-    float dig_backoff_lin,
-    std::vector<float>& ch_dig_scale) {
+    double tx_bw_hz) {
     try {
+        // Lock rx_stream_mu before hw_mu on AD9361 B200 so TX rate change never clobbers active RX.
+        std::unique_lock<std::mutex> rx_lock(impl.rx_stream_mu, std::defer_lock);
+        if (impl.caps.backend_type == "uhd_b200") rx_lock.lock();
         std::lock_guard<std::mutex> lock(impl.hw_mu);
         ConfiguredUhdTxStream out;
         out.actual_tx_rate_hz = waveform.sample_rate_hz;
         for (std::size_t c = 0; c < tx_chs.size(); ++c) {
             const std::size_t ch = tx_chs[c];
-            const double target_tx_gain_db = plan.target_tx_gains_db[c];
-            const double clamped_tx_gain_db = std::clamp(
-                target_tx_gain_db, impl.caps.tx_min_gain_db, impl.caps.tx_max_gain_db);
-            impl.usrp->set_tx_rate(waveform.sample_rate_hz, ch);
-            for (auto& st : impl.rx_tuned_state) {
-                st.valid = false; // Shared-clock RFICs (e.g. AD9361 B200) couple TX/RX master clock
+            const bool keep_bank = (c < live_sibling_banks.size() && live_sibling_banks[c]);
+            if (!keep_bank) {
+                impl.usrp->set_tx_rate(waveform.sample_rate_hz, ch);
+                for (auto& st : impl.rx_tuned_state) st.valid = false;
             }
             const double actual_tx_rate_hz = impl.usrp->get_tx_rate(ch);
             if (c == 0 && std::isfinite(actual_tx_rate_hz) && actual_tx_rate_hz > 0.0) {
@@ -170,13 +180,10 @@ struct UhdTxRunnerTiming {
                 compute_uhd_auto_lo_offset_hz(impl.caps, out.actual_tx_rate_hz, tx_bw_hz);
             out.analog_tx_bw_hz = std::min(impl.caps.max_instantaneous_bw_hz,
                                            tx_bw_hz + 2.0 * std::abs(tx_lo_off_hz));
-            impl.usrp->set_tx_freq(uhd::tune_request_t(tuned_tx_freq_hz, tx_lo_off_hz), ch);
-            impl.usrp->set_tx_bandwidth(out.analog_tx_bw_hz, ch);
-            impl.usrp->set_tx_gain(clamped_tx_gain_db, ch);
-            const double actual_tx_gain_db = impl.usrp->get_tx_gain(ch);
-            const double resid_db = std::clamp(target_tx_gain_db - actual_tx_gain_db, -60.0, 1.2);
-            ch_dig_scale[c] =
-                dig_backoff_lin * static_cast<float>(std::pow(10.0, resid_db / 20.0));
+            if (!keep_bank) {
+                impl.usrp->set_tx_freq(uhd::tune_request_t(tuned_tx_freq_hz, tx_lo_off_hz), ch);
+                impl.usrp->set_tx_bandwidth(out.analog_tx_bw_hz, ch);
+            }
         }
         uhd::stream_args_t args("fc32", "sc16");
         args.channels = tx_chs;
@@ -188,35 +195,101 @@ struct UhdTxRunnerTiming {
     }
 }
 
+[[nodiscard]] Result<std::vector<float>> finalize_and_apply_uhd_tx_gains(
+    UhdRfDeviceImpl& impl,
+    const IdealBasebandWaveform& eff_wf,
+    const VsgConfig& cfg,
+    const std::vector<std::size_t>& tx_chs,
+    double init_backoff_db,
+    detail::UhdTxGainPlan& plan) {
+    const auto [final_backoff_lin, final_backoff_db] =
+        compute_tx_digital_backoff(eff_wf, plan.ch_tx_iq);
+    if (final_backoff_db > init_backoff_db + 1e-4) {
+        auto replan = compute_uhd_tx_gain_and_iq_plan(impl.caps, impl.active_cal, cfg, tx_chs,
+                                                      final_backoff_db);
+        if (!replan) return std::unexpected(replan.error());
+        plan = std::move(*replan);
+    }
+    try {
+        std::vector<float> ch_dig_scale(tx_chs.size(), final_backoff_lin);
+        std::lock_guard<std::mutex> lock(impl.hw_mu);
+        for (std::size_t c = 0; c < tx_chs.size(); ++c) {
+            const std::size_t ch = tx_chs[c];
+            const double target_tx_gain_db = plan.target_tx_gains_db[c];
+            impl.usrp->set_tx_gain(
+                std::clamp(target_tx_gain_db, impl.caps.tx_min_gain_db, impl.caps.tx_max_gain_db),
+                ch);
+            const double resid_db =
+                std::clamp(target_tx_gain_db - impl.usrp->get_tx_gain(ch), -60.0, 1.2);
+            ch_dig_scale[c] =
+                final_backoff_lin * static_cast<float>(std::pow(10.0, resid_db / 20.0));
+        }
+        return ch_dig_scale;
+    } catch (const std::exception& ex) {
+        return make_error(ErrorCode::HardwareIoError,
+                          std::string("Failed to set UHD TX gain: ") + ex.what());
+    }
+}
+
 [[nodiscard]] bool send_uhd_tx_pass(std::atomic<bool>& active,
                                     const uhd::tx_streamer::sptr& tx_stream,
                                     const std::vector<ComplexF>& scaled_tx,
                                     std::size_t num_tx_chs,
                                     std::size_t samps_per_ch,
+                                    double actual_tx_rate_hz,
                                     std::vector<const void*>& ch_ptrs,
                                     uhd::tx_metadata_t& md) {
-    constexpr std::size_t kChunkSamples = 4096;
+    const double safe_rate_hz = (actual_tx_rate_hz > 0.0) ? actual_tx_rate_hz : 1.0e6;
+    const auto chunk_cap = static_cast<std::size_t>(
+        std::clamp(std::round(0.04 * safe_rate_hz), 64.0, 4096.0));
+    const auto stall_budget = std::chrono::milliseconds(static_cast<long long>(
+        std::ceil(1000.0 * std::max(1.0, (2.0 * static_cast<double>(chunk_cap)) / safe_rate_hz + 0.25))));
     std::size_t offset = 0;
+    auto stall_start = std::chrono::steady_clock::now();
     while (offset < samps_per_ch && active.load(std::memory_order_acquire)) {
-        const std::size_t chunk = std::min(kChunkSamples, samps_per_ch - offset);
+        const std::size_t chunk = std::min(chunk_cap, samps_per_ch - offset);
         for (std::size_t c = 0; c < num_tx_chs; ++c) {
             ch_ptrs[c] = static_cast<const void*>(scaled_tx.data() + c * samps_per_ch + offset);
         }
-        const std::size_t sent = tx_stream->send(ch_ptrs, chunk, md, 0.2);
+        const std::size_t sent = tx_stream->send(ch_ptrs, chunk, md, 0.1);
         if (sent == 0) {
-            if (active.load(std::memory_order_acquire)) {
+            if (!active.load(std::memory_order_acquire)) break;
+            if (std::chrono::steady_clock::now() - stall_start >= stall_budget) {
                 AsyncLogger::global().log(
                     LogLevel::Error, "UHD_TX",
                     "UHD TX send timed out (0 samples sent); stopping stream");
                 return false;
             }
-            break;
+            continue;
         }
+        stall_start = std::chrono::steady_clock::now();
         md.start_of_burst = false;
         md.has_time_spec = false;
         offset += sent;
     }
     return true;
+}
+
+void wait_uhd_finite_burst_ack(std::atomic<bool>& active,
+                               const uhd::tx_streamer::sptr& tx_stream,
+                               std::size_t samps_per_ch,
+                               std::uint64_t repeat_count,
+                               double actual_tx_rate_hz) noexcept {
+    const double safe_rate_hz = (actual_tx_rate_hz > 0.0) ? actual_tx_rate_hz : 1.0e6;
+    const double air_s =
+        (static_cast<double>(samps_per_ch) * static_cast<double>(repeat_count)) / safe_rate_hz;
+    const auto wait_ms = static_cast<long long>(
+        std::clamp(std::ceil((air_s + 0.30) * 1000.0), 100.0, 30000.0));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    uhd::async_metadata_t amd;
+    while (active.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+        if (!tx_stream->recv_async_msg(amd, 0.02)) continue;
+        if (amd.event_code == uhd::async_metadata_t::EVENT_CODE_BURST_ACK ||
+            amd.event_code == uhd::async_metadata_t::EVENT_CODE_TIME_ERROR ||
+            amd.event_code == uhd::async_metadata_t::EVENT_CODE_UNDERFLOW) {
+            break;
+        }
+    }
 }
 
 void run_uhd_tx_stream_loop(std::atomic<bool>& active,
@@ -225,6 +298,7 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
                             std::size_t num_tx_chs,
                             std::size_t samps_per_ch,
                             std::uint64_t repeat_count,
+                            double actual_tx_rate_hz,
                             bool has_start_time,
                             uhd::time_spec_t start_time) noexcept {
     try {
@@ -237,8 +311,8 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
 
         std::uint64_t loops = 0;
         while (active.load(std::memory_order_acquire)) {
-            if (!send_uhd_tx_pass(active, tx_stream, scaled_tx, num_tx_chs, samps_per_ch, ch_ptrs,
-                                  md)) {
+            if (!send_uhd_tx_pass(active, tx_stream, scaled_tx, num_tx_chs, samps_per_ch,
+                                  actual_tx_rate_hz, ch_ptrs, md)) {
                 break;
             }
             if (repeat_count > 0 && ++loops >= repeat_count) break;
@@ -252,6 +326,10 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
         md.has_time_spec = false;
         md.end_of_burst = true;
         (void)tx_stream->send(ch_ptrs, 0, md, 0.1);
+        if (repeat_count > 0 && loops >= repeat_count && active.load(std::memory_order_acquire)) {
+            wait_uhd_finite_burst_ack(active, tx_stream, samps_per_ch, repeat_count,
+                                      actual_tx_rate_hz);
+        }
     } catch (const std::exception& ex) {
         AsyncLogger::global().log(LogLevel::Error, "UHD_TX", ex.what());
     } catch (...) {
@@ -290,10 +368,12 @@ void run_uhd_tx_stream_loop(std::atomic<bool>& active,
         runner->worker = std::thread([runner_raw, tx_stream = std::move(tx_stream),
                                       scaled_tx = std::move(scaled_tx),
                                       num_tx_chs = tx_chs.size(), eff_samps_per_ch, repeat_count,
+                                      actual_rate = timing.actual_sample_rate_hz,
                                       has_start_time = timing.has_start_time,
                                       start_time = timing.start_time]() {
             run_uhd_tx_stream_loop(runner_raw->active, tx_stream, scaled_tx, num_tx_chs,
-                                   eff_samps_per_ch, repeat_count, has_start_time, start_time);
+                                   eff_samps_per_ch, repeat_count, actual_rate, has_start_time,
+                                   start_time);
         });
         impl.tx_runners.push_back(std::move(runner));
         return {};
@@ -340,26 +420,23 @@ Result<void> UhdRfDevice::start_tx_waveform_shared(
         std::min(impl_->caps.max_instantaneous_bw_hz, tx_bw_hz + 2.0 * std::abs(est_lo_off_hz));
 
     std::lock_guard<std::mutex> start_lock(impl_->tx_start_mu);
+    std::vector<bool> live_sibling_banks;
     auto epochs_res = impl_->prepare_tx_start_channels(
-        tx_chs, tuned_tx_freq_hz, waveform->sample_rate_hz, est_analog_bw_hz);
-    if (!epochs_res) {
-        return std::unexpected(epochs_res.error());
-    }
+        tx_chs, tuned_tx_freq_hz, waveform->sample_rate_hz, est_analog_bw_hz, live_sibling_banks);
+    if (!epochs_res) return std::unexpected(epochs_res.error());
 
-    std::vector<float> ch_dig_scale(tx_chs.size(), dig_backoff_lin);
-    auto hw_res = configure_uhd_tx_hardware(*impl_, *waveform, tx_chs, *plan_res, tuned_tx_freq_hz,
-                                            tx_bw_hz, dig_backoff_lin, ch_dig_scale);
-    if (!hw_res) {
-        return std::unexpected(hw_res.error());
-    }
+    auto hw_res = configure_uhd_tx_hardware(*impl_, *waveform, tx_chs, live_sibling_banks,
+                                            tuned_tx_freq_hz, tx_bw_hz);
+    if (!hw_res) return std::unexpected(hw_res.error());
     auto eff_wf_res = resample_tx_waveform_if_coerced(*waveform, hw_res->actual_tx_rate_hz);
-    if (!eff_wf_res) {
-        return std::unexpected(eff_wf_res.error());
-    }
+    if (!eff_wf_res) return std::unexpected(eff_wf_res.error());
+    auto dig_scales = finalize_and_apply_uhd_tx_gains(
+        *impl_, *eff_wf_res, cfg, tx_chs, dig_backoff_db, *plan_res);
+    if (!dig_scales) return std::unexpected(dig_scales.error());
 
     const std::size_t eff_samps_per_ch = eff_wf_res->samples.size() / wf_ch;
     auto scaled_tx =
-        prescale_tx_buffer(*eff_wf_res, wf_ch, eff_samps_per_ch, ch_dig_scale, plan_res->ch_tx_iq);
+        prescale_tx_buffer(*eff_wf_res, wf_ch, eff_samps_per_ch, *dig_scales, plan_res->ch_tx_iq);
     UhdTxRunnerTiming timing{
         tuned_tx_freq_hz, waveform->sample_rate_hz, hw_res->actual_tx_rate_hz,
         est_analog_bw_hz, hw_res->analog_tx_bw_hz, false, uhd::time_spec_t{},

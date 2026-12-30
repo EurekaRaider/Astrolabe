@@ -111,10 +111,10 @@ struct ScpiUnitEntry {
                                    ? static_cast<std::int64_t>(dot_pos - first_nz - 1)
                                    : -static_cast<std::int64_t>(first_nz - dot_pos);
     const std::int64_t eff_exp = exp_val + shift;
-    if (eff_exp >= 308) {
+    if (eff_exp > 308) {
         return {std::nullopt, -222, "Numeric value overflow: '" + std::string(full_sv) + "'"};
     }
-    if (eff_exp <= -308) return {0.0, 0, {}};
+    if (eff_exp < -324) return {0.0, 0, {}};
 
     std::string norm = neg ? "-" : "";
     std::size_t sig = 0;
@@ -128,6 +128,10 @@ struct ScpiUnitEntry {
     norm.push_back('e');
     norm.append(std::to_string(eff_exp));
     if (const auto retry = parse_double(norm)) return {*retry, 0, {}};
+    if (eff_exp >= 308) {
+        return {std::nullopt, -222, "Numeric value overflow: '" + std::string(full_sv) + "'"};
+    }
+    if (eff_exp <= -308) return {0.0, 0, {}};
     return {std::nullopt, -104, "Invalid numeric value: '" + std::string(full_sv) + "'"};
 }
 

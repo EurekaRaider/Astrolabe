@@ -386,6 +386,10 @@ bool HislipServer::can_continue_after_header_timeout(
         return false;
     }
     const auto now = std::chrono::steady_clock::now();
+    if (sess->active_ops.load(std::memory_order_acquire) > 0) {
+        last_activity = now;
+        return true;
+    }
     const auto shared_act =
         hislip_steady_from_ns(sess->last_activity_steady_ns.load(std::memory_order_acquire));
     last_activity = std::max(last_activity, shared_act);
@@ -476,6 +480,7 @@ void HislipServer::handle_client(std::intptr_t client_fd, const std::atomic<bool
             break;
         }
         last_activity = std::chrono::steady_clock::now();
+        HislipActiveOpGuard op_guard(sess);
         if (sess) sess->last_activity_steady_ns.store(hislip_steady_now_ns(), std::memory_order_release);
         if (!process_client_header(client_fd, hdr.data(), initialized, hs_deadline, role, bound_sid,
                                    sess, running)) {

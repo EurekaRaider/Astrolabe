@@ -101,7 +101,8 @@ struct CoherentCwPlan {
     wf->standard_name = "CAL_CW";
     wf->description = "Raw uncalibrated VSG calibration CW tone";
     wf->sample_rate_hz = kCalFsHz;
-    wf->occupied_bw_hz = 1e3;
+    // Keep analog TX LPF wider than off-center CW tone so UHD set_tx_bandwidth() never attenuates it.
+    wf->occupied_bw_hz = std::min(kCalFsHz, std::max(1e3, 2.0 * std::abs(tone_offset_hz) + 200e3));
     wf->papr_db = 0.0;
     wf->num_channels = n_ch;
     wf->packet_samples = n_samp;
@@ -175,6 +176,16 @@ Result<void> HostEngine::start_vsg_cal_cw_with_config(
     if (hw_gain_override_db) {
         cfg.hw_gain_override_db = hw_gain_override_db;
     }
+    const auto& caps = device_->capabilities();
+    for (std::size_t ch : cfg.channels) {
+        if (ch >= caps.num_tx_channels) {
+            return make_error(ErrorCode::HardwareCapabilityExceeded,
+                              "Requested VSG calibration channel out of hardware range");
+        }
+    }
+    if (auto g_ok = resolve_vsg_cal_gain_and_target(*device_, cfg, hw_gain_override_db); !g_ok) {
+        return std::unexpected(g_ok.error());
+    }
     auto wf_res = build_cal_cw_waveform(cfg, tone_offset_hz);
     if (!wf_res) {
         return std::unexpected(wf_res.error());
@@ -203,6 +214,16 @@ Result<void> HostEngine::start_vsg_cal_cw(double tone_offset_hz,
     }
     if (hw_gain_override_db) {
         cfg.hw_gain_override_db = hw_gain_override_db;
+    }
+    const auto& caps = device_->capabilities();
+    for (std::size_t ch : cfg.channels) {
+        if (ch >= caps.num_tx_channels) {
+            return make_error(ErrorCode::HardwareCapabilityExceeded,
+                              "Requested VSG calibration channel out of hardware range");
+        }
+    }
+    if (auto g_ok = resolve_vsg_cal_gain_and_target(*device_, cfg, hw_gain_override_db); !g_ok) {
+        return std::unexpected(g_ok.error());
     }
     auto wf_res = build_cal_cw_waveform(cfg, tone_offset_hz);
     if (!wf_res) {

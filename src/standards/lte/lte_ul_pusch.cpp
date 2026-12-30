@@ -108,7 +108,10 @@ void deinterleave_pusch_channel_llrs(std::span<const float> descr_llrs, std::siz
                                                  std::size_t m_sc,
                                                  std::size_t qm) noexcept {
     if (!cfg.pusch_mux_uci) return 0;
-    if (cfg.uci_bits <= 11) return std::min<std::size_t>(24u, m_sc / 2u);
+    if (cfg.uci_bits <= 11) {
+        const std::size_t min_bits = (cfg.uci_bits == 11) ? 17u : ((cfg.uci_bits >= 6) ? 11u : 6u);
+        return std::min<std::size_t>(4u * m_sc, std::max<std::size_t>((min_bits + qm - 1u) / qm, std::min<std::size_t>(24u, m_sc / 2u)));
+    }
     return std::min<std::size_t>(
         4u * m_sc, std::max<std::size_t>(24u, (2u * (cfg.uci_bits + 8u) + qm - 1u) / qm));
 }
@@ -479,21 +482,16 @@ Result<MeasurementResult> analyze_lte_pusch_native(std::span<const ComplexF> iq,
         spec_full, spec_fs_hz / grid_spec.sample_rate_hz(), msync->sync.slot_start_sample,
         threegpp::slot_total_samples(grid_spec, 0));
     const std::size_t psd_fft = std::clamp<std::size_t>(
-        std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, spec_fs_hz / 7500.0))), 4096, 16384);
+        std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, spec_fs_hz / 7500.0))), 4096, 32768);
     auto spec_tr = threegpp::build_burst_spectrum_trace(
         active_iq, meta.center_freq_hz, spec_fs_hz, fft, psd_fft);
     if (!spec_tr) return std::unexpected(spec_tr.error());
-
-    const auto rf = evaluate_pusch_rf_metrics(
-        spec_full, spec_fs_hz, active_iq, meta, cfg, evm->center_raw_grid, *spec_tr);
-    return assemble_lte_pusch_result(
-        meta, cfg, msync->sync, *evm, rf, std::move(*spec_tr), crc_ok, uci_ok);
+    const auto rf = evaluate_pusch_rf_metrics(spec_full, spec_fs_hz, active_iq, meta, cfg, evm->center_raw_grid, *spec_tr);
+    return assemble_lte_pusch_result(meta, cfg, msync->sync, *evm, rf, std::move(*spec_tr), crc_ok, uci_ok);
 }
 
-Result<MeasurementResult> analyze_lte_pusch(std::span<const ComplexF> iq,
-                                            const CalibratedBurstMeta& meta,
-                                            const LteResolvedConfig& cfg,
-                                            dsp::IFftBackend& fft) {
+Result<MeasurementResult> analyze_lte_pusch(std::span<const ComplexF> iq, const CalibratedBurstMeta& meta,
+                                            const LteResolvedConfig& cfg, dsp::IFftBackend& fft) {
     return analyze_lte_pusch_native(iq, meta, cfg, fft, {}, 0.0);
 }
 

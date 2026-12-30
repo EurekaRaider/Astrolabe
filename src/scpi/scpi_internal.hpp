@@ -138,9 +138,24 @@ namespace astrolabe::scpi::detail {
     return std::nullopt;
 }
 
+// Shared fixture ID validator matching Web API: 1..64 chars restricted to [A-Za-z0-9_.-].
+[[nodiscard]] inline std::optional<std::string> validate_scpi_fixture_id(std::string_view raw) {
+    if (contains_ascii_control(raw)) return std::nullopt;
+    const std::string_view trimmed = trim_view(raw);
+    if (trimmed.empty() || trimmed.size() > 64) return std::nullopt;
+    for (char c : trimmed) {
+        const auto u = static_cast<unsigned char>(c);
+        const bool ok = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+                        (u >= '0' && u <= '9') || u == '_' || u == '.' || u == '-';
+        if (!ok) return std::nullopt;
+    }
+    return to_upper(trimmed);
+}
+
 inline void merge_semicolon_kv_tokens(std::string_view raw_kv,
                                       ParameterMap& params,
                                       const IStandardModule* mod) {
+    ParameterMap incoming;
     std::size_t pos = 0;
     while (pos <= raw_kv.size()) {
         const std::size_t semi = raw_kv.find(';', pos);
@@ -152,15 +167,18 @@ inline void merge_semicolon_kv_tokens(std::string_view raw_kv,
             const std::string_view key = trim_view(tok.substr(0, eq));
             const std::string_view val = trim_view(tok.substr(eq + 1));
             if (!key.empty()) {
-                if (mod != nullptr) {
-                    mod->merge_param_entry(params, key, val);
-                } else {
-                    merge_plain_param_entry(params, key, val);
-                }
+                merge_plain_param_entry(incoming, key, val);
             }
         }
         if (semi == std::string_view::npos) break;
         pos = semi + 1;
+    }
+    if (mod != nullptr) {
+        mod->merge_param_map(params, incoming);
+    } else {
+        for (const auto& [k, v] : incoming) {
+            merge_plain_param_entry(params, k, v);
+        }
     }
 }
 

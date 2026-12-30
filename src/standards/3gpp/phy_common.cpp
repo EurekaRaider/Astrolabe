@@ -320,13 +320,16 @@ bool check_3gpp_aclr_pass(const AclrResult& aclr,
                           double adj_limit_dbc,
                           double utra1_limit_dbc,
                           double utra2_limit_dbc) noexcept {
-    if (aclr.available && !(aclr.worst_adj_dbc <= adj_limit_dbc)) return false;
+    auto within = [](double v, double lim) noexcept { return std::isfinite(v) && (v <= lim); };
+    if (aclr.available && !within(aclr.worst_adj_dbc, adj_limit_dbc)) return false;
     if (aclr.utra1_available &&
-        !(std::max(aclr.utra1_lower_dbc, aclr.utra1_upper_dbc) <= utra1_limit_dbc)) {
+        (!within(aclr.utra1_lower_dbc, utra1_limit_dbc) ||
+         !within(aclr.utra1_upper_dbc, utra1_limit_dbc))) {
         return false;
     }
-    if (aclr.utra2_available &&
-        !(std::max(aclr.utra2_lower_dbc, aclr.utra2_upper_dbc) <= utra2_limit_dbc)) {
+    if (aclr.utra2_available && std::isfinite(utra2_limit_dbc) && utra2_limit_dbc < 100.0 &&
+        (!within(aclr.utra2_lower_dbc, utra2_limit_dbc) ||
+         !within(aclr.utra2_upper_dbc, utra2_limit_dbc))) {
         return false;
     }
     return true;

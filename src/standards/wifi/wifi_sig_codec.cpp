@@ -251,14 +251,16 @@ DecodedVhtSigA decode_vhtsiga_bits(std::span<const std::uint8_t> bits) {
     out.ldpc_extra_sym = (bits[27] != 0);
     out.mcs = (bits[28] & 1u) | ((bits[29] & 1u) << 1) |
               ((bits[30] & 1u) << 2) | ((bits[31] & 1u) << 3);
-    const bool invalid_vht20_mcs9 =
-        (out.bw == WifiBandwidth::Bw20 && out.mcs == 9 && out.n_sts != 3);
-    out.valid = (!invalid_vht20_mcs9 && out.mcs <= 9 && out.n_sts >= 1 && out.n_sts <= 4);
+    const bool invalid_vht_combo =
+        (out.bw == WifiBandwidth::Bw20 && out.mcs == 9 && out.n_sts != 3) ||
+        (out.bw == WifiBandwidth::Bw80 && out.mcs == 6 && out.n_sts == 3) ||
+        (out.bw == WifiBandwidth::Bw160 && out.mcs == 9 && out.n_sts == 3);
+    out.valid = (!invalid_vht_combo && out.mcs <= 9 && out.n_sts >= 1 && out.n_sts <= 4);
     return out;
 }
 
 std::vector<std::uint8_t> encode_vhtsigb_bits(WifiBandwidth bw, std::size_t apep_bytes) {
-    // IEEE 802.11ac-2013 §21.3.8.3 SU VHT-SIG-B (Length in 4-octet units + reserved 1s + 6 tail 0s)
+    // IEEE 802.11ac-2013 §21.3.8.3.4 SU VHT-SIG-B (Length in 4-octet units + reserved 1s + 6 tail 0s)
     const auto len_4b = static_cast<std::uint32_t>((apep_bytes + 3) / 4);
     if (bw == WifiBandwidth::Bw20) {
         std::vector<std::uint8_t> b(26, 0);
@@ -275,11 +277,16 @@ std::vector<std::uint8_t> encode_vhtsigb_bits(WifiBandwidth bw, std::size_t apep
         b[20] = 1u;
         return b; // 27 info -> 54 coded bits (repeated x2 = 108)
     }
-    std::vector<std::uint8_t> b(29, 0);
-    for (int i = 0; i < 21; ++i) b[static_cast<std::size_t>(i)] = (len_4b >> i) & 1u;
-    b[21] = 1u;
-    b[22] = 1u;
-    return b; // 29 info -> 58 coded bits (repeated x4 = 232 + 2 pad = 234)
+    // 80/160 MHz: repeat 29-bit field 4x + 1 zero pad bit = 117 info bits -> 234 coded bits per 80M seg.
+    std::vector<std::uint8_t> b29(29, 0);
+    for (int i = 0; i < 21; ++i) b29[static_cast<std::size_t>(i)] = (len_4b >> i) & 1u;
+    b29[21] = 1u;
+    b29[22] = 1u;
+    std::vector<std::uint8_t> b117;
+    b117.reserve(117);
+    for (int rep = 0; rep < 4; ++rep) b117.insert(b117.end(), b29.begin(), b29.end());
+    b117.push_back(0u);
+    return b117;
 }
 
 } // namespace astrolabe::standards::wifi::detail

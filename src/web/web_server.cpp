@@ -104,10 +104,14 @@ void handle_sse_stream(std::intptr_t client_fd,
             (void)send_http_response(fd, err, false, false);
             return false;
         }
-        const int timeout_ms = remaining_deadline_ms(deadline);
-        if (timeout_ms <= 0) return false;
-        const long n =
-            scpi::detail::recv_some_bytes_timeout(fd, chunk, sizeof(chunk), timeout_ms);
+        const int rem_ms = remaining_deadline_ms(deadline);
+        if (rem_ms <= 0 || !running.load(std::memory_order_acquire) ||
+            stopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const long n = scpi::detail::recv_some_bytes_timeout(fd, chunk, sizeof(chunk),
+                                                             std::min(rem_ms, 250));
+        if (n == scpi::detail::kRecvTimeout) continue;
         if (n <= 0 || !running.load(std::memory_order_acquire) ||
             stopping.load(std::memory_order_acquire)) {
             return false;
@@ -187,10 +191,14 @@ void handle_sse_stream(std::intptr_t client_fd,
                                         std::string& body_out) {
     char chunk[4096];
     while (rx_buf.size() < body_start_bytes + content_len_bytes) {
-        const int timeout_ms = remaining_deadline_ms(deadline);
-        if (timeout_ms <= 0) return false;
-        const long n =
-            scpi::detail::recv_some_bytes_timeout(fd, chunk, sizeof(chunk), timeout_ms);
+        const int rem_ms = remaining_deadline_ms(deadline);
+        if (rem_ms <= 0 || !running.load(std::memory_order_acquire) ||
+            stopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const long n = scpi::detail::recv_some_bytes_timeout(fd, chunk, sizeof(chunk),
+                                                             std::min(rem_ms, 250));
+        if (n == scpi::detail::kRecvTimeout) continue;
         if (n <= 0 || !running.load(std::memory_order_acquire) ||
             stopping.load(std::memory_order_acquire)) {
             return false;

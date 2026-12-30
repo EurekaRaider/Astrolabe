@@ -39,6 +39,10 @@ public:
                              std::size_t nsamps_per_buff,
                              const tx_metadata_t& md,
                              double timeout = 0.1) = 0;
+    virtual bool recv_async_msg(async_metadata_t& md, double /*timeout*/ = 0.1) {
+        md.event_code = async_metadata_t::EVENT_CODE_BURST_ACK;
+        return true;
+    }
 };
 
 } // namespace uhd

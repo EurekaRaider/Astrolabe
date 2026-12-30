@@ -330,7 +330,9 @@ void init_polar_root_path(SclPath& root, std::span<const float> rm_llrs, std::si
     std::array<float, kMaxPolarMotherN> y_llrs{};
     const std::size_t e_len = rm_llrs.size();
     if (e_len >= n_mother) {
-        for (std::size_t k = 0; k < e_len; ++k) y_llrs[k % n_mother] += rm_llrs[k];
+        for (std::size_t k = 0; k < e_len; ++k) {
+            y_llrs[k % n_mother] = std::clamp(y_llrs[k % n_mother] + rm_llrs[k], -1e6f, 1e6f);
+        }
     } else if (16u * k_crc > 7u * e_len) {
         const float known_zero_llr = std::min(1e20f, std::max(1e4f, 8.0f * max_abs_llr));
         for (std::size_t k = 0; k < e_len; ++k) y_llrs[k] = rm_llrs[k];
@@ -460,21 +462,22 @@ Result<NrPolarDecodeOutput> nr_polar_decode_with_crc(
                           "NR Polar CA-SCL code rate exceeds 1.0 or max Polar info block size");
     }
     float max_abs_llr = 1.0f;
-    for (float v : coded_llrs) {
-        if (!std::isfinite(v)) {
+    std::vector<float> rm_buf(e_len, 0.0f);
+    for (std::size_t i = 0; i < e_len; ++i) {
+        if (!std::isfinite(coded_llrs[i])) {
             return make_error(ErrorCode::InvalidArgument, "Non-finite LLR in NR Polar decoder");
         }
-        max_abs_llr = std::max(max_abs_llr, std::abs(v));
+        const float clamped = std::clamp(coded_llrs[i], -1e4f, 1e4f);
+        rm_buf[i] = clamped;
+        max_abs_llr = std::max(max_abs_llr, std::abs(clamped));
     }
-
-    std::vector<float> deint_buf;
-    std::span<const float> rm_llrs = coded_llrs;
     if (!is_downlink) {
         const auto bil = build_polar_bil_map(e_len);
-        deint_buf.resize(e_len);
-        for (std::size_t m = 0; m < e_len; ++m) deint_buf[bil[m]] = coded_llrs[m];
-        rm_llrs = deint_buf;
+        std::vector<float> deint_buf(e_len, 0.0f);
+        for (std::size_t m = 0; m < e_len; ++m) deint_buf[bil[m]] = rm_buf[m];
+        rm_buf = std::move(deint_buf);
     }
+    const std::span<const float> rm_llrs = rm_buf;
 
     const auto plan = build_polar_channel_plan(k_crc, n_pc, e_len, is_downlink);
     const std::size_t log2_n = static_cast<std::size_t>(std::countr_zero(plan.n_mother));

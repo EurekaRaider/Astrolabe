@@ -246,6 +246,14 @@ HostEngine::run_parallel_wideband_stations(engine_detail::ParallelSchedulePlan& 
 
     auto wide_burst_res = capture_calibrated_burst_arbitrated(wide_cfg);
     if (!wide_burst_res) return std::unexpected(wide_burst_res.error());
+    const double actual_wide_fs_hz = wide_burst_res->meta.sample_rate_hz;
+    const double required_span_hz = (sched.max_freq_hz - sched.min_freq_hz) + sched.bw_st_hz;
+    if (actual_wide_fs_hz > 0.0 &&
+        (actual_wide_fs_hz + 1.0 < required_span_hz ||
+         (actual_wide_fs_hz / static_cast<double>(decim)) + 1.0 < sched.bw_st_hz)) {
+        // Hardware coerced wideband sample rate below required Nyquist/passband: serialize safely.
+        return run_serialized_stations(sched.plans);
+    }
     // Heap-share read-only DDC context across worker futures so early errors never dangle.
     auto ctx = build_shared_ddc_ctx(std::move(*wide_burst_res), std::move(sched.all_channels), decim);
 

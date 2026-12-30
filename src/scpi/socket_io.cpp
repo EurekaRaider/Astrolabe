@@ -221,23 +221,35 @@ long recv_some_bytes_timeout(std::intptr_t fd,
                              int timeout_ms) noexcept {
     if (fd < 0) return -1;
     if (max_len_bytes == 0) return 0;
-    const PollStatus status = poll_fd_readable(fd, timeout_ms);
-    if (status == PollStatus::Timeout) return kRecvTimeout;
-    if (status == PollStatus::Error) return -1;
-#ifdef _WIN32
-    const int chunk_bytes = static_cast<int>(std::min<std::size_t>(
-        max_len_bytes, static_cast<std::size_t>(std::numeric_limits<int>::max())));
-    const int n = recv(static_cast<NativeSocket>(fd), static_cast<char*>(dst), chunk_bytes, 0);
-    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return kRecvTimeout;
-    return (n < 0) ? -1 : static_cast<long>(n);
-#else
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
     while (true) {
-        const ssize_t n = ::recv(static_cast<NativeSocket>(fd), dst, max_len_bytes, 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return kRecvTimeout;
+        const int rem_ms = (timeout_ms <= 0) ? 0 : remaining_deadline_ms(deadline);
+        if (timeout_ms > 0 && rem_ms <= 0) return kRecvTimeout;
+        const PollStatus status = poll_fd_readable(fd, rem_ms);
+        if (status == PollStatus::Timeout) return kRecvTimeout;
+        if (status == PollStatus::Error) return -1;
+#ifdef _WIN32
+        const int chunk_bytes = static_cast<int>(std::min<std::size_t>(
+            max_len_bytes, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+        const int n = recv(static_cast<NativeSocket>(fd), static_cast<char*>(dst), chunk_bytes, 0);
+        if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+            if (timeout_ms <= 0 || remaining_deadline_ms(deadline) <= 0) return kRecvTimeout;
+            continue;
+        }
         return (n < 0) ? -1 : static_cast<long>(n);
-    }
+#else
+        // Use MSG_DONTWAIT so a spurious poll() readiness wakeup can never block indefinitely.
+        const ssize_t n =
+            ::recv(static_cast<NativeSocket>(fd), dst, max_len_bytes, MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (timeout_ms <= 0 || remaining_deadline_ms(deadline) <= 0) return kRecvTimeout;
+            continue;
+        }
+        return (n < 0) ? -1 : static_cast<long>(n);
 #endif
+    }
 }
 
 long recv_some_bytes(std::intptr_t fd, void* dst, std::size_t max_len_bytes) noexcept {
@@ -258,6 +270,7 @@ bool recv_exact_bytes_timeout(std::intptr_t fd,
         const int rem_ms = remaining_deadline_ms(deadline);
         if (rem_ms <= 0) return false;
         const long n = recv_some_bytes_timeout(fd, ptr + got_bytes, len_bytes - got_bytes, rem_ms);
+        if (n == kRecvTimeout) continue;
         if (n <= 0) return false;
         got_bytes += static_cast<std::size_t>(n);
     }

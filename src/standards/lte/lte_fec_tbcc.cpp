@@ -169,7 +169,10 @@ Result<std::vector<std::uint8_t>> lte_tbcc_deratematch_decode(
     const auto perm = build_subblock_interleaver_map(num_info_bits);
     const std::size_t kw_len = 3 * num_info_bits;
     std::vector<float> kw_llrs(kw_len, 0.0f);
-    for (std::size_t i = 0; i < coded_llrs.size(); ++i) kw_llrs[i % kw_len] += coded_llrs[i];
+    for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
+        const float v = std::clamp(coded_llrs[i], -1e4f, 1e4f);
+        kw_llrs[i % kw_len] = std::clamp(kw_llrs[i % kw_len] + v, -1e6f, 1e6f);
+    }
 
     std::array<std::vector<float>, 3> stream_llrs;
     for (std::size_t s = 0; s < 3; ++s) {

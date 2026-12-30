@@ -73,7 +73,8 @@ constexpr std::array<std::string_view, 19> kContModes{{
                               "Unknown GPRF demodulator mode: '" + up + "'");
         }
     }
-    auto g = parse_opt_double(params, "gate_dbm", "Invalid GPRF gate_dbm");
+    auto g = parse_ranged_double(params, "gate_dbm", -180.0, 100.0,
+                                 "GPRF gate_dbm must be in [-180, 100]");
     if (!g) return std::unexpected(g.error());
     opt.gate_thresh_dbm = *g;
     auto cb = parse_opt_double(params, "chan_bw_hz", "Invalid GPRF chan_bw_hz");

@@ -358,9 +358,9 @@ namespace {
     }
     const double eff_sr_hz = patch.sample_rate_hz.value_or(base_cfg.sample_rate_hz);
     const double eff_time_s = patch.capture_time_s.value_or(base_cfg.capture_time_s);
-    if (eff_sr_hz * eff_time_s > 64.0e6) {
+    if (eff_sr_hz * eff_time_s > 67108864.0) {
         err_out = cap_exceeded_json("Capture sample budget (sample_rate_hz * capture_time_s) "
-                                    "exceeds 64M samples per channel");
+                                    "exceeds 64Mi samples per channel");
         return false;
     }
     return true;

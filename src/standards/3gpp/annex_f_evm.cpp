@@ -287,6 +287,25 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
     return std::span<ComplexF>(scratch.deprec_syms);
 }
 
+[[nodiscard]] std::size_t build_active_symbol_mask(const SlotGridSpec& spec,
+                                                   const AnnexFEvmConfig& cfg,
+                                                   std::array<std::uint8_t, 14>& mask_out) noexcept {
+    mask_out.fill(0u);
+    for (const auto& p : cfg.dmrs_pilots) {
+        if (p.symbol_idx < spec.symbols_per_slot && p.symbol_idx < mask_out.size()) {
+            mask_out[p.symbol_idx] = 1u;
+        }
+    }
+    for (std::size_t l : cfg.data_symbol_indices) {
+        if (l < spec.symbols_per_slot && l < mask_out.size()) mask_out[l] = 1u;
+    }
+    std::size_t cnt = 0;
+    for (std::size_t l = 0; l < spec.symbols_per_slot && l < mask_out.size(); ++l) {
+        cnt += mask_out[l];
+    }
+    return cnt;
+}
+
 [[nodiscard]] Result<WindowEvalSummary> evaluate_single_cp_window(
     const SlotGridSpec& spec,
     std::span<const ComplexF> slot_iq,
@@ -296,8 +315,13 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
     AnnexFScratch& scratch,
     dsp::IFftBackend& fft) {
     WindowEvalSummary out;
+    std::array<std::uint8_t, 14> active_mask{};
+    const std::size_t active_cnt = build_active_symbol_mask(spec, cfg, active_mask);
+    const auto mask_span =
+        (active_cnt > 0) ? std::span<const std::uint8_t>(active_mask.data(), spec.symbols_per_slot)
+                         : std::span<const std::uint8_t>{};
     auto grid_res = demodulate_slot_grid(spec, slot_iq, cfg.slot_in_subframe, cp_offset_samples,
-                                         fft, &out.avg_dc);
+                                         fft, &out.avg_dc, mask_span);
     if (!grid_res) return std::unexpected(grid_res.error());
     out.raw_grid = std::move(*grid_res);
 
@@ -334,7 +358,8 @@ void despread_post_dft_occ(std::span<const ComplexF> deprec,
     }
 
     if (collect_symbols) {
-        out.avg_dc -= mod_dc_sum / static_cast<float>(spec.symbols_per_slot);
+        const std::size_t dc_den = (active_cnt > 0) ? active_cnt : spec.symbols_per_slot;
+        out.avg_dc -= mod_dc_sum / static_cast<float>(dc_den);
     }
     if (ref2_sum > 0.0 && sym_cnt > 0) {
         const double mean_ref2 = ref2_sum / static_cast<double>(sym_cnt);

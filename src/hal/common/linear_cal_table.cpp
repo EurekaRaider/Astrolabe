@@ -177,6 +177,9 @@ void upsert_cal_point_2d(std::vector<CalPoint2D>& table, const CalPoint2D& pt) {
 }
 
 void sort_cal_points_2d(std::vector<CalPoint2D>& vec) {
+    std::erase_if(vec, [](const CalPoint2D& p) {
+        return !std::isfinite(p.freq_hz) || !std::isfinite(p.gain_db) || !std::isfinite(p.offset_db);
+    });
     std::sort(vec.begin(), vec.end(), [](const CalPoint2D& a, const CalPoint2D& b) {
         if (a.channel != b.channel) return a.channel < b.channel;
         if (a.freq_hz != b.freq_hz) return a.freq_hz < b.freq_hz;
@@ -336,6 +339,10 @@ IndexedGainCeilingTable IndexedGainCeilingTable::build(const std::vector<CalGain
     IndexedGainCeilingTable idx;
     if (vec.empty()) return idx;
     std::vector<CalGainCeiling> sorted = vec;
+    std::erase_if(sorted, [](const CalGainCeiling& c) {
+        return !std::isfinite(c.freq_hz) || !std::isfinite(c.max_linear_gain_db);
+    });
+    if (sorted.empty()) return idx;
     std::stable_sort(sorted.begin(), sorted.end(),
                      [](const CalGainCeiling& a, const CalGainCeiling& b) {
                          if (a.channel != b.channel) return a.channel < b.channel;
@@ -418,43 +425,6 @@ double resolve_calibrated_tx_gain_offset_db(const std::vector<CalPoint2D>& table
         freq_hz, base_gain_db, min_gain_db, max_gain_db, channel);
 }
 
-void compute_iq_compensation_matrix(double iq_phase_rad,
-                                    double iq_gain,
-                                    float& out_m10,
-                                    float& out_m11) noexcept {
-    const double cos_p = std::cos(iq_phase_rad);
-    const double raw_denom = (1.0 + iq_gain) * (std::abs(cos_p) > 1e-6 ? cos_p : 1.0);
-    const double denom = std::abs(raw_denom) > 1e-6 ? raw_denom : 1.0;
-    out_m10 = static_cast<float>(std::abs(cos_p) > 1e-6 ? std::tan(iq_phase_rad) : 0.0);
-    out_m11 = static_cast<float>(1.0 / denom);
-}
-
-const CalPoint2D* find_nearest_lower_gain_point(const std::vector<CalPoint2D>& table,
-                                                std::size_t channel,
-                                                double freq_hz,
-                                                double upper_gain_db) noexcept {
-    const CalPoint2D* nearest_lower = nullptr;
-    for (const auto& p : table) {
-        if (p.channel != channel || std::abs(p.freq_hz - freq_hz) > kFreqColTolHz) continue;
-        if (upper_gain_db - p.gain_db >= 0.5 && (!nearest_lower || p.gain_db > nearest_lower->gain_db)) {
-            nearest_lower = &p;
-        }
-    }
-    return nearest_lower;
-}
-
-std::optional<double> lock_ceiling_from_lower_points(const std::vector<CalPoint2D>& table,
-                                                     std::vector<CalGainCeiling>& ceilings,
-                                                     std::size_t channel,
-                                                     double freq_hz,
-                                                     double saturated_gain_db) {
-    const CalPoint2D* nearest_lower =
-        find_nearest_lower_gain_point(table, channel, freq_hz, saturated_gain_db);
-    if (!nearest_lower) return std::nullopt;
-    upsert_gain_ceiling(ceilings, CalGainCeiling{freq_hz, nearest_lower->gain_db, channel});
-    return nearest_lower->gain_db;
-}
-
 bool is_gain_step_compressed(double dg_db, double doff_db) noexcept {
     constexpr double kMinCompDb = 1.0;
     constexpr double kMinCompSlope = 0.45;
@@ -464,15 +434,33 @@ bool is_gain_step_compressed(double dg_db, double doff_db) noexcept {
 CalRecordStatus check_and_upsert_cal_gain_point(std::vector<CalPoint2D>& table,
                                                 std::vector<CalGainCeiling>& ceilings,
                                                 const CalPoint2D& cand) {
-    if (const CalPoint2D* nearest_lower =
-            find_nearest_lower_gain_point(table, cand.channel, cand.freq_hz, cand.gain_db);
-        nearest_lower != nullptr) {
-        const double dg_db = cand.gain_db - nearest_lower->gain_db;
-        const double doff_db = cand.offset_db - nearest_lower->offset_db;
-        if (is_gain_step_compressed(dg_db, doff_db)) {
-            const double lin_ceil_db = nearest_lower->gain_db;
-            upsert_gain_ceiling(ceilings, CalGainCeiling{cand.freq_hz, lin_ceil_db, cand.channel});
-            return CalRecordStatus{false, true, lin_ceil_db};
+    const CalPoint2D* comp_anchor = nullptr;
+    for (const auto& p : table) {
+        if (p.channel != cand.channel || std::abs(p.freq_hz - cand.freq_hz) > kFreqColTolHz) continue;
+        if (is_gain_step_compressed(cand.gain_db - p.gain_db, cand.offset_db - p.offset_db) &&
+            (!comp_anchor || p.gain_db > comp_anchor->gain_db)) {
+            comp_anchor = &p;
+        }
+    }
+    if (comp_anchor != nullptr) {
+        const double lin_ceil_db = comp_anchor->gain_db;
+        std::erase_if(table, [&](const CalPoint2D& p) {
+            return p.channel == cand.channel && std::abs(p.freq_hz - cand.freq_hz) <= kFreqColTolHz &&
+                   p.gain_db > lin_ceil_db + 1e-3;
+        });
+        upsert_gain_ceiling(ceilings, CalGainCeiling{cand.freq_hz, lin_ceil_db, cand.channel});
+        return CalRecordStatus{false, true, lin_ceil_db};
+    }
+    const auto existing_ceil = std::find_if(ceilings.begin(), ceilings.end(), [&](const CalGainCeiling& e) {
+        return e.channel == cand.channel && std::abs(e.freq_hz - cand.freq_hz) <= kFreqColTolHz &&
+               cand.gain_db > e.max_linear_gain_db + 1e-3;
+    });
+    if (existing_ceil != ceilings.end()) {
+        if (const CalPoint2D* low = find_nearest_lower_gain_point(table, cand.channel, cand.freq_hz, cand.gain_db)) {
+            const double dg = cand.gain_db - low->gain_db;
+            if (dg >= 0.5 && (cand.offset_db - low->offset_db) / dg >= 0.45) {
+                return CalRecordStatus{false, true, existing_ceil->max_linear_gain_db};
+            }
         }
     }
 

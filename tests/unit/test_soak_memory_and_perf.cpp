@@ -238,7 +238,9 @@ void exercise_engine_hotcal_and_multidut_rst(HostEngine& engine,
                                              std::size_t iter) {
     if ((iter % 12) == 0) {
         (void)router.execute_line(
-            "ROUT:SOAK1:BIND 0; :ROUT:SOAK1:CONF GPRF,2.44e9; *RST; *CLS");
+            "ROUT:INST1:BIND 0; :ROUT:INST1:CONF GPRF,2.44e9; *RST; *CLS");
+        const auto err = router.execute_line("SYST:ERR?");
+        EXPECT_TRUE(err.has_value() && err->rfind("0,", 0) == 0) << (err ? *err : "<no response>");
     }
     if ((iter % 36) == 0) {
         CalibrationPoint pt{};
@@ -265,6 +267,9 @@ void verify_soak_rss_and_latency(std::size_t total_iters,
     const double rss_delta_mib = static_cast<double>(rss_delta_bytes) / (1024.0 * 1024.0);
     std::cout << "[SOAK] iters=" << total_iters << " RSS baseline=" << rss_base_mib
               << " MiB -> final=" << rss_final_mib << " MiB (delta=" << rss_delta_mib << " MiB)\n";
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+    EXPECT_GT(rss_baseline_bytes, 0u) << "Process RSS telemetry returned 0 on supported OS";
+#endif
 
     // Strict < 8 MiB ceiling on live heap (ASan) / physical RSS (Release/Fallback/Coverage);
     // 48 MiB slack only for TSan per-thread shadow history buffers.

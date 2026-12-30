@@ -77,6 +77,9 @@ constexpr std::array<std::array<std::uint8_t, 2>, 20> kRm20ExtraCols{{
     {{1, 1}}, {{0, 1}}, {{1, 1}}, {{1, 1}}, {{0, 0}}, {{0, 0}},
 }};
 
+// Minimum RM(32, O) output length for full GF(2) column rank on kRmMatrix[0..E-1, 0..O-1].
+constexpr std::array<std::size_t, 12> kRm32MinFullRankE{{0, 1, 3, 3, 5, 6, 11, 11, 11, 11, 11, 17}};
+
 [[nodiscard]] std::uint8_t rm_base_bit(std::uint16_t word,
                                        std::size_t num_info,
                                        std::size_t row) noexcept {
@@ -159,9 +162,9 @@ bool verify_crc_bits(std::span<const std::uint8_t> bits_with_crc,
 Result<std::vector<std::uint8_t>> encode_rm32_uci_bits(std::span<const std::uint8_t> info_bits,
                                                        std::size_t out_coded_bits) {
     const std::size_t k = info_bits.size();
-    if (k == 0 || k > 11 || out_coded_bits == 0) {
+    if (k == 0 || k > 11 || out_coded_bits < kRm32MinFullRankE[k]) {
         return make_error(ErrorCode::InvalidArgument,
-                          "RM32 UCI encoder requires 1..11 info bits and non-zero output length");
+                          "RM32 UCI encoder requires 1..11 info bits and full-rank coded length");
     }
     std::uint16_t word = 0u;
     for (std::size_t n = 0; n < k; ++n) {
@@ -176,9 +179,10 @@ Result<std::vector<std::uint8_t>> encode_rm32_uci_bits(std::span<const std::uint
 
 Result<std::vector<std::uint8_t>> decode_rm32_uci_llrs(std::span<const float> coded_llrs,
                                                        std::size_t num_info_bits) {
-    if (num_info_bits == 0 || num_info_bits > 11 || coded_llrs.empty()) {
+    if (num_info_bits == 0 || num_info_bits > 11 ||
+        coded_llrs.size() < kRm32MinFullRankE[num_info_bits]) {
         return make_error(ErrorCode::InvalidArgument,
-                          "RM32 UCI decoder requires 1..11 info bits and non-empty LLRs");
+                          "RM32 UCI decoder requires 1..11 info bits and full-rank LLR length");
     }
     std::array<double, 32> folded{};
     for (std::size_t i = 0; i < coded_llrs.size(); ++i) {
@@ -217,6 +221,9 @@ Result<std::vector<std::uint8_t>> encode_small_uci_bits(std::span<const std::uin
         return out;
     }
     if (k == 2) {
+        if (out_coded_bits < 2) {
+            return make_error(ErrorCode::InvalidArgument, "2-bit simplex UCI requires >= 2 bits");
+        }
         const std::array<std::uint8_t, 3> simplex{{
             static_cast<std::uint8_t>(info_bits[0] & 1u),
             static_cast<std::uint8_t>(info_bits[1] & 1u),
@@ -239,7 +246,12 @@ Result<std::vector<std::uint8_t>> decode_small_uci_llrs(std::span<const float> c
         for (float l : coded_llrs) sum += static_cast<double>(l);
         return std::vector<std::uint8_t>{static_cast<std::uint8_t>(sum < 0.0 ? 1u : 0u)};
     }
-    if (num_info_bits == 2) return decode_simplex_2bit(coded_llrs);
+    if (num_info_bits == 2) {
+        if (coded_llrs.size() < 2) {
+            return make_error(ErrorCode::InvalidArgument, "2-bit simplex UCI requires >= 2 LLRs");
+        }
+        return decode_simplex_2bit(coded_llrs);
+    }
     return decode_rm32_uci_llrs(coded_llrs, num_info_bits);
 }
 

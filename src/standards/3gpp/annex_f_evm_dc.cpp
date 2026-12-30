@@ -294,6 +294,7 @@ void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
 
 [[nodiscard]] bool reconstruct_tp_subcarriers(const AnnexFEvmConfig& cfg,
                                               std::size_t d_idx,
+                                              std::size_t expected_active_sc,
                                               std::span<const ComplexF> ideal_syms,
                                               ComplexF cpe_conj,
                                               dsp::IFftBackend& fft,
@@ -301,7 +302,7 @@ void accumulate_pilot_dc_contribution(const SlotGridSpec& spec,
     std::vector<ComplexF> pre_dft;
     std::span<const ComplexF> pre_in = ideal_syms;
     const std::size_t sf = cfg.post_dft_occ_sf;
-    if (sf == 2 || sf == 4) {
+    if ((sf == 2 || sf == 4) && ideal_syms.size() * sf == expected_active_sc) {
         pre_dft.resize(ideal_syms.size() * sf);
         for (std::size_t m = 0; m < sf; ++m) {
             for (std::size_t r = 0; r < ideal_syms.size(); ++r) {
@@ -359,9 +360,14 @@ void accumulate_data_dc_contribution(const SlotGridSpec& spec,
         return;
     }
 
+    std::size_t expected_active_sc = cfg.alloc_sc_count;
+    if (has_mask) {
+        expected_active_sc = 0;
+        for (bool en : cfg.data_sc_masks[d_idx]) expected_active_sc += en ? 1u : 0u;
+    }
     std::vector<ComplexF> x_sc;
     if (cfg.transform_precoding) {
-        if (!reconstruct_tp_subcarriers(cfg, d_idx, ideal_syms, cpe_conj, fft, x_sc)) return;
+        if (!reconstruct_tp_subcarriers(cfg, d_idx, expected_active_sc, ideal_syms, cpe_conj, fft, x_sc)) return;
     } else {
         x_sc.resize(ideal_syms.size());
         for (std::size_t i = 0; i < ideal_syms.size(); ++i) x_sc[i] = ideal_syms[i] * cpe_conj;

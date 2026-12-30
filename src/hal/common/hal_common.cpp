@@ -201,15 +201,17 @@ Result<void> validate_hal_loss_and_gain_overrides(
     double max_gain_db,
     std::string_view role_label,
     std::string_view model_name) {
-    if (path_loss_override_db && !std::isfinite(*path_loss_override_db)) {
+    constexpr double kMaxAbsLossDb = 200.0;
+    if (path_loss_override_db &&
+        (!std::isfinite(*path_loss_override_db) || std::abs(*path_loss_override_db) > kMaxAbsLossDb)) {
         return make_error(ErrorCode::InvalidArgument,
-                          "Non-finite " + std::string(role_label) + " path_loss_override_db");
+                          std::string(role_label) + " path_loss_override_db must be in [-200, 200] dB");
     }
     for (const auto& ov : channel_loss_override_db) {
-        if (ov && !std::isfinite(*ov)) {
+        if (ov && (!std::isfinite(*ov) || std::abs(*ov) > kMaxAbsLossDb)) {
             return make_error(ErrorCode::InvalidArgument,
-                              "Non-finite " + std::string(role_label) +
-                                  " channel_loss_override_db");
+                              std::string(role_label) +
+                                  " channel_loss_override_db must be in [-200, 200] dB");
         }
     }
     if (hw_gain_override_db) {
@@ -416,6 +418,10 @@ Result<double> apply_hal_rx_channel_cal(const IRfDevice& dev,
         });
     const auto amp_scale =
         extra_amp_scale * static_cast<float>(std::pow(10.0, (rx_cal_db + fixture_loss_db) / 20.0));
+    if (!std::isfinite(amp_scale) || amp_scale <= 0.0f) {
+        return make_error(ErrorCode::CalibrationError,
+                          "Combined RX calibration and fixture path loss overflowed scale factor");
+    }
 
     ComplexF ch_dc = cal ? cal->rx_dc_offset : ComplexF{0.0f, 0.0f};
     const float iq00 = cal ? cal->iq_m00 : 1.0f;
@@ -441,6 +447,43 @@ Result<double> apply_hal_rx_channel_cal(const IRfDevice& dev,
         dsp::frequency_shift_inplace(ch_view, dphi_rad);
     }
     return fixture_loss_db;
+}
+
+void compute_iq_compensation_matrix(double iq_phase_rad,
+                                    double iq_gain,
+                                    float& out_m10,
+                                    float& out_m11) noexcept {
+    const double cos_p = std::cos(iq_phase_rad);
+    const double raw_denom = (1.0 + iq_gain) * (std::abs(cos_p) > 1e-6 ? cos_p : 1.0);
+    const double denom = std::abs(raw_denom) > 1e-6 ? raw_denom : 1.0;
+    out_m10 = static_cast<float>(std::abs(cos_p) > 1e-6 ? std::tan(iq_phase_rad) : 0.0);
+    out_m11 = static_cast<float>(1.0 / denom);
+}
+
+const CalPoint2D* find_nearest_lower_gain_point(const std::vector<CalPoint2D>& table,
+                                                std::size_t channel,
+                                                double freq_hz,
+                                                double upper_gain_db) noexcept {
+    const CalPoint2D* nearest_lower = nullptr;
+    for (const auto& p : table) {
+        if (p.channel != channel || std::abs(p.freq_hz - freq_hz) > 1.0e6) continue;
+        if (upper_gain_db - p.gain_db >= 0.5 && (!nearest_lower || p.gain_db > nearest_lower->gain_db)) {
+            nearest_lower = &p;
+        }
+    }
+    return nearest_lower;
+}
+
+std::optional<double> lock_ceiling_from_lower_points(const std::vector<CalPoint2D>& table,
+                                                     std::vector<CalGainCeiling>& ceilings,
+                                                     std::size_t channel,
+                                                     double freq_hz,
+                                                     double saturated_gain_db) {
+    const CalPoint2D* nearest_lower =
+        find_nearest_lower_gain_point(table, channel, freq_hz, saturated_gain_db);
+    if (!nearest_lower) return std::nullopt;
+    upsert_gain_ceiling(ceilings, CalGainCeiling{freq_hz, nearest_lower->gain_db, channel});
+    return nearest_lower->gain_db;
 }
 
 } // namespace astrolabe::hal

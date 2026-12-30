@@ -129,6 +129,8 @@ Result<double> write_iq_payload(const std::string& path,
         out.write(reinterpret_cast<const char*>(buf.data()),
                   static_cast<std::streamsize>(buf.size() * sizeof(std::int16_t)));
     }
+    out.flush();
+    out.close();
     if (!out) {
         return make_error(ErrorCode::StorageError, "Failed writing IQ payload: " + path);
     }

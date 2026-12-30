@@ -162,9 +162,9 @@ struct GfskFrameSync {
             fs.icft_hz = average_interior_preamble_icft(mode, sym_freq_hz, best_off, pr.preamble_syms);
             fs.framed = true;
             fs.pkt_off = best_off;
-            // For Classic BR DH1 (<= 27B -> <= 126 + 8 + 216 + 16 = 366 syms), payload header is 8 bits.
+            // Classic BR DH1 (<=27B -> <=366 syms) uses 8-bit header; DH3/DH5 (>=28B -> >=382 syms) uses 16-bit.
             const std::size_t hdr_syms =
-                (mode == BtMode::Br && (n_syms - best_off) <= 400) ? (126 + 8) : pr.payload_hdr_syms;
+                (mode == BtMode::Br && (n_syms - best_off) <= 374) ? (126 + 8) : pr.payload_hdr_syms;
             if (best_off + hdr_syms + pr.crc_tail_syms + 16 <= n_syms) {
                 fs.pay_lo = best_off + hdr_syms;
                 fs.pay_hi = n_syms - pr.crc_tail_syms;

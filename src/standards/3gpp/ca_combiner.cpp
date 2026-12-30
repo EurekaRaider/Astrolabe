@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -382,13 +383,12 @@ Result<IdealBasebandWaveform> combine_2cc_waveforms(const IdealBasebandWaveform&
                              std::vector<ComplexF>(n_len)};
     for (std::size_t i = 0; i < n_len; ++i) wf.samples[i] = up0->first[i] + up1->first[i];
 
-    const auto stats = dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples.data(), active_len));
+    const auto active_span = gate_2cc_active_iq(
+        std::span<const ComplexF>(wf.samples.data(), active_len), wide_sample_rate_hz);
+    const auto stats = dsp::compute_power_stats_mw(active_span);
     const float inv_rms = (stats.mean_mw > 1e-20) ? static_cast<float>(1.0 / std::sqrt(stats.mean_mw)) : 1.0f;
     for (auto& s : wf.samples) s *= inv_rms;
-    const auto norm_stats =
-        dsp::compute_power_stats_mw(std::span<const ComplexF>(wf.samples.data(), active_len));
-    wf.papr_db =
-        10.0 * std::log10(std::max(1.0, norm_stats.peak_mw / std::max(1e-12, norm_stats.mean_mw)));
+    wf.papr_db = 10.0 * std::log10(std::max(1.0, stats.peak_mw / std::max(1e-12, stats.mean_mw)));
     return wf;
 }
 
@@ -451,8 +451,10 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
     const double p_rms_dbm = 10.0 * std::log10(std::max(1e-20, pwr.mean_mw));
     const double p_peak_dbm = 10.0 * std::log10(std::max(1e-20, pwr.peak_mw));
 
+    const std::size_t psd_fft = std::clamp<std::size_t>(
+        std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, wide_burst.meta.sample_rate_hz / 7500.0))), 4096, 32768);
     auto tr_res = build_burst_spectrum_trace(
-        active_iq, wide_burst.meta.center_freq_hz, wide_burst.meta.sample_rate_hz, fft, 4096);
+        active_iq, wide_burst.meta.center_freq_hz, wide_burst.meta.sample_rate_hz, fft, psd_fft);
     if (!tr_res) return std::unexpected(tr_res.error());
     const double agg_obw_hz =
         compute_obw_99_hz(*tr_res, wide_burst.meta.center_freq_hz, 0.55 * aggregated_bw_hz);
@@ -474,12 +476,10 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
     tr_res->mask_segments = build_3gpp_sem_mask_overlay(
         *tr_res, wide_burst.meta.center_freq_hz, aggregated_bw_hz, agg_sem_segments);
 
-    const bool aclr_ok = (!aclr.available || (aclr.worst_adj_dbc <= aclr_limit_dbc)) &&
-                         (!aclr.utra1_available || (std::max(aclr.utra1_lower_dbc, aclr.utra1_upper_dbc) <= -33.0)) &&
-                         (!aclr.utra2_available || (std::max(aclr.utra2_lower_dbc, aclr.utra2_upper_dbc) <= -36.0));
+    const bool aclr_ok = check_3gpp_aclr_pass(
+        aclr, aclr_limit_dbc, -33.0, (aggregated_bw_hz >= 4.9e6) ? -36.0 : 999.0);
     const double p0_dbm = metric_or_default(cc0, "POWER_RMS", p_rms_dbm - 3.0);
     const double p1_dbm = metric_or_default(cc1, "POWER_RMS", p_rms_dbm - 3.0);
-
     MeasurementResult out;
     out.standard = standard_label;
     out.pass = cc0.pass && cc1.pass && sem.pass && aclr_ok;
@@ -489,8 +489,7 @@ Result<MeasurementResult> merge_2cc_results(const std::string& standard_label,
     out.hw_gain_db = wide_burst.meta.hw_gain_db;
     out.spectrum = std::move(*tr_res);
     out.constellation = cc0.constellation;
-    out.constellation.insert(out.constellation.end(), cc1.constellation.begin(),
-                             cc1.constellation.end());
+    out.constellation.insert(out.constellation.end(), cc1.constellation.begin(), cc1.constellation.end());
     out.rb_profile = merge_2cc_rb_profiles(cc0, cc1, p0_dbm, p1_dbm);
     populate_2cc_metrics(cc0, cc1, p_rms_dbm, p_peak_dbm, agg_obw_hz, aclr, sem, aclr_limit_dbc,
                          out.metrics);

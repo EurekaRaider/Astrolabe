@@ -28,7 +28,12 @@ namespace {
 [[nodiscard]] Result<std::vector<ComplexF>> build_nr_srs_seq(const NrResolvedConfig& cfg,
                                                              std::size_t& ktc_out) {
     ktc_out = (cfg.srs_ktc == 4) ? 4 : 2;
-    const std::size_t m_srs = std::max<std::size_t>(6, ((12 * cfg.rb_num / ktc_out) / 6) * 6);
+    const std::size_t m_srs = ((12 * cfg.rb_num / ktc_out) / 6) * 6;
+    const std::size_t eff_rb = (m_srs * ktc_out) / 12u;
+    if (m_srs < 6 || eff_rb == 0 || cfg.rb_start + eff_rb > cfg.grid.max_rb) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "NR5G SRS RB allocation too small or out of BWP for comb factor");
+    }
     return threegpp::generate_low_papr_sequence(m_srs, cfg.cell_id % 30, 0, 0.0);
 }
 
@@ -113,26 +118,6 @@ Result<IdealBasebandWaveform> generate_nr_srs(const NrResolvedConfig& cfg, dsp::
     return res;
 }
 
-[[nodiscard]] bool nr_srs_needs_leading_zero_pad(std::span<const ComplexF> iq,
-                                                 std::size_t slot_len) noexcept {
-    if (iq.size() < slot_len) return true;
-    constexpr std::size_t kBlk = 32;
-    const std::size_t n_blk = iq.size() / kBlk;
-    if (n_blk == 0) return false;
-    double peak_mw = 0.0;
-    for (std::size_t b = 0; b < n_blk; ++b) {
-        peak_mw = std::max(peak_mw, dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw);
-    }
-    if (!(peak_mw > 1e-20)) return false;
-    const double thresh = 0.10 * peak_mw;
-    for (std::size_t b = 0; b < n_blk; ++b) {
-        if (dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw >= thresh) {
-            return (b * kBlk) < slot_len;
-        }
-    }
-    return false;
-}
-
 Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
                                          const CalibratedBurstMeta& meta,
                                          const NrResolvedConfig& cfg,
@@ -158,12 +143,7 @@ Result<MeasurementResult> analyze_nr_srs(std::span<const ComplexF> iq,
     const std::size_t active_off = srs_active_offset_samples(grid_spec, slot_in_sf, n_sym);
     const std::size_t slot_len = threegpp::slot_total_samples(grid_spec, slot_in_sf);
     std::vector<ComplexF> padded_iq;
-    std::span<const ComplexF> sync_iq = iq;
-    if (nr_srs_needs_leading_zero_pad(iq, slot_len)) {
-        padded_iq.assign(active_off, ComplexF{0.0f, 0.0f});
-        padded_iq.insert(padded_iq.end(), iq.begin(), iq.end());
-        sync_iq = padded_iq;
-    }
+    const auto sync_iq = pad_nr_short_burst_if_needed(iq, active_off, slot_len, padded_iq);
     auto sync =
         threegpp::acquire_slot_sync(sync_iq, grid_spec, slot_in_sf, sc_start, sc_count, pilots, fft);
     if (!sync) return std::unexpected(sync.error());

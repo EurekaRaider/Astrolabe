@@ -62,9 +62,9 @@ namespace {
     }
     if (boosted_cfg.hw_gain_override_db) {
         const double base_gain_db = *boosted_cfg.hw_gain_override_db;
+        const double hi_gain_db = std::max({caps.rx_min_gain_db, base_gain_db, max_safe_gain_db});
         boosted_cfg.hw_gain_override_db =
-            std::clamp(base_gain_db + 20.0, caps.rx_min_gain_db,
-                       std::max(base_gain_db, max_safe_gain_db));
+            std::clamp(base_gain_db + 20.0, caps.rx_min_gain_db, hi_gain_db);
     } else {
         const double min_safe_refl_dbm =
             device.nominal_rx_ref_level_dbm_for_gain(max_safe_gain_db);
@@ -75,24 +75,27 @@ namespace {
     return boosted_cfg;
 }
 
-[[nodiscard]] Result<void> verify_stitch_segment_saturation(const CalibratedIqBurst& burst,
+[[nodiscard]] Result<void> verify_stitch_segment_saturation(const HardwareCapabilities& caps,
+                                                            const CalibratedIqBurst& burst,
                                                             double seg_center_freq_hz) {
-    if (!burst.meta.is_saturated) return {};
-    const auto pwr = dsp::compute_power_stats_mw(burst.channel_view(0));
-    const double mean_dbm =
-        (pwr.mean_mw > 1e-20) ? (10.0 * std::log10(pwr.mean_mw)) : -200.0;
-    const double ch0_loss_db = !burst.meta.channel_fixture_loss_db.empty()
-                                   ? burst.meta.channel_fixture_loss_db[0]
-                                   : burst.meta.applied_fixture_loss_db;
-    // Compare at the SDR RF connector plane (subtracting DUT fixture path loss).
-    if ((mean_dbm - ch0_loss_db) > burst.meta.adc_full_scale_dbm - 2.0) {
-        return make_error(
-            ErrorCode::DynamicRangeOverload,
-            "Signal overdriven (dynamic range overload): stitched spectrum segment at " +
-                engine_detail::fmt_db(seg_center_freq_hz / 1e6) +
-                " MHz saturated ADC; raise VSA:REFL or lower VSA:GAIN");
+    bool overloaded = burst.meta.is_saturated ||
+                      (!burst.meta.channel_saturated.empty() && burst.meta.channel_saturated[0] != 0u);
+    if (!overloaded) {
+        const auto pwr = dsp::compute_power_stats_mw(burst.channel_view(0));
+        const double peak_dbm =
+            (pwr.peak_mw > 1e-20) ? (10.0 * std::log10(pwr.peak_mw)) : -200.0;
+        const double ch0_loss_db = !burst.meta.channel_fixture_loss_db.empty()
+                                       ? burst.meta.channel_fixture_loss_db[0]
+                                       : burst.meta.applied_fixture_loss_db;
+        // Compare peak power at the SDR RF connector plane (subtracting DUT fixture path loss).
+        if ((peak_dbm - ch0_loss_db) > caps.rx_max_peak_input_dbm) overloaded = true;
     }
-    return {};
+    if (!overloaded) return {};
+    return make_error(
+        ErrorCode::DynamicRangeOverload,
+        "Signal overdriven (dynamic range overload): stitched spectrum segment at " +
+            engine_detail::fmt_db(seg_center_freq_hz / 1e6) +
+            " MHz saturated ADC; raise VSA:REFL or lower VSA:GAIN");
 }
 
 [[nodiscard]] Result<void> validate_stitch_span_bounds(const VsaConfig& base_cfg,
@@ -178,7 +181,8 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
     double total_span_hz,
     double rbw_hz,
     const std::optional<double>& loss_override_db,
-    double* primary_hw_gain_db_out) {
+    double* primary_hw_gain_db_out,
+    std::uint64_t* primary_cal_ver_out) {
     const auto& caps = device_->capabilities();
     if (auto ok = validate_stitch_span_bounds(base_cfg, caps, center_freq_hz, total_span_hz,
                                               loss_override_db);
@@ -194,6 +198,7 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
     std::vector<dsp::SegmentPsd> seg_psds;
     double best_dist_hz = std::numeric_limits<double>::infinity();
     double selected_gain_db = 0.0;
+    std::uint64_t selected_cal_ver = 0;
 
     const auto capture_seg = [&](const dsp::SegmentSpec& seg) {
         return capture_stitched_segment_with_fallback(
@@ -218,12 +223,13 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
             }
         }
         const auto& seg = plan_res->segments[i];
-        if (auto sat = verify_stitch_segment_saturation(*burst, seg.center_freq_hz); !sat) {
+        if (auto sat = verify_stitch_segment_saturation(caps, *burst, seg.center_freq_hz); !sat) {
             return std::unexpected(sat.error());
         }
         if (std::abs(seg.center_freq_hz - center_freq_hz) + 1e-3 < best_dist_hz) {
             best_dist_hz = std::abs(seg.center_freq_hz - center_freq_hz);
             selected_gain_db = burst->meta.hw_gain_db;
+            selected_cal_ver = burst->meta.calibration_version;
         }
         auto psd = dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
             burst->channel_view(0), seg.center_freq_hz, burst->meta.sample_rate_hz,
@@ -232,6 +238,7 @@ Result<SpectrumTrace> HostEngine::capture_stitched_spectrum_impl(
         seg_psds.push_back(std::move(*psd));
     }
     if (primary_hw_gain_db_out) *primary_hw_gain_db_out = selected_gain_db;
+    if (primary_cal_ver_out) *primary_cal_ver_out = selected_cal_ver;
     return dsp::SegmentedSpectrumStitcher::stitch(*plan_res, seg_psds);
 }
 
@@ -275,8 +282,10 @@ Result<MeasurementResult> HostEngine::run_stitched_mask_with_config(
     engine_detail::apply_fixture_override_from_params(params, eff_cfg.fixture_id);
 
     double primary_hw_gain_db = 0.0;
+    std::uint64_t primary_cal_ver = 0;
     auto trace_res = capture_stitched_spectrum_impl(
-        eff_cfg, eff_cfg.center_freq_hz, total_span_hz, rbw_hz, std::nullopt, &primary_hw_gain_db);
+        eff_cfg, eff_cfg.center_freq_hz, total_span_hz, rbw_hz, std::nullopt, &primary_hw_gain_db,
+        &primary_cal_ver);
     if (!trace_res) {
         return std::unexpected(trace_res.error());
     }
@@ -287,7 +296,7 @@ Result<MeasurementResult> HostEngine::run_stitched_mask_with_config(
         }
         res->center_freq_hz = eff_cfg.center_freq_hz;
         res->hw_gain_db = primary_hw_gain_db;
-        res->calibration_version = device_->active_calibration_version();
+        res->calibration_version = primary_cal_ver;
         res->applied_fixture_loss_db = effective_vsa_loss_db_for(eff_cfg, 0);
         res->timestamp_ms = engine_detail::utc_now_epoch_ms();
     }

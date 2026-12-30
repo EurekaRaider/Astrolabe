@@ -18,7 +18,7 @@ import os
 import re
 import sys
 
-from arch_gate_dag import check_dag_includes
+from arch_gate_dag import check_cmake_dag, check_dag_includes
 from arch_gate_parsers import (
     check_if_else_chains,
     skip_balanced,
@@ -166,7 +166,7 @@ def _step_cpp_non_brace(tok: str, pos: int, clean: str, state: dict[str, object]
             state["in_trailing_req"] = True
         return
     kw = CPP_KW_KIND.get(tok)
-    if kw in ("ctrl", "ns"):
+    if kw in ("ctrl", "ns") and pdepth == 0:
         state["last_kw"] = kw
         if kw == "ns":
             state["saw_pclose"] = False
@@ -463,11 +463,13 @@ def main() -> int:
                     scanned_files += 1
                     inspect_file(repo_root, os.path.join(dp, fn), failures)
 
+    check_cmake_dag(repo_root, failures)
     with open(os.path.join(repo_root, "CMakeLists.txt"), "r", encoding="utf-8") as f:
-        if not re.search(r'option\(\s*ASTROLABE_ENABLE_UHD\s+"[^"]*"\s+OFF\s*\)', f.read()):
+        cmake_no_cmt = re.sub(r"#[^\n]*", "", f.read())
+        if not re.search(r'option\(\s*ASTROLABE_ENABLE_UHD\s+"[^"]*"\s+OFF\s*\)', cmake_no_cmt):
             failures.append("[DEFAULT] ASTROLABE_ENABLE_UHD must default to OFF in CMakeLists.txt")
     with open(os.path.join(repo_root, "include/astrolabe/core/async_logger.hpp"), "r", encoding="utf-8") as f:
-        if "enabled_{false}" not in f.read():
+        if "enabled_{false}" not in strip_c_cpp(f.read()):
             failures.append("[DEFAULT] AsyncLogger must initialize enabled_{false} by default")
     if failures:
         print(f"[FAIL] Static architecture & code-size gate found {len(failures)} violation(s):")

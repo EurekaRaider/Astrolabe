@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 namespace astrolabe::standards::wifi::detail {
@@ -98,9 +99,10 @@ void demux_p_matrix_channel(WifiStandard std,
                             std::size_t n_fft_data,
                             const std::vector<std::vector<std::vector<ComplexF>>>& y_ltf,
                             std::vector<std::array<std::array<ComplexF, 4>, 4>>& h_mimo) noexcept {
-    // When n_ltf == 6 (external 6-stream MU header), 4x4 P-matrix orthogonality holds over 4 symbols.
-    const std::size_t eff_ltf = (n_ltf == 6) ? 4 : n_ltf;
-    const float inv_nltf = 1.0f / static_cast<float>(eff_ltf);
+    // IEEE 802.11 Eq. (21-28) / §27.3.11.10 / §36.3.12.11: 6-LTF uses complex 6x6 DFT P-matrix
+    // P_{6x6}[s, m] = exp(-j*2*pi*s*m/6); other LTF counts use real orthogonal +/-1 kP matrix.
+    const bool use_p6_dft = (n_ltf == 6);
+    const float inv_nltf = 1.0f / static_cast<float>(std::max<std::size_t>(1, n_ltf));
     for (int k : pop_tones) {
         const std::size_t b = sc_to_fft_bin(k, n_fft_data);
         const float ref = ieee_xltf_tone(std, bw, k, ltf_mult);
@@ -110,8 +112,14 @@ void demux_p_matrix_channel(WifiStandard std,
         for (std::size_t r = 0; r < n_rx; ++r) {
             for (std::size_t s = 0; s < n_sts; ++s) {
                 ComplexF acc{0.0f, 0.0f};
-                for (std::size_t m = 0; m < eff_ltf; ++m) {
-                    acc += y_ltf[r][m][b] * ieee_p_matrix(s, m);
+                for (std::size_t m = 0; m < n_ltf; ++m) {
+                    if (use_p6_dft) {
+                        const double ang = (2.0 * std::numbers::pi * static_cast<double>(s * m)) / 6.0;
+                        acc += y_ltf[r][m][b] * ComplexF(static_cast<float>(std::cos(ang)),
+                                                         static_cast<float>(std::sin(ang)));
+                    } else {
+                        acc += y_ltf[r][m][b] * ieee_p_matrix(s, m);
+                    }
                 }
                 h_mimo[b][r][s] = acc * inv_ref;
             }

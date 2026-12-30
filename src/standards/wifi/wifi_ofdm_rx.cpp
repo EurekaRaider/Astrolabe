@@ -392,10 +392,13 @@ void append_stream_evm_metrics(const RxDemodAccum& acc,
                                              std::size_t n_sd,
                                              bool can_check_payload) {
     if (!can_check_payload) return false;
+    const std::size_t n_es =
+        fmt.ldpc ? 1u
+                 : compute_ieee_bcc_nes(fmt.std, n_sd, mcs_spec.bits_per_sc, fmt.n_sts, mcs_spec.rate);
     bool ok = verify_ofdm_payload_fcs(
         rx_coded_bits, mcs_spec.rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_spec.bits_per_sc,
         fmt.n_sts, geom.num_data_syms, fmt.ldpc_extra_sym, fmt.pre_fec_factor,
-        geom.is_he_eht && !fmt.is_he_tb);
+        geom.is_he_eht && !fmt.is_he_tb, n_es);
     if (!ok && fmt.is_he_tb && fmt.ldpc && geom.num_data_syms > 1) {
         ok = verify_ofdm_payload_fcs(
             rx_coded_bits, mcs_spec.rate, fmt.ldpc, fmt.psdu_bytes, n_sd, mcs_spec.bits_per_sc,
@@ -459,10 +462,16 @@ Result<MeasurementResult> demodulate_ofdm_burst(const CalibratedIqBurst& burst,
     auto geom_res = compute_rx_symbol_geometry(fmt, n_fft, sync.pkt_len);
     if (!geom_res) return std::unexpected(geom_res.error());
 
+    const bool is_full_bw_ru_alias =
+        (fmt.bw == WifiBandwidth::Bw20 && fmt.ru_tones == 242) ||
+        (fmt.bw == WifiBandwidth::Bw40 && fmt.ru_tones == 484) ||
+        (fmt.bw == WifiBandwidth::Bw80 && fmt.ru_tones == 996) ||
+        (fmt.bw == WifiBandwidth::Bw160 && fmt.ru_tones == 1992) ||
+        (fmt.bw == WifiBandwidth::Bw320 && fmt.ru_tones == 3984);
     auto ch_est = estimate_mimo_channel_and_weights(
         fmt.std, fmt.bw, *layout_res, n_rx, fmt.n_sts, geom_res->n_ltf, fmt.ltf_mult,
         fmt.xltf_start, geom_res->n_fft_data, geom_res->n_cp_ltf, sync.rx_corr, sync.h_leg, fft,
-        fmt.ru_tones > 0);
+        fmt.ru_tones > 0 && !is_full_bw_ru_alias);
     if (!ch_est) return std::unexpected(ch_est.error());
 
     std::vector<std::uint8_t> rx_coded_bits;

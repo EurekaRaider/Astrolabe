@@ -197,9 +197,11 @@ void ScpiRouter::reset_all_contexts_global() {
     std::vector<std::pair<std::string, std::vector<std::size_t>>> rebind_list;
     for (auto& c : all_ctxs) {
         std::lock_guard<std::mutex> st_lock(c->state_mu);
+        c->tx_abort_epoch.fetch_add(1, std::memory_order_release);
         c->tx_last_stop_gen_seq = ++c->tx_generation_seq;
         c->tx_stale_overwrite_seq = 0;
         c->tx_stale_hw_channel_seqs.clear();
+        reset_tx_override_watermarks_locked(*c);
         c->fixture_id.clear();
         c->vsa_cfg = VsaConfig{};
         c->vsa_explicitly_modified = false;
@@ -229,8 +231,10 @@ void ScpiRouter::reset_isolated_context(InstContext& ctx) {
         std::vector<std::size_t> chs_to_stop;
         {
             std::lock_guard<std::mutex> lock(ctx.state_mu);
+            ctx.tx_abort_epoch.fetch_add(1, std::memory_order_release);
             ctx.tx_last_stop_gen_seq = ++ctx.tx_generation_seq;
             ctx.tx_stale_overwrite_seq = 0;
+            reset_tx_override_watermarks_locked(ctx);
             append_unique_channels(chs_to_stop, ctx.physical_channels);
             append_unique_channels(chs_to_stop, ctx.vsg_cfg.channels);
             append_unique_channels(chs_to_stop, ctx.active_tx_channels);

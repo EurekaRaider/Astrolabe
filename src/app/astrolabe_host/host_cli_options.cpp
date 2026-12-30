@@ -103,12 +103,15 @@ constexpr std::array<HostStringFlagDesc, 7> kStringFlags{{
             ++idx;
             const auto colon = item.find(':');
             const std::string port_str = (colon == std::string::npos) ? item : item.substr(0, colon);
-            if (const auto p = parse_u64(port_str); p && *p <= 65535) {
-                if (auto r = claim(static_cast<std::uint16_t>(*p),
-                                   "--inst-ports(INST" + std::to_string(idx) + ")");
-                    !r) {
-                    return r;
-                }
+            const auto p = parse_u64(port_str);
+            if (!p || *p > 65535) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "Invalid TCP port in --inst-ports: '" + port_str + "'");
+            }
+            if (auto r = claim(static_cast<std::uint16_t>(*p),
+                               "--inst-ports(INST" + std::to_string(idx) + ")");
+                !r) {
+                return r;
             }
         }
     }
@@ -290,6 +293,7 @@ Result<std::vector<InstPortSpec>> parse_inst_ports_arg(const std::string& spec,
     }
     std::vector<InstPortSpec> out;
     std::vector<bool> global_used(num_rx_channels, false);
+    std::unordered_map<std::uint16_t, std::string> claimed_ports;
     std::istringstream iss(spec);
     std::string item;
     std::size_t idx = 0;
@@ -303,6 +307,14 @@ Result<std::vector<InstPortSpec>> parse_inst_ports_arg(const std::string& spec,
         ++idx;
         auto entry = parse_single_inst_port_entry(item, idx, num_rx_channels, global_used);
         if (!entry) return std::unexpected(entry.error());
+        if (entry->port != 0) {
+            const auto [it, inserted] = claimed_ports.emplace(entry->port, entry->inst_id);
+            if (!inserted) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "Duplicate TCP port " + std::to_string(entry->port) +
+                                      " shared between " + it->second + " and " + entry->inst_id);
+            }
+        }
         out.push_back(std::move(*entry));
     }
     if (out.empty()) {
@@ -315,7 +327,18 @@ Result<std::vector<InstPortSpec>> parse_inst_ports_arg(const std::string& spec,
 Result<std::vector<InstPortSpec>> resolve_inst_specs(const HostCliOptions& opts,
                                                      std::size_t num_rx_channels) {
     if (opts.inst_ports_explicit || !opts.inst_ports_arg.empty()) {
-        return parse_inst_ports_arg(opts.inst_ports_arg, num_rx_channels);
+        auto specs = parse_inst_ports_arg(opts.inst_ports_arg, num_rx_channels);
+        if (!specs) return specs;
+        for (const auto& sp : *specs) {
+            if (sp.port != 0 &&
+                (sp.port == opts.port || sp.port == opts.hislip_port || sp.port == opts.web_port)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "--inst-ports (" + sp.inst_id +
+                                      ") collides with another listening port on " +
+                                      std::to_string(sp.port));
+            }
+        }
+        return specs;
     }
     std::vector<InstPortSpec> specs;
     if (opts.inst_base_port == 0) return specs;

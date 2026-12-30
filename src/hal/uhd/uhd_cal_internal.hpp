@@ -83,6 +83,9 @@ namespace astrolabe::hal {
             compute_iq_compensation_matrix(ch_iq.iq_phase, ch_iq.iq_gain, plan.ch_tx_iq[c].m10,
                                            plan.ch_tx_iq[c].m11);
         }
+    } else if (target_gain_db > caps.tx_max_gain_db + 1.2 + 1e-3) {
+        return make_error(ErrorCode::HardwareCapabilityExceeded,
+                          "Requested raw VSG power exceeds hardware TX gain ceiling");
     }
     if (target_gain_db < caps.tx_min_gain_db - 60.0) {
         return make_error(ErrorCode::HardwareCapabilityExceeded,

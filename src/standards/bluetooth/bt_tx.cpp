@@ -66,8 +66,11 @@ struct BtTxParams {
         if (!m) return std::unexpected(m.error());
         p.mode = *m;
     }
-    p.pat = params.contains("payload") ? parse_payload_pattern(params.at("payload"))
-                                       : BtPayloadPattern::Prbs9;
+    if (auto it = params.find("payload"); it != params.end()) {
+        auto pat = parse_payload_pattern(it->second);
+        if (!pat) return std::unexpected(pat.error());
+        p.pat = *pat;
+    }
     if (auto it = params.find("len"); it != params.end()) {
         auto r = parse_size(it->second);
         if (!r) return std::unexpected(r.error());
@@ -87,8 +90,17 @@ struct BtTxParams {
     if (!std::isfinite(p.idle_us) || p.idle_us < 0.0 || p.idle_us > 100000.0) {
         return make_error(ErrorCode::InvalidArgument, "Bluetooth idle_us must be in [0, 100000]");
     }
-    p.whiten = params.contains("whiten") &&
-               (params.at("whiten") == "1" || to_upper(params.at("whiten")) == "TRUE");
+    if (auto it = params.find("whiten"); it != params.end()) {
+        const std::string w = to_upper(trim_view(it->second));
+        if (w == "1" || w == "TRUE" || w == "ON") {
+            p.whiten = true;
+        } else if (w == "0" || w == "FALSE" || w == "OFF" || w.empty()) {
+            p.whiten = false;
+        } else {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Bluetooth whiten must be 0/1, OFF/ON, or FALSE/TRUE");
+        }
+    }
     p.sym_rate_hz = (p.mode == BtMode::Ble2M) ? 2.0e6 : 1.0e6;
     p.fs_hz = (p.mode == BtMode::Ble2M) ? 16.0e6 : 8.0e6;
     if (auto it = params.find("srate"); it != params.end()) {

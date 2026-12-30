@@ -129,13 +129,13 @@ Result<void> TcpScpiServer::start() {
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     (last_activity + idle_limit) - now)
                     .count(),
-                1, 5000));
+                1, 250));
             if (partial_line_active) {
                 if (now >= partial_line_deadline) break;
                 const auto rem_ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(partial_line_deadline - now)
                         .count();
-                timeout_ms = std::min(timeout_ms, static_cast<int>(std::clamp<long long>(rem_ms, 1, 5000)));
+                timeout_ms = std::min(timeout_ms, static_cast<int>(std::clamp<long long>(rem_ms, 1, 250)));
             }
 
             const long n =

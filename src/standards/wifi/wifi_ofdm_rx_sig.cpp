@@ -223,39 +223,49 @@ void try_decode_eht_format(const SigDecodeCtx& ctx,
     fmt.xltf_start = ctx.sync.lsig_start + (5 + usig.num_eht_sig_syms) * ctx.sym_len_long;
 }
 
-void apply_he_tb_params(const ParameterMap& params, const DecodedLsig& lsig_dec,
-                        const DecodedHeSigA& he, const SigDecodeCtx& ctx, DetectedPpduFormat& fmt) {
-    fmt.is_he_tb = true;
-    fmt.mcs = 0; fmt.n_sts = 1; fmt.gi_code = 1; fmt.ldpc = true;
-    fmt.pre_fec_factor = 4; fmt.ru_tones = 26; fmt.ru_idx = 0;
-    if (auto v = find_rx_alias(params, "mcs", ""); v) { if (auto m = parse_int(*v)) fmt.mcs = *m; }
-    if (auto v = find_rx_alias(params, "nss", ""); v) {
-        if (auto n = parse_size(*v)) fmt.n_sts = std::clamp<std::size_t>(*n, 1, 4);
+Result<void> apply_he_tb_params(const ParameterMap& params, const DecodedLsig& lsig_dec,
+                                const DecodedHeSigA& he, const SigDecodeCtx& ctx, DetectedPpduFormat& fmt) {
+    fmt.is_he_tb = true; fmt.mcs = 0; fmt.n_sts = 1; fmt.gi_code = 1;
+    fmt.ldpc = true; fmt.pre_fec_factor = 4; fmt.ru_tones = 0; fmt.ru_idx = 0;
+    if (auto v = find_rx_alias(params, "mcs", "")) {
+        auto m = parse_int(*v); if (!m || *m < 0 || *m > 11) return make_error(ErrorCode::InvalidArgument, "HE-TB mcs must be 0..11");
+        fmt.mcs = *m;
+    }
+    if (auto v = find_rx_alias(params, "nss", "")) {
+        auto n = parse_size(*v); if (!n || *n < 1 || *n > 4) return make_error(ErrorCode::InvalidArgument, "HE-TB nss must be 1..4");
+        fmt.n_sts = *n;
     }
     if (auto v = find_rx_alias(params, "gi", "")) {
         const std::string g = to_upper(trim(*v));
-        fmt.gi_code = (g == "0.8") ? 0 : (g == "3.2" ? 2 : 1);
+        if (g == "0.8") fmt.gi_code = 0; else if (g == "1.6") fmt.gi_code = 1; else if (g == "3.2") fmt.gi_code = 2;
+        else return make_error(ErrorCode::InvalidArgument, "HE-TB gi must be 0.8, 1.6, or 3.2");
     }
     fmt.ltf_mult = (fmt.gi_code == 2) ? 4 : 2;
     if (auto v = find_rx_alias(params, "ltf", "")) {
         const std::string ltf = to_upper(trim(*v));
-        if ((ltf == "1" || ltf == "1X") && fmt.gi_code == 0) fmt.ltf_mult = 1;
-        else if ((ltf == "4" || ltf == "4X") && fmt.gi_code != 1) fmt.ltf_mult = 4;
+        if (ltf == "1" || ltf == "1X") fmt.ltf_mult = 1; else if (ltf == "2" || ltf == "2X") fmt.ltf_mult = 2;
+        else if (ltf == "4" || ltf == "4X") fmt.ltf_mult = 4; else return make_error(ErrorCode::InvalidArgument, "HE-TB ltf must be 1, 2, or 4");
+        if ((fmt.ltf_mult == 1 && fmt.gi_code != 0) || (fmt.ltf_mult == 2 && fmt.gi_code == 2) || (fmt.ltf_mult == 4 && fmt.gi_code == 1))
+            return make_error(ErrorCode::InvalidArgument, "Invalid HE-TB (ltf, gi) combination");
     }
-    if (auto v = find_rx_alias(params, "coding", "fec")) fmt.ldpc = (to_upper(trim(*v)) == "LDPC");
+    if (auto v = find_rx_alias(params, "coding", "fec")) {
+        const std::string f = to_upper(trim(*v));
+        if (f == "LDPC") fmt.ldpc = true; else if (f == "BCC") fmt.ldpc = false;
+        else return make_error(ErrorCode::InvalidArgument, "HE-TB coding must be LDPC or BCC");
+    }
     if (auto v = find_rx_alias(params, "ru", "ru_size")) {
-        if (auto r = parse_int(*v)) fmt.ru_tones = *r;
+        auto r = parse_int(*v); if (!r || *r < 0) return make_error(ErrorCode::InvalidArgument, "Invalid HE-TB ru size");
+        fmt.ru_tones = *r;
     }
     if (auto v = find_rx_alias(params, "ru_idx", "ru_index")) {
-        if (auto idx = parse_int(*v)) fmt.ru_idx = *idx;
+        auto idx = parse_int(*v); if (!idx || *idx < 0) return make_error(ErrorCode::InvalidArgument, "Invalid HE-TB ru_idx");
+        fmt.ru_idx = *idx;
     }
-
     fmt.n_ltf = (fmt.n_sts == 1) ? 1 : (fmt.n_sts == 2 ? 2 : 4);
-    fmt.expected_data_syms = recover_ppdu_num_data_syms(
-        WifiStandard::Dot11ax, lsig_dec.length_bytes, fmt.n_ltf, false, false, fmt.gi_code, 1,
-        false, fmt.ltf_mult);
+    fmt.expected_data_syms = recover_ppdu_num_data_syms(WifiStandard::Dot11ax, lsig_dec.length_bytes, fmt.n_ltf, false, false, fmt.gi_code, 1, false, fmt.ltf_mult);
     fmt.sig_crc_ok = lsig_dec.valid && he.valid;
     fmt.xltf_start = ctx.sync.lsig_start + 6 * ctx.sym_len_long;
+    return {};
 }
 
 void apply_he_mu_format(const SigDecodeCtx& ctx, const DecodedLsig& lsig_dec,
@@ -282,37 +292,26 @@ void apply_he_mu_format(const SigDecodeCtx& ctx, const DecodedLsig& lsig_dec,
     fmt.xltf_start = ctx.sync.lsig_start + (5 + he.num_sigb_syms) * ctx.sym_len_long;
 }
 
-void try_decode_he_format(const SigDecodeCtx& ctx,
-                          const ParameterMap& params,
-                          const DecodedLsig& lsig_dec,
-                          std::span<const std::uint8_t> dec52,
-                          std::size_t sym4_pos,
-                          DetectedPpduFormat& fmt) {
+Result<void> try_decode_he_format(const SigDecodeCtx& ctx, const ParameterMap& params,
+                                  const DecodedLsig& lsig_dec, std::span<const std::uint8_t> dec52,
+                                  std::size_t sym4_pos, DetectedPpduFormat& fmt) {
     // IEEE 802.11ax §27.3.11.5 / 802.11be §36.3.12.5: L_LENGTH % 3 == 0 is reserved for EHT;
     // never let a failed/unsupported EHT U-SIG fall through and misdecode as HE-TB.
-    if (!lsig_dec.valid || (lsig_dec.length_bytes % 3) == 0) return;
-    const bool is_he_mu_lsig = ((lsig_dec.length_bytes % 3) == 2);
-    const auto he = decode_hesiga_bits(dec52, is_he_mu_lsig);
-    if (!he.valid) return;
-    if (he.is_mu) { apply_he_mu_format(ctx, lsig_dec, he, sym4_pos, fmt); return; }
-
-    fmt.std = WifiStandard::Dot11ax;
-    fmt.bw = he.bw;
-    fmt.psdu_bytes = 0;
-    if (he.is_tb) { apply_he_tb_params(params, lsig_dec, he, ctx, fmt); return; }
-    fmt.mcs = he.mcs;
-    fmt.n_sts = he.n_sts;
-    fmt.n_ltf = he.n_ltf;
-    fmt.gi_code = he.gi_code;
-    fmt.ltf_mult = he.ltf_mult;
-    fmt.ldpc = he.ldpc;
-    fmt.ldpc_extra_sym = he.ldpc_extra_sym;
+    if (!lsig_dec.valid || (lsig_dec.length_bytes % 3) == 0) return {};
+    const auto he = decode_hesiga_bits(dec52, (lsig_dec.length_bytes % 3) == 2);
+    if (!he.valid) return {};
+    if (he.is_mu) { apply_he_mu_format(ctx, lsig_dec, he, sym4_pos, fmt); return {}; }
+    fmt.std = WifiStandard::Dot11ax; fmt.bw = he.bw; fmt.psdu_bytes = 0;
+    if (he.is_tb) return apply_he_tb_params(params, lsig_dec, he, ctx, fmt);
+    fmt.mcs = he.mcs; fmt.n_sts = he.n_sts; fmt.n_ltf = he.n_ltf; fmt.gi_code = he.gi_code;
+    fmt.ltf_mult = he.ltf_mult; fmt.ldpc = he.ldpc; fmt.ldpc_extra_sym = he.ldpc_extra_sym;
     fmt.pre_fec_factor = he.pre_fec_factor;
     fmt.expected_data_syms = recover_ppdu_num_data_syms(
         WifiStandard::Dot11ax, lsig_dec.length_bytes, fmt.n_ltf, false, he.pe_disambig, fmt.gi_code,
         0, false, fmt.ltf_mult);
     fmt.sig_crc_ok = lsig_dec.valid && he.valid;
     fmt.xltf_start = ctx.sync.lsig_start + 5 * ctx.sym_len_long;
+    return {};
 }
 
 std::size_t compute_ht_expected_data_syms(const DecodedHtSig& ht) {
@@ -334,7 +333,8 @@ std::size_t compute_ht_expected_data_syms(const DecodedHtSig& ht) {
     case WifiCodeRate::R5_6: r_num = 5; r_den = 6; break;
     }
     const std::size_t n_dbps = std::max<std::size_t>(1, (n_cbps * r_num) / r_den);
-    return (16u + 8u * ht.ht_length + 6u + n_dbps - 1u) / n_dbps;
+    const std::size_t tail_bits = (n_dbps > 1200u) ? 12u : 6u;
+    return (16u + 8u * ht.ht_length + tail_bits + n_dbps - 1u) / n_dbps;
 }
 
 void try_decode_ht_or_vht_format(const SigDecodeCtx& ctx,
@@ -386,18 +386,16 @@ void try_decode_ht_or_vht_format(const SigDecodeCtx& ctx,
     fmt.data_start = fmt.xltf_start + (fmt.n_ltf + 1) * ctx.sym_len_long;
 }
 
-void probe_post_lsig_headers(SigDecodeCtx& ctx,
-                             const ParameterMap& params,
-                             const DecodedLsig& lsig_dec,
-                             std::span<const ComplexF> lsig_eq,
-                             DetectedPpduFormat& fmt) {
+Result<void> probe_post_lsig_headers(SigDecodeCtx& ctx, const ParameterMap& params,
+                                     const DecodedLsig& lsig_dec, std::span<const ComplexF> lsig_eq,
+                                     DetectedPpduFormat& fmt) {
     const std::size_t sym1_pos = ctx.sync.lsig_start + ctx.sym_len_long;
     const std::size_t sym2_pos = ctx.sync.lsig_start + 2 * ctx.sym_len_long;
     const std::size_t sym3_pos = ctx.sync.lsig_start + 3 * ctx.sym_len_long;
     const std::size_t sym4_pos = ctx.sync.lsig_start + 4 * ctx.sym_len_long;
-    if (sym1_pos + ctx.sym_len_long > ctx.sync.pkt_len) return;
+    if (sym1_pos + ctx.sym_len_long > ctx.sync.pkt_len) return {};
     auto eq1 = equalize_sig_tones(ctx, sym1_pos, ctx.leg_data48, 52.0);
-    if (!eq1) return;
+    if (!eq1) return {};
     double rlsig_num = 0.0, rlsig_e1 = 0.0, rlsig_e2 = 0.0;
     for (std::size_t i = 0; i < 48; ++i) {
         rlsig_num += static_cast<double>(lsig_eq[i].real() * (*eq1)[i].real() +
@@ -412,27 +410,29 @@ void probe_post_lsig_headers(SigDecodeCtx& ctx,
                           ? WifiStandard::Dot11be : WifiStandard::Dot11ax;
             fmt.sig_crc_ok = false;
         };
-        if (sym3_pos + ctx.sym_len_long > ctx.sync.pkt_len) { reject_he_eht(); return; }
+        if (sym3_pos + ctx.sym_len_long > ctx.sync.pkt_len) { reject_he_eht(); return {}; }
         estimate_he_eht_edge_subcarriers(ctx, sym1_pos);
         std::vector<std::uint8_t> sig104;
-        if (!collect_sig52_coded_bits(ctx, sym2_pos, 2, false, sig104)) { reject_he_eht(); return; }
+        if (!collect_sig52_coded_bits(ctx, sym2_pos, 2, false, sig104)) { reject_he_eht(); return {}; }
         const auto dec52 = bcc_viterbi_decode_r12(sig104);
         if (sym4_pos + ctx.sym_len_long <= ctx.sync.pkt_len)
             try_decode_eht_format(ctx, lsig_dec, dec52, sym4_pos, fmt);
-        if (fmt.xltf_start == 0) try_decode_he_format(ctx, params, lsig_dec, dec52, sym4_pos, fmt);
+        if (fmt.xltf_start == 0) {
+            if (auto r = try_decode_he_format(ctx, params, lsig_dec, dec52, sym4_pos, fmt); !r) return r;
+        }
         if (fmt.xltf_start == 0) reject_he_eht();
-        return;
+        return {};
     }
     const bool allow_ht_vht = (!lsig_dec.valid || lsig_dec.rate_idx == 0);
     const bool sym1_strong_qbpsk = allow_ht_vht && (compute_qbpsk_axis_ratio(*eq1) > 2.0);
     if (sym2_pos + ctx.sym_len_long > ctx.sync.pkt_len) {
         if (sym1_strong_qbpsk) { fmt.std = WifiStandard::Dot11n; fmt.sig_crc_ok = false; }
-        return;
+        return {};
     }
     auto eq2 = equalize_sig_tones(ctx, sym2_pos, ctx.leg_data48, 52.0);
     if (!eq2) {
         if (sym1_strong_qbpsk) { fmt.std = WifiStandard::Dot11n; fmt.sig_crc_ok = false; }
-        return;
+        return {};
     }
     if (allow_ht_vht && (compute_qbpsk_axis_ratio(*eq2) > 2.0 || sym1_strong_qbpsk)) {
         const bool sym1_qbpsk = compute_qbpsk_axis_ratio(*eq1) > 1.5;
@@ -442,6 +442,7 @@ void probe_post_lsig_headers(SigDecodeCtx& ctx,
             fmt.sig_crc_ok = false;
         }
     }
+    return {};
 }
 
 } // namespace
@@ -477,7 +478,9 @@ Result<DetectedPpduFormat> detect_and_decode_sig_headers(
             if (auto p = parse_wifi_standard(*v); p && *p != WifiStandard::Auto) requested_std = *p;
         }
     }
-    probe_post_lsig_headers(ctx, params, lsig_dec, *lsig_eq, fmt);
+    if (auto pr = probe_post_lsig_headers(ctx, params, lsig_dec, *lsig_eq, fmt); !pr) {
+        return std::unexpected(pr.error());
+    }
     if (requested_std != WifiStandard::Auto && fmt.std != requested_std) {
         return make_error(ErrorCode::InvalidArgument,
                           "Detected Wi-Fi PPDU standard (" + wifi_standard_to_string(fmt.std) +

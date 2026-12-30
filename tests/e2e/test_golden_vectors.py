@@ -369,6 +369,14 @@ def main() -> int:
                 with wait_connect(hislip_port, proc):
                     pass
                 run_direction_c_hislip_wire_conformance(hislip_port)
+            except BaseException:
+                err_f.flush()
+                if os.path.exists(stderr_path):
+                    with open(stderr_path, "r", encoding="utf-8", errors="replace") as rf:
+                        log_txt = rf.read().strip()
+                        if log_txt:
+                            print("[HOST STDERR]\n" + log_txt, file=sys.stderr)
+                raise
             finally:
                 proc.terminate()
                 try:

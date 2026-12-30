@@ -57,7 +57,7 @@
 
   function collectVsaPayload() {
     const lossPatch = parseLossOverrideInput($('in-vsa-loss').value, 'VSA Path Loss Override');
-    const gainVal = A.parseOptionalNumber($('in-vsa-gain') ? $('in-vsa-gain').value : '', 'VSA Gain Lock');
+    const gainVal = A.parseOptionalAutoNumber($('in-vsa-gain') ? $('in-vsa-gain').value : '', 'VSA Gain Lock');
     const trigLvl = A.parseOptionalNumber($('in-vsa-trig-lvl').value, 'Trigger Level');
     return {
       center_freq_hz: A.parseRequiredNumber($('in-vsa-f').value, 'VSA Frequency (MHz)') * 1e6,
@@ -79,7 +79,7 @@
 
   function collectVsgPayload() {
     const lossPatch = parseLossOverrideInput($('in-vsg-loss').value, 'VSG Path Loss Override');
-    const gainVal = A.parseOptionalNumber($('in-vsg-gain') ? $('in-vsg-gain').value : '', 'VSG Gain Lock');
+    const gainVal = A.parseOptionalAutoNumber($('in-vsg-gain') ? $('in-vsg-gain').value : '', 'VSG Gain Lock');
     return {
       center_freq_hz: A.parseRequiredNumber($('in-vsg-f').value, 'VSG Frequency (MHz)') * 1e6,
       power_dbm: A.parseRequiredNumber($('in-vsg-p').value, 'VSG Power (dBm)'),

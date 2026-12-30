@@ -155,7 +155,7 @@ bool ScpiRouter::handle_fetch(InstContext& ctx,
             return false;
         }
         push_error(ctx, -230, "No measurement data available for " + std_prefix);
-        out = "NAN";
+        out = is_constellation ? "#10" : "NAN";
         return true;
     }
     if (is_constellation) {

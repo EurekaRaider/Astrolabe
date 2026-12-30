@@ -114,15 +114,21 @@ struct EncodedTxSigHeaders {
     } else {
         const std::size_t tail_pos = info_bits.size();
         const std::size_t n_dbps = compute_tx_ndbps(cfg);
+        const std::size_t n_es = compute_ieee_bcc_nes(cfg.std, n_sd, cfg.mcs_spec.bits_per_sc,
+                                                      cfg.n_sts, cfg.mcs_spec.rate);
+        const std::size_t tail_bits = 6 * n_es;
         const std::size_t min_bcc_syms = ampdu_std ? (cfg.is_he_eht ? 4 : 8) : 4;
         out_num_data_syms =
-            std::max<std::size_t>(min_bcc_syms, (tail_pos + 6 + n_dbps - 1) / n_dbps);
-        // IEEE Std 802.11-2020 §17.3.5.3 / §19.3.11.2 / §21.3.10.2: append PAD zero bits
-        // before scrambling, zero the 6 tail bits after scrambling, then BCC-encode.
+            std::max<std::size_t>(min_bcc_syms, (tail_pos + tail_bits + n_dbps - 1) / n_dbps);
         info_bits.resize(out_num_data_syms * n_dbps, 0u);
         scramble_ofdm_bits(info_bits, cfg.scrambler_seed);
-        std::fill_n(info_bits.begin() + static_cast<std::ptrdiff_t>(tail_pos), 6, std::uint8_t{0});
-        coded_bits = bcc_encode(info_bits, cfg.mcs_spec.rate);
+        // IEEE 802.11a/g (§17.3.5.3) & 11n (§19.3.11.2): [SERVICE|PSDU|TAIL|PAD];
+        // IEEE 802.11ac/ax/be (§21.3.10.2 / §27.3.12.2): [SERVICE|A-MPDU|PAD|TAIL(6*N_ES)].
+        const std::size_t zero_off = ampdu_std ? (info_bits.size() - tail_bits) : tail_pos;
+        std::fill_n(info_bits.begin() + static_cast<std::ptrdiff_t>(zero_off), tail_bits,
+                    std::uint8_t{0});
+        const std::size_t s_blk = std::max<std::size_t>(1, cfg.mcs_spec.bits_per_sc / 2);
+        coded_bits = bcc_encode_multi_es(info_bits, cfg.mcs_spec.rate, n_es, s_blk);
     }
 
     const std::size_t target_coded_bits = out_num_data_syms * n_cbps;
@@ -391,6 +397,40 @@ void populate_data_symbol_bins(const OfdmTxConfig& cfg,
     return wf;
 }
 
+[[nodiscard]] Result<void> validate_ofdm_tx_airtime_and_memory(const OfdmTxConfig& cfg,
+                                                               std::size_t num_data_syms,
+                                                               std::size_t extra_sig_syms,
+                                                               std::size_t reserve_samples) {
+    // IEEE 802.11 aPPDUMaxTime = 5484 us (L-SIG LENGTH max 4095/4094/4093 before silent clamping).
+    if (cfg.std != WifiStandard::Dot11ag) {
+        double total_us = 0.0;
+        if (cfg.std == WifiStandard::Dot11n || cfg.std == WifiStandard::Dot11ac) {
+            const double pre_us =
+                ((cfg.std == WifiStandard::Dot11ac) ? 16.0 : 12.0) + 4.0 * static_cast<double>(cfg.n_ltf);
+            total_us = pre_us + static_cast<double>(num_data_syms) * (cfg.short_gi ? 3.6 : 4.0);
+        } else {
+            const double t_cp = (cfg.gi_code == 0) ? 0.8 : (cfg.gi_code == 2 ? 3.2 : 1.6);
+            const double t_ltf = (cfg.ltf_mult == 1 ? 3.2 : (cfg.ltf_mult == 2 ? 6.4 : 12.8)) + t_cp;
+            total_us = 16.0 + 4.0 * static_cast<double>(extra_sig_syms) +
+                       t_ltf * static_cast<double>(cfg.n_ltf) +
+                       static_cast<double>(num_data_syms) * (12.8 + t_cp);
+        }
+        if (total_us > 5484.0 + 1.0e-6) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Wi-Fi PPDU air time exceeds IEEE aPPDUMaxTime (5484 us)");
+        }
+    }
+    constexpr std::size_t kMaxTxSamples = 33554432u; // 32 Mi complex samples cap across all streams
+    const auto idle_samps = static_cast<std::size_t>(
+        std::max(0.0, std::round(cfg.idle_us * 1.0e-6 * cfg.sample_rate_hz)));
+    if (reserve_samples > kMaxTxSamples || idle_samps > kMaxTxSamples ||
+        (reserve_samples + idle_samps) > (kMaxTxSamples / std::max<std::size_t>(1, cfg.n_sts))) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Requested Wi-Fi TX waveform exceeds 32 Mi sample memory limit");
+    }
+    return {};
+}
+
 } // namespace
 
 Result<IdealBasebandWaveform> generate_ofdm_waveform(const ParameterMap& params,
@@ -410,6 +450,16 @@ Result<IdealBasebandWaveform> generate_ofdm_waveform(const ParameterMap& params,
     const auto sigs =
         build_tx_sig_headers(cfg, psdu_total_bytes, num_data_syms, ldpc_extra_sym, pre_fec_factor);
 
+    const std::size_t reserve_samples =
+        (12 + sigs.extra_sig_syms) * (cfg.n_fft + cfg.n_cp_long) +
+        cfg.n_ltf * (cfg.n_fft_data + cfg.n_cp_he_ltf) +
+        num_data_syms * (cfg.n_fft_data + cfg.n_cp_data);
+    if (auto lim = validate_ofdm_tx_airtime_and_memory(cfg, num_data_syms, sigs.extra_sig_syms,
+                                                       reserve_samples);
+        !lim) {
+        return std::unexpected(lim.error());
+    }
+
     const std::size_t n_sd = cfg.layout.data_indices.size();
     const std::size_t n_pilots = cfg.layout.pilot_indices.size();
     std::vector<std::size_t> data_fft_bins(n_sd);
@@ -422,10 +472,6 @@ Result<IdealBasebandWaveform> generate_ofdm_waveform(const ParameterMap& params,
     }
 
     const OfdmTxPreambleInput pre_in = make_tx_preamble_input(cfg, sigs);
-    const std::size_t reserve_samples =
-        (12 + sigs.extra_sig_syms) * (cfg.n_fft + cfg.n_cp_long) +
-        cfg.n_ltf * (cfg.n_fft_data + cfg.n_cp_he_ltf) +
-        num_data_syms * (cfg.n_fft_data + cfg.n_cp_data);
     std::vector<std::vector<ComplexF>> stream_td(cfg.n_sts);
     for (std::size_t s = 0; s < cfg.n_sts; ++s) {
         const double legacy_csd_ns = ieee_legacy_csd_ns(cfg.n_sts, s);

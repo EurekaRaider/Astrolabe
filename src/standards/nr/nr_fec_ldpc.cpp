@@ -255,7 +255,8 @@ void run_layered_min_sum_iteration(const NrBaseGraphView& bg,
     std::size_t k = 0;
     while (k < deint_llrs.size()) {
         if (!(pos >= filler_lo && pos < filler_hi)) {
-            w_llr[pos] += deint_llrs[k++];
+            const float v = std::clamp(deint_llrs[k++], -1e4f, 1e4f);
+            w_llr[pos] = std::clamp(w_llr[pos] + v, -1e6f, 1e6f);
             col_observed[2u + (pos / zc)] = 1u;
         }
         pos = (pos + 1 == n_cb) ? 0 : (pos + 1);
@@ -277,12 +278,12 @@ void run_layered_min_sum_iteration(const NrBaseGraphView& bg,
 
 [[nodiscard]] std::vector<std::uint8_t> encode_single_ldpc_cb(
     bool use_bg2,
+    std::size_t zc,
     std::span<const std::uint8_t> cb_bits,
     std::size_t e_r,
     std::size_t rv_idx,
     std::size_t qm) {
     const std::size_t k_prime = cb_bits.size();
-    const std::size_t zc = select_lifting_zc(k_prime, effective_kb_for_zc(use_bg2, k_prime));
     const auto& bg = select_base_graph_for_zc(use_bg2, zc);
     const std::size_t k_full = bg.kb * zc;
     std::vector<std::uint8_t> sys_padded(k_full, 0u);
@@ -306,6 +307,7 @@ void run_layered_min_sum_iteration(const NrBaseGraphView& bg,
 }
 
 [[nodiscard]] bool decode_single_ldpc_cb(bool use_bg2,
+                                         std::size_t zc,
                                          std::span<const float> cb_llrs,
                                          std::size_t k_prime,
                                          threegpp::CrcType cb_crc,
@@ -313,7 +315,6 @@ void run_layered_min_sum_iteration(const NrBaseGraphView& bg,
                                          std::size_t max_iters,
                                          std::size_t qm,
                                          std::vector<std::uint8_t>& cand_out) {
-    const std::size_t zc = select_lifting_zc(k_prime, effective_kb_for_zc(use_bg2, k_prime));
     const auto& bg = select_base_graph_for_zc(use_bg2, zc);
     std::vector<float> deint;
     deinterleave_ldpc_qm(cb_llrs, qm, deint);
@@ -371,15 +372,19 @@ Result<std::vector<std::uint8_t>> nr_ldpc_encode_tb(std::span<const std::uint8_t
         if (tb_with_crc.size() > out_coded_bits) {
             return make_error(ErrorCode::InvalidArgument, "NR LDPC code rate exceeds 1.0");
         }
-        return encode_single_ldpc_cb(use_bg2, tb_with_crc, out_coded_bits, rv_idx, qm);
+        const std::size_t zc =
+            select_lifting_zc(tb_with_crc.size(), effective_kb_for_zc(use_bg2, tb_with_crc.size()));
+        return encode_single_ldpc_cb(use_bg2, zc, tb_with_crc, out_coded_bits, rv_idx, qm);
     }
 
-    // 3GPP TS 38.212 §5.2.2 multi-codeblock segmentation with per-CB CRC-24B.
+    // 3GPP TS 38.212 §5.2.2 multi-codeblock segmentation with shared Z_c and per-CB CRC-24B.
     const std::size_t b = tb_with_crc.size();
     const std::size_t num_cbs = (b + (k_cb_max - 24) - 1) / (k_cb_max - 24);
     if (out_coded_bits < num_cbs) {
         return make_error(ErrorCode::InvalidArgument, "NR LDPC output shorter than CB count");
     }
+    const std::size_t k_prime_max = (b + num_cbs - 1u) / num_cbs + 24u;
+    const std::size_t zc_common = select_lifting_zc(k_prime_max, effective_kb_for_zc(use_bg2, b));
     std::vector<std::uint8_t> out;
     out.reserve(out_coded_bits);
     std::size_t bit_off = 0;
@@ -393,7 +398,7 @@ Result<std::vector<std::uint8_t>> nr_ldpc_encode_tb(std::span<const std::uint8_t
         if (cb_crc.size() > e_r) {
             return make_error(ErrorCode::InvalidArgument, "NR LDPC CB code rate exceeds 1.0");
         }
-        const auto enc_cb = encode_single_ldpc_cb(use_bg2, cb_crc, e_r, rv_idx, qm);
+        const auto enc_cb = encode_single_ldpc_cb(use_bg2, zc_common, cb_crc, e_r, rv_idx, qm);
         out.insert(out.end(), enc_cb.begin(), enc_cb.end());
     }
     return out;
@@ -423,9 +428,10 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
         if (b > coded_llrs.size()) {
             return make_error(ErrorCode::InvalidArgument, "NR LDPC code rate exceeds 1.0");
         }
+        const std::size_t zc = select_lifting_zc(b, effective_kb_for_zc(use_bg2, b));
         std::vector<std::uint8_t> cand;
         out.crc_pass = decode_single_ldpc_cb(
-            use_bg2, coded_llrs, b, tb_crc, rv_idx, max_iters, qm, cand);
+            use_bg2, zc, coded_llrs, b, tb_crc, rv_idx, max_iters, qm, cand);
         out.payload_bits.assign(cand.begin(),
                                 cand.begin() + static_cast<std::ptrdiff_t>(payload_bits_len));
         return out;
@@ -435,6 +441,8 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
     if (coded_llrs.size() < num_cbs) {
         return make_error(ErrorCode::InvalidArgument, "NR LDPC LLRs shorter than CB count");
     }
+    const std::size_t k_prime_max = (b + num_cbs - 1u) / num_cbs + 24u;
+    const std::size_t zc_common = select_lifting_zc(k_prime_max, effective_kb_for_zc(use_bg2, b));
     std::vector<std::uint8_t> tb_reassembled;
     tb_reassembled.reserve(b);
     bool all_cb_ok = true;
@@ -447,8 +455,8 @@ Result<NrLdpcDecodeOutput> nr_ldpc_decode_tb(std::span<const float> coded_llrs,
         }
         std::vector<std::uint8_t> cb_cand;
         const bool cb_ok = decode_single_ldpc_cb(
-            use_bg2, coded_llrs.subspan(llr_off, e_r), seg_info + 24, threegpp::CrcType::Crc24B,
-            rv_idx, max_iters, qm, cb_cand);
+            use_bg2, zc_common, coded_llrs.subspan(llr_off, e_r), seg_info + 24,
+            threegpp::CrcType::Crc24B, rv_idx, max_iters, qm, cb_cand);
         all_cb_ok = all_cb_ok && cb_ok;
         tb_reassembled.insert(tb_reassembled.end(), cb_cand.begin(),
                               cb_cand.begin() + static_cast<std::ptrdiff_t>(seg_info));

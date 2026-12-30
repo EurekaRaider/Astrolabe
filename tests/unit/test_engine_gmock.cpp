@@ -399,13 +399,15 @@ TEST(HostEngineGMockTest, RfBurstLateTriggerUnder64SamplesReturnsTriggerTimeout)
 TEST(HostEngineGMockTest, StitchedSpectrumHonorsFixtureLossReferencePlaneAndSampleRateCoercion) {
     auto dev_uptr = std::make_unique<NiceMock<MockRfDevice>>();
     auto* dev = dev_uptr.get();
+    dev->caps_.rx_max_peak_input_dbm = 0.0;
     auto store = std::make_shared<NiceMock<MockCalibrationStore>>();
+    bool force_sat = false;
     EXPECT_CALL(*dev, capture_calibrated_burst(_))
-        .WillRepeatedly(Invoke([](const VsaConfig& seg_cfg) -> Result<CalibratedIqBurst> {
-            auto b = make_tone_burst(8192, 5.0);
+        .WillRepeatedly(Invoke([&](const VsaConfig& seg_cfg) -> Result<CalibratedIqBurst> {
+            auto b = make_tone_burst(8192, force_sat ? -15.0 : 5.0);
             b.meta.center_freq_hz = seg_cfg.center_freq_hz;
             b.meta.sample_rate_hz = 40.0e6;
-            b.meta.is_saturated = true;
+            b.meta.is_saturated = force_sat;
             b.meta.adc_full_scale_dbm = 0.0;
             b.meta.applied_fixture_loss_db = 25.0;
             b.meta.channel_fixture_loss_db = {25.0};
@@ -418,8 +420,10 @@ TEST(HostEngineGMockTest, StitchedSpectrumHonorsFixtureLossReferencePlaneAndSamp
     cfg.mask_auto_gain = false;
     const auto trace = engine.capture_stitched_spectrum_with_config(cfg, 2.44e9, 70e6, 200e3, 25.0);
     ASSERT_TRUE(trace.has_value()) << trace.error().message;
-    EXPECT_FALSE(trace->power_dbm.empty());
-    EXPECT_GE(trace->stitched_segments, 2u);
+    EXPECT_TRUE(!trace->power_dbm.empty() && trace->stitched_segments >= 2u);
+    force_sat = true;
+    const auto sat_err = engine.capture_stitched_spectrum_with_config(cfg, 2.44e9, 70e6, 200e3, 25.0);
+    ASSERT_TRUE(!sat_err.has_value() && sat_err.error().code == ErrorCode::DynamicRangeOverload);
 }
 
 TEST(HostEngineGMockTest, StopTxDuringGenerateAbortsBeforeHardwareAndChannelStopPreservesGlobal) {

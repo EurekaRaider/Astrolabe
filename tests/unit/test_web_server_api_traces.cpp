@@ -276,4 +276,23 @@ TEST(WebServerApiTracesTest, FailedActiveTxRetuneStillPublishesStateChange) {
     EXPECT_NE(st.body.find("\"playing\":false"), std::string::npos);
 }
 
+TEST(WebServerApiTracesTest, LoggerDirControlCharRejectedAnd64MiSampleBudgetAligned) {
+    WebServerHarness h("astrolabe_web_audit_bounds.db");
+    const auto& uh = unlock_headers();
+
+    const auto bad_dir = http_request(h.port, "PATCH", "/api/v1/diagnostics/logger", uh,
+                                      R"({"directory":"logs\nbad"})");
+    EXPECT_EQ(bad_dir.status, 400);
+
+    // 65,000,000 samples (between 64.0e6 and 67,108,864) must now be accepted matching Engine/HAL.
+    const auto ok_budget = http_request(
+        h.port, "PATCH", "/api/v1/inst/GLOBAL/vsa", uh,
+        R"({"sample_rate_hz":100000000,"capture_time_s":0.65})");
+    EXPECT_EQ(ok_budget.status, 200);
+    const auto over_budget = http_request(
+        h.port, "PATCH", "/api/v1/inst/GLOBAL/vsa", uh,
+        R"({"sample_rate_hz":100000000,"capture_time_s":0.70})");
+    EXPECT_EQ(over_budget.status, 422);
+}
+
 } // namespace

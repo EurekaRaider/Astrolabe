@@ -32,6 +32,43 @@ ALLOWED_ASTRO_INCLUDES: dict[str, set[str]] = {
     },
 }
 
+ALLOWED_THIRD_PARTY_OWNER: dict[str, str] = {
+    "sqlite3.h": "cal",
+    "fftw3.h": "dsp",
+    "dlfcn.h": "plugin",
+}
+
+ALLOWED_CMAKE_TARGET_DEPS: dict[str, set[str]] = {
+    "astrolabe_core": {"astrolabe_compile_options"},
+    "astrolabe_plugin": {"astrolabe_core"},
+    "astrolabe_dsp": {"astrolabe_core"},
+    "astrolabe_cal": {"astrolabe_core"},
+    "astrolabe_waveform": {"astrolabe_core"},
+    "astrolabe_engine": {
+        "astrolabe_core", "astrolabe_plugin", "astrolabe_dsp", "astrolabe_cal", "astrolabe_waveform",
+    },
+    "astrolabe_scpi": {"astrolabe_engine"},
+    "astrolabe_web": {"astrolabe_scpi", "astrolabe_core", "astrolabe_dsp"},
+    "astrolabe_std_gprf": {"astrolabe_core", "astrolabe_plugin", "astrolabe_dsp"},
+    "astrolabe_std_bt": {"astrolabe_core", "astrolabe_plugin", "astrolabe_dsp"},
+    "astrolabe_std_wifi": {"astrolabe_core", "astrolabe_plugin", "astrolabe_dsp"},
+    "astrolabe_std_3gpp_common": {"astrolabe_core", "astrolabe_dsp"},
+    "astrolabe_std_lte": {"astrolabe_core", "astrolabe_plugin", "astrolabe_dsp", "astrolabe_std_3gpp_common"},
+    "astrolabe_std_nr": {"astrolabe_core", "astrolabe_plugin", "astrolabe_dsp", "astrolabe_std_3gpp_common"},
+    "astrolabe_hal_common": {"astrolabe_core", "astrolabe_dsp"},
+    "astrolabe_hal_virtual": {"astrolabe_hal_common"},
+    "astrolabe_hal_uhd": {"astrolabe_hal_common"},
+    "astrolabe_plugin_zigbee": set(),
+    "astrolabe-wavegen": {
+        "astrolabe_waveform", "astrolabe_std_gprf", "astrolabe_std_bt",
+        "astrolabe_std_wifi", "astrolabe_std_lte", "astrolabe_std_nr",
+    },
+    "astrolabe-host": {
+        "astrolabe_web", "astrolabe_std_gprf", "astrolabe_std_bt", "astrolabe_std_wifi",
+        "astrolabe_std_lte", "astrolabe_std_nr", "astrolabe_hal_virtual", "astrolabe_hal_uhd",
+    },
+}
+
 ISO_C11_STD_HEADERS: set[str] = {
     "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h",
     "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h",
@@ -101,7 +138,7 @@ def _try_resolve_repo_path(repo_root: str, base_dir: str, inc: str) -> str:
     return joined if os.path.exists(os.path.join(repo_root, joined)) else ""
 
 
-def resolve_include_layer(repo_root: str, rel_path: str, delim: str, inc: str) -> str:
+def resolve_include_target(repo_root: str, rel_path: str, delim: str, inc: str) -> tuple[str, str]:
     norm_inc = posixpath.normpath(inc.replace("\\", "/"))
     search_bases: list[str] = []
     if delim == '"':
@@ -113,10 +150,26 @@ def resolve_include_layer(repo_root: str, rel_path: str, delim: str, inc: str) -
         cand = _try_resolve_repo_path(repo_root, base, norm_inc)
         if cand:
             lay = layer_of_path(cand)
-            return "" if lay == "other" else lay
+            return ("" if lay == "other" else lay, cand)
     if norm_inc.startswith("astrolabe/"):
-        return layer_of_path("include/" + norm_inc)
-    return ""
+        return (layer_of_path("include/" + norm_inc), "include/" + norm_inc)
+    return ("", "")
+
+
+def _check_third_party_and_private_include(
+    rel_path: str, lay: str, norm_inc: str, cand: str, tgt: str, failures: list[str]
+) -> bool:
+    if cand.startswith("tests/") or norm_inc.startswith("tests/"):
+        failures.append(f"[DAG] Production file {rel_path} ({lay}) includes test header {norm_inc}")
+        return True
+    owner = "hal/uhd" if norm_inc.startswith("uhd/") else ALLOWED_THIRD_PARTY_OWNER.get(norm_inc, "")
+    if owner and lay != owner:
+        failures.append(f"[DAG] {rel_path} ({lay}) includes forbidden 3rd-party header {norm_inc} (owner: {owner})")
+        return True
+    if cand.startswith("src/") and tgt and tgt != lay:
+        failures.append(f"[DAG] {rel_path} ({lay}) includes private src/ header {cand} from layer {tgt}")
+        return True
+    return False
 
 
 def check_zigbee_include(
@@ -155,10 +208,30 @@ def check_dag_includes(repo_root: str, rel_path: str, raw: str, failures: list[s
         if lay == "zigbee_c11":
             check_zigbee_include(repo_root, rel_path, delim, inc, failures)
             continue
-        tgt = resolve_include_layer(repo_root, rel_path, delim, inc)
-        if not tgt:
+        norm_inc = posixpath.normpath(inc.replace("\\", "/"))
+        tgt, cand = resolve_include_target(repo_root, rel_path, delim, inc)
+        if _check_third_party_and_private_include(rel_path, lay, norm_inc, cand, tgt, failures):
             continue
-        if lay.startswith("app/") and tgt.startswith("standards/"):
+        if not tgt or (lay.startswith("app/") and tgt.startswith("standards/")):
             continue
         if tgt not in ALLOWED_ASTRO_INCLUDES.get(lay, set()):
             failures.append(f"[DAG] {rel_path} ({lay}) includes forbidden layer {tgt} via {inc}")
+
+
+def check_cmake_dag(repo_root: str, failures: list[str]) -> None:
+    cmake_path = os.path.join(repo_root, "CMakeLists.txt")
+    with open(cmake_path, "r", encoding="utf-8") as f:
+        stripped = re.sub(r"#[^\n]*", "", f.read())
+    for m in re.finditer(r"\btarget_link_libraries\s*\(([^)]*)\)", stripped, re.DOTALL):
+        toks = m.group(1).split()
+        if len(toks) < 2:
+            continue
+        tgt = toks[0]
+        if tgt not in ALLOWED_CMAKE_TARGET_DEPS:
+            continue
+        allowed = ALLOWED_CMAKE_TARGET_DEPS[tgt]
+        for dep in toks[1:]:
+            if dep in ("PUBLIC", "PRIVATE", "INTERFACE"):
+                continue
+            if dep.startswith("astrolabe") and dep not in allowed:
+                failures.append(f"[CMAKE-DAG] {tgt} links forbidden target {dep} in CMakeLists.txt")

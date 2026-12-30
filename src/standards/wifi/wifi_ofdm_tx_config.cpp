@@ -80,10 +80,12 @@ namespace {
                           "802.11n HT MCS implies nss=" + std::to_string(cfg.mcs / 8 + 1) +
                               ", conflicting with requested nss=" + std::to_string(cfg.n_sts));
     }
-    if (cfg.std == WifiStandard::Dot11ac && cfg.bw == WifiBandwidth::Bw20 && cfg.mcs == 9 &&
-        cfg.n_sts != 3) {
+    if (cfg.std == WifiStandard::Dot11ac &&
+        ((cfg.bw == WifiBandwidth::Bw20 && cfg.mcs == 9 && cfg.n_sts != 3) ||
+         (cfg.bw == WifiBandwidth::Bw80 && cfg.mcs == 6 && cfg.n_sts == 3) ||
+         (cfg.bw == WifiBandwidth::Bw160 && cfg.mcs == 9 && cfg.n_sts == 3))) {
         return make_error(ErrorCode::InvalidArgument,
-                          "IEEE 802.11ac 20 MHz MCS9 is only valid when nss=3");
+                          "Invalid IEEE 802.11ac (bw, mcs, nss) combination per Tables 21-29..21-48");
     }
     const std::size_t r_den = (cfg.mcs_spec.rate == WifiCodeRate::R1_2)
                                   ? 2u

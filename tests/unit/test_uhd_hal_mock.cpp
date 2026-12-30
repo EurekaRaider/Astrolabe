@@ -31,6 +31,8 @@ struct MockUhdControl {
     std::atomic<std::uint64_t> tx_sent_samples{0};
     std::atomic<std::uint64_t> tx_timed_sob_packets{0};
     std::atomic<std::uint64_t> tx_timed_non_sob_packets{0};
+    std::atomic<std::uint64_t> tx_async_msg_calls{0};
+    double coerced_rx_rate_hz{0.0};
 };
 
 MockUhdControl& mock_ctl() {
@@ -104,6 +106,12 @@ public:
         std::this_thread::sleep_for(std::chrono::microseconds(200));
         return nsamps;
     }
+
+    bool recv_async_msg(uhd::async_metadata_t& md, double /*timeout*/) override {
+        mock_ctl().tx_async_msg_calls.fetch_add(1, std::memory_order_relaxed);
+        md.event_code = uhd::async_metadata_t::EVENT_CODE_BURST_ACK;
+        return true;
+    }
 };
 
 class MockMultiUsrp final : public uhd::usrp::multi_usrp {
@@ -130,7 +138,14 @@ public:
     uhd::meta_range_t get_rx_gain_range(std::size_t) override { return {0.0, 60.0}; }
     uhd::meta_range_t get_tx_gain_range(std::size_t) override { return {0.0, 60.0}; }
 
-    void set_rx_rate(double r, std::size_t c) override { if (c < rx_rate_.size()) rx_rate_[c] = r; }
+    void set_rx_rate(double r, std::size_t c) override {
+        double eff_r = r;
+        {
+            std::lock_guard<std::mutex> lock(mock_ctl().mu);
+            if (mock_ctl().coerced_rx_rate_hz > 0.0) eff_r = mock_ctl().coerced_rx_rate_hz;
+        }
+        if (c < rx_rate_.size()) rx_rate_[c] = eff_r;
+    }
     double get_rx_rate(std::size_t c) override { return c < rx_rate_.size() ? rx_rate_[c] : 20e6; }
     void set_rx_freq(const uhd::tune_request_t&, std::size_t) override {
         mock_ctl().rx_freq_set_calls.fetch_add(1, std::memory_order_relaxed);
@@ -329,6 +344,60 @@ TEST(UhdHalMockTest, SiblingRxCacheInvalidatedBeforeThrowingTuneAndMimoTxUsesTim
     EXPECT_GE(mock_ctl().tx_data_packets.load(), 4u);
     EXPECT_EQ(mock_ctl().tx_timed_sob_packets.load(), 1u);
     EXPECT_EQ(mock_ctl().tx_timed_non_sob_packets.load(), 0u);
+}
+
+TEST(UhdHalMockTest, RawTxGainCeilingCoercedRxSampleCountAndFiniteBurstAck) {
+    {
+        std::lock_guard<std::mutex> lock(mock_ctl().mu);
+        mock_ctl().mboard = "X410";
+        mock_ctl().num_rx = 2;
+        mock_ctl().num_tx = 2;
+        mock_ctl().coerced_tx_rate_hz = 20.0e6;
+        mock_ctl().coerced_rx_rate_hz = 30.72e6;
+        mock_ctl().rx_sample_amp = 0.1f;
+        mock_ctl().throw_rx_freq_once = false;
+    }
+    mock_ctl().tx_async_msg_calls.store(0);
+
+    auto dev_res = astrolabe::hal::UhdRfDevice::open("type=x4xx");
+    ASSERT_TRUE(dev_res.has_value());
+    auto& dev = **dev_res;
+
+    // Coerced RX rate (30.72 MS/s vs requested 20 MS/s) must size captured samples from actual rate.
+    astrolabe::VsaConfig vcfg;
+    vcfg.center_freq_hz = 2.4e9;
+    vcfg.sample_rate_hz = 20.0e6;
+    vcfg.bandwidth_hz = 20.0e6;
+    vcfg.capture_time_s = 0.001;
+    vcfg.channels = {0};
+    auto rx_res = dev.capture_calibrated_burst(vcfg);
+    ASSERT_TRUE(rx_res.has_value()) << rx_res.error().message;
+    EXPECT_NEAR(rx_res->meta.sample_rate_hz, 30.72e6, 1.0);
+    EXPECT_EQ(rx_res->meta.samples_per_channel, 30720u);
+
+    // Even raw_uncalibrated TX must enforce upper hardware gain ceiling (caps.tx_max_gain_db + 1.2).
+    auto wf = make_unit_cw(20.0e6, 2048);
+    astrolabe::VsgConfig raw_over;
+    raw_over.center_freq_hz = 2.4e9;
+    raw_over.power_dbm = 0.0;
+    raw_over.hw_gain_override_db = 90.0;
+    raw_over.raw_uncalibrated = true;
+    raw_over.channels = {0};
+    EXPECT_FALSE(dev.start_tx_waveform(wf, raw_over).has_value());
+
+    // Finite-repeat TX must poll recv_async_msg() for BURST_ACK before marking inactive.
+    astrolabe::VsgConfig fin_cfg;
+    fin_cfg.center_freq_hz = 2.4e9;
+    fin_cfg.power_dbm = -15.0;
+    fin_cfg.channels = {0};
+    fin_cfg.repeat_count = 1;
+    ASSERT_TRUE(dev.start_tx_waveform(wf, fin_cfg).has_value());
+    EXPECT_TRUE(astrolabe::test::wait_until([&]() { return !dev.is_tx_active(); }, 2000));
+    EXPECT_GE(mock_ctl().tx_async_msg_calls.load(), 1u);
+    {
+        std::lock_guard<std::mutex> lock(mock_ctl().mu);
+        mock_ctl().coerced_rx_rate_hz = 0.0;
+    }
 }
 
 } // namespace

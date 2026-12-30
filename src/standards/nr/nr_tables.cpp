@@ -208,4 +208,33 @@ void finalize_nr_waveform_unit_rms(IdealBasebandWaveform& wf,
     threegpp::finalize_3gpp_unit_rms_waveform(wf, active_off, idle_us);
 }
 
+std::span<const ComplexF> pad_nr_short_burst_if_needed(std::span<const ComplexF> iq,
+                                                       std::size_t active_off,
+                                                       std::size_t slot_len,
+                                                       std::vector<ComplexF>& padded_buf) {
+    if (active_off == 0) return iq;
+    bool needs_pad = (iq.size() < slot_len);
+    if (!needs_pad) {
+        constexpr std::size_t kBlk = 32;
+        const std::size_t n_blk = iq.size() / kBlk;
+        double peak_mw = 0.0;
+        for (std::size_t b = 0; b < n_blk; ++b) {
+            peak_mw = std::max(peak_mw, dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw);
+        }
+        if (peak_mw > 1e-20) {
+            const double thresh = 0.10 * peak_mw;
+            for (std::size_t b = 0; b < n_blk; ++b) {
+                if (dsp::compute_power_stats_mw(iq.subspan(b * kBlk, kBlk)).mean_mw >= thresh) {
+                    needs_pad = (b * kBlk) < active_off;
+                    break;
+                }
+            }
+        }
+    }
+    if (!needs_pad) return iq;
+    padded_buf.assign(active_off, ComplexF{0.0f, 0.0f});
+    padded_buf.insert(padded_buf.end(), iq.begin(), iq.end());
+    return padded_buf;
+}
+
 } // namespace astrolabe::standards::nr

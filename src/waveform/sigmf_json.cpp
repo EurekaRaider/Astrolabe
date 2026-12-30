@@ -82,7 +82,7 @@ public:
             if (!consume(':')) return false;
             skip_ws();
             if (key == "global") {
-                if (!parse_global_object(out)) return false;
+                if (found_global || !parse_global_object(out)) return false;
                 found_global = true;
             } else if (!skip_value(0)) {
                 return false;
@@ -286,6 +286,8 @@ private:
             if (!consume(':')) return false;
             skip_ws();
             const char c = peek();
+            out.strings.erase(key);
+            out.numbers.erase(key);
             if (c == '"') {
                 std::string val;
                 if (!parse_string(val)) return false;

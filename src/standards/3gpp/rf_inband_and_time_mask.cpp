@@ -29,7 +29,8 @@ namespace {
                                                 ModScheme mod,
                                                 double evm_limit_pct,
                                                 bool null_dc_subcarrier,
-                                                double carrier_power_dbm) noexcept {
+                                                double carrier_power_dbm,
+                                                double scs_khz) noexcept {
     const std::size_t eff_alloc = alloc_end - a0;
     const std::size_t delta_rb = (rb < a0) ? (a0 - rb) : (rb - (alloc_end - 1));
     const double alloc_d = static_cast<double>(eff_alloc);
@@ -42,7 +43,10 @@ namespace {
         20.0 * std::log10(evm_frac) - 3.0 - 5.0 * static_cast<double>(delta_rb - 1) / alloc_d;
     const double p_rb_dbm =
         (std::isfinite(carrier_power_dbm) ? carrier_power_dbm : 0.0) - 10.0 * std::log10(alloc_d);
-    const double abs_floor_dbc = -57.0 - p_rb_dbm;
+    const double eff_scs_khz =
+        (std::isfinite(scs_khz) && scs_khz > 0.0) ? std::max(15.0, scs_khz) : 15.0;
+    // TS 38.101-1 Table 6.4.2.3-1: -57 dBm / 180 kHz scales by +10*log10(SCS/15) per RB.
+    const double abs_floor_dbc = -57.0 + 10.0 * std::log10(eff_scs_khz / 15.0) - p_rb_dbm;
     const double gen_dbc = std::max({floor_nrb_dbc, evm_slope_dbc, abs_floor_dbc});
     const double p_gen = std::pow(10.0, gen_dbc / 10.0);
 
@@ -145,7 +149,8 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
                                                double evm_limit_pct,
                                                bool null_dc_subcarrier,
                                                std::span<const std::size_t> active_symbols,
-                                               double carrier_power_dbm) noexcept {
+                                               double carrier_power_dbm,
+                                               double scs_khz) noexcept {
     InBandEmissionResult res;
     const std::size_t n_rb = grid.num_subcarriers / 12;
     const std::size_t a0 = std::min(alloc_rb_start, n_rb);
@@ -169,19 +174,19 @@ InBandEmissionResult evaluate_inband_emissions(const ResourceGrid& grid,
         alloc_mean += rb_pwr[rb];
     }
     alloc_mean /= static_cast<double>(eff_alloc);
-    if (!std::isfinite(alloc_mean)) {
+    if (!std::isfinite(alloc_mean) || !(alloc_mean > 1e-20)) {
         res.pass = false;
         res.worst_margin_db = -999.0;
         return res;
     }
-    if (!(alloc_mean > 1e-20)) return res;
 
     for (std::size_t rb = 0; rb < n_rb; ++rb) {
         if (rb >= a0 && rb < alloc_end) continue;
         const double rel_dbc = 10.0 * std::log10(std::max(1e-20, rb_pwr[rb] / alloc_mean));
         res.max_unalloc_rb_dbc = std::max(res.max_unalloc_rb_dbc, rel_dbc);
         const double limit_dbc = compute_3gpp_ibe_limit_dbc(
-            rb, n_rb, a0, alloc_end, mod, evm_limit_pct, null_dc_subcarrier, carrier_power_dbm);
+            rb, n_rb, a0, alloc_end, mod, evm_limit_pct, null_dc_subcarrier, carrier_power_dbm,
+            scs_khz);
         const double margin_db = limit_dbc - rel_dbc;
         res.worst_margin_db = std::min(res.worst_margin_db, margin_db);
         if (margin_db < 0.0) res.pass = false;

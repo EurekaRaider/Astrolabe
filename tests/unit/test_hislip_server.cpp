@@ -393,6 +393,26 @@ public:
     }
 };
 
+void verify_active_lock_survives_idle_timeout(HislipServer& server,
+                                              HsSocket& s1,
+                                              HsSocket& a1,
+                                              HsSocket& s2,
+                                              HsSocket& a2) {
+    HislipFrame f_unlock{}, f_s2{}, f_sync{};
+    server.set_idle_timeout_ms(120);
+    ASSERT_TRUE(send_hs(a1, 4, 1, 500) && recv_hs(a1, f_unlock, 500) && f_unlock.ctrl == 1u);
+    ASSERT_TRUE(send_hs(a2, 4, 1, 500)); // Blocks on lock while s2 sits totally idle > 180 ms!
+    for (int i = 0; i < 3; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(65));
+        ASSERT_TRUE(send_hs(s1, 7, 0, 10u + static_cast<std::uint32_t>(i), "*IDN?\n") &&
+                    recv_hs(s1, f_sync, 500) && f_sync.msg_type == 7u);
+    }
+    ASSERT_TRUE(send_hs(a1, 4, 0, 0) && recv_hs(a1, f_unlock, 500) && f_unlock.ctrl == 1u);
+    ASSERT_TRUE(recv_hs(a2, f_s2, 1000) && f_s2.msg_type == 5u && f_s2.ctrl == 1u);
+    ASSERT_TRUE(send_hs(s2, 7, 0, 2, "*IDN?\n") && recv_hs(s2, f_sync, 1000) && f_sync.msg_type == 7u);
+    ASSERT_TRUE(send_hs(a2, 4, 0, 0) && recv_hs(a2, f_s2, 500) && f_s2.ctrl == 1u);
+}
+
 TEST(HislipServerUnitTest, LockInfoExclusiveCountDeviceClearOverlapAndReleaseWaitsForSync) {
     const ScopedTempPath tmp_dir("astrolabe_unit_hislip_locks");
     std::filesystem::create_directories(tmp_dir.path());
@@ -448,7 +468,7 @@ TEST(HislipServerUnitTest, LockInfoExclusiveCountDeviceClearOverlapAndReleaseWai
     ASSERT_TRUE(recv_hs(s2, f_sync, 2000) && f_sync.msg_type == 7u);
     ASSERT_TRUE(send_hs(a1, 4, 1, 200, "GRP") && recv_hs(a1, f_unlock, 500) && f_unlock.ctrl == 1u);
     ASSERT_TRUE(send_hs(a1, 4, 0, 0) && recv_hs(a1, f_unlock, 500) && f_unlock.ctrl == 2u);
-
+    verify_active_lock_survives_idle_timeout(server, s1, a1, s2, a2);
     server.stop();
 }
 

@@ -243,7 +243,8 @@ ScpiCommand parse_single_segment(const SplitSegment& part, bool trailing_untermi
     if (!header_sv.empty() && header_sv.back() == '?') {
         cmd.is_query = true;
         header_sv.remove_suffix(1);
-    } else if (!arg_sv.empty() && arg_sv.front() == '?') {
+    } else if (!arg_sv.empty() && arg_sv.front() == '?' &&
+               (arg_sv.size() == 1 || is_ascii_space(arg_sv[1]))) {
         cmd.is_query = true;
         arg_sv = advance_and_trim_protected(arg_sv, 1, arg_protected);
     }

@@ -43,6 +43,8 @@ struct HislipServer::SessionState {
     std::atomic<bool> peer_closed{false};
     std::atomic<bool> async_bound{false};
     std::atomic<bool> sync_active{false};
+    // Active in-flight Sync/Async frame operations preventing paired-channel idle eviction.
+    std::atomic<std::uint32_t> active_ops{0};
     // Leaf mutex serializing all writes on async_write_fd (replies + AsyncServiceRequest).
     // Never acquired while holding sessions_mu_, mu, or ScpiRouter locks.
     std::mutex async_write_mu;
@@ -52,6 +54,17 @@ struct HislipServer::SessionState {
     std::uint32_t sync_in_flight{0};
     std::intptr_t sync_fd{-1};
     std::intptr_t async_fd{-1};
+};
+
+template <typename SessionPtr>
+struct HislipActiveOpGuard {
+    SessionPtr sess;
+    explicit HislipActiveOpGuard(SessionPtr s) : sess(std::move(s)) {
+        if (sess) sess->active_ops.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~HislipActiveOpGuard() {
+        if (sess) sess->active_ops.fetch_sub(1, std::memory_order_acq_rel);
+    }
 };
 
 } // namespace astrolabe::scpi

@@ -390,13 +390,19 @@ if(ASTROLABE_ENABLE_UHD)
         src/hal/uhd/uhd_rf_device.cpp
         src/hal/uhd/uhd_rf_tx.cpp
     )
-    target_include_directories(astrolabe_hal_uhd PRIVATE
-        ${UHD_INCLUDE_DIRS}
-    )
     target_link_libraries(astrolabe_hal_uhd PUBLIC
         astrolabe_hal_common
     )
-    target_link_libraries(astrolabe_hal_uhd PRIVATE ${UHD_LIBRARIES})
+    if(TARGET UHD::uhd)
+        target_link_libraries(astrolabe_hal_uhd PRIVATE UHD::uhd)
+    else()
+        find_package(Boost QUIET)
+        target_include_directories(astrolabe_hal_uhd PRIVATE
+            ${UHD_INCLUDE_DIRS}
+            ${Boost_INCLUDE_DIRS}
+        )
+        target_link_libraries(astrolabe_hal_uhd PRIVATE ${UHD_LIBRARIES})
+    endif()
     target_compile_definitions(astrolabe_hal_uhd PUBLIC ASTROLABE_UHD_ENABLED=1)
 endif()
 
@@ -446,6 +452,7 @@ set_target_properties(astrolabe_plugin_zigbee PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
+    C_VISIBILITY_PRESET hidden
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
 )

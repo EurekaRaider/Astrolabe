@@ -378,13 +378,12 @@ Result<CalibrationRecord> SqliteCalibrationStore::activate_version(
     if (auto r = set_version_active_locked(db, backend_type, device_serial, version); !r) {
         return std::unexpected(r.error());
     }
-    if (auto r = tx.commit(); !r) return std::unexpected(r.error());
-
     auto active = load_active_locked(backend_type, device_serial);
     if (!active) return std::unexpected(active.error());
     if (!active->has_value()) {
         return make_error(ErrorCode::CalibrationError, "Failed to reload activated version");
     }
+    if (auto r = tx.commit(); !r) return std::unexpected(r.error());
     return **active;
 }
 

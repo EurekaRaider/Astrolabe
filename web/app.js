@@ -13,6 +13,12 @@
     return v;
   }
 
+  function parseOptionalAutoNumber(raw, label) {
+    const s = (raw == null ? '' : String(raw)).trim();
+    if (s === '' || /^(AUTO|OFF)$/i.test(s)) return undefined;
+    return parseOptionalNumber(s, label);
+  }
+
   function parseRequiredNumber(raw, label) {
     const v = parseOptionalNumber(raw, label);
     if (v === undefined) {
@@ -52,8 +58,8 @@
 
   async function runCalibrationMeasureStep() {
     const v1 = parseRequiredNumber($('in-cal-v1').value, 'Reference Value');
-    const ext = parseOptionalNumber($('in-cal-loss').value, 'External Loss (dB)');
-    const gval = parseOptionalNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'Gain Lock (dB)');
+    const ext = parseOptionalAutoNumber($('in-cal-loss').value, 'External Loss (dB)');
+    const gval = parseOptionalAutoNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'Gain Lock (dB)');
     const repBox = $('cal-rep');
     if (state.calTab === 'vsa') {
       const payload = { sg_power_dbm: v1, inst_id: state.ctx };
@@ -96,7 +102,7 @@
     $('btn-cal-cw').addEventListener('click', async () => {
       try {
         const next = !state.calCwOn;
-        const gval = parseOptionalNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'TX Gain (dB)');
+        const gval = parseOptionalAutoNumber($('in-cal-gain') ? $('in-cal-gain').value : '', 'TX Gain (dB)');
         const cwPayload = { enable: next, inst_id: state.ctx };
         if (next && gval !== undefined) cwPayload.gain_db = gval;
         await A.apiJson('POST', '/api/v1/cal/vsg/cw', cwPayload, true);
@@ -352,7 +358,7 @@
   function mergeRefreshEvent(prev, next) {
     const exactCtx = (e) => Boolean(e && e.inst_id === state.ctx);
     const forCtx = (e) => Boolean(e && (!e.inst_id || e.inst_id === 'GLOBAL' || e.inst_id === state.ctx));
-    const isMeas = (e) => Boolean(e && e.kind === 'measurement' && e.standard);
+    const isMeas = (e) => Boolean(e && (e.kind === 'measurement' || e.kind === 'spectrum') && e.standard);
     if (exactCtx(next) && isMeas(next)) return next;
     if (exactCtx(prev) && isMeas(prev)) return prev;
     if (forCtx(next) && isMeas(next)) return next;
@@ -377,6 +383,9 @@
       if (state.view === 'results' && !state.historyId && matchesCtx) {
         if (curEv.standard && curEv.kind === 'measurement' && curEv.inst_id === state.ctx) {
           await A.selectContextAndStandard(state.ctx, curEv.standard, null);
+        } else if (curEv.kind === 'spectrum' && curEv.standard === 'STITCHED' && curEv.inst_id === state.ctx) {
+          state.showingStitchedSpec = true;
+          state.specZoom = null;
         }
         await A.loadResultsAndTraces();
       } else if (state.view === 'calibration') {
@@ -435,7 +444,7 @@
   }
 
   Object.assign(A, {
-    parseOptionalNumber, parseRequiredNumber, formatCalSatMessage,
+    parseOptionalNumber, parseOptionalAutoNumber, parseRequiredNumber, formatCalSatMessage,
     bindCalAndFixtureEvents, bindDiagnosticsAndScpiEvents, bindEvents, scheduleRefresh, connectSse
   });
 

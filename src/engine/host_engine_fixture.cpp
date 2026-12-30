@@ -71,9 +71,9 @@ Result<void> HostEngine::upsert_fixture_losses(const std::vector<FixturePathLoss
         pt.port_id = to_upper(trim(pt.port_id));
         pt.fixture_id = pt.fixture_id.empty() ? cur : to_upper(trim(pt.fixture_id));
         if (pt.port_id.empty() || !std::isfinite(pt.freq_hz) || pt.freq_hz < 0.0 ||
-            !std::isfinite(pt.loss_db)) {
+            !std::isfinite(pt.loss_db) || std::abs(pt.loss_db) > 200.0) {
             return make_error(ErrorCode::InvalidArgument,
-                              "Invalid fixture path loss point (port/freq/loss)");
+                              "Invalid fixture path loss point (port/freq/loss in [-200, 200] dB)");
         }
         normalized.push_back(std::move(pt));
     }
@@ -98,9 +98,10 @@ Result<void> HostEngine::replace_fixture_losses(const std::string& port_id,
     for (auto pt : pts) {
         pt.port_id = norm_port;
         pt.fixture_id = norm_fix;
-        if (!std::isfinite(pt.freq_hz) || pt.freq_hz < 0.0 || !std::isfinite(pt.loss_db)) {
+        if (!std::isfinite(pt.freq_hz) || pt.freq_hz < 0.0 || !std::isfinite(pt.loss_db) ||
+            std::abs(pt.loss_db) > 200.0) {
             return make_error(ErrorCode::InvalidArgument,
-                              "Invalid numeric value in fixture loss table");
+                              "Invalid numeric value in fixture loss table (loss in [-200, 200] dB)");
         }
         normalized.push_back(std::move(pt));
     }

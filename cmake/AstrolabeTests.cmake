@@ -93,6 +93,11 @@ add_test(NAME unit_engine_gmock COMMAND test_engine_gmock)
 add_executable(test_scpi_hislip
     tests/unit/test_scpi_hislip.cpp
     tests/unit/test_hislip_server.cpp
+    tests/unit/test_audit_core_scpi_hal.cpp
+    src/app/astrolabe_host/host_cli_options.cpp
+)
+target_include_directories(test_scpi_hislip PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/astrolabe_host
 )
 target_link_libraries(test_scpi_hislip PRIVATE
     astrolabe_scpi
@@ -278,6 +283,7 @@ add_test(NAME unit_fuzz_rf_standards COMMAND test_fuzz_rf_standards)
 
 add_executable(test_spec_truth_tables
     tests/unit/test_spec_truth_tables.cpp
+    tests/unit/test_audit_rf_standards.cpp
 )
 target_include_directories(test_spec_truth_tables PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/bluetooth
@@ -286,6 +292,7 @@ target_include_directories(test_spec_truth_tables PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/standards/wifi
 )
 target_link_libraries(test_spec_truth_tables PRIVATE
+    astrolabe_std_gprf
     astrolabe_std_bt
     astrolabe_std_wifi
     astrolabe_std_lte
@@ -310,6 +317,9 @@ target_link_libraries(test_soak_memory_and_perf PRIVATE
     astrolabe_hal_virtual
     GTest::gtest_main
 )
+if(WIN32)
+    target_link_libraries(test_soak_memory_and_perf PRIVATE psapi)
+endif()
 target_compile_definitions(test_soak_memory_and_perf PRIVATE
     ASTROLABE_PLUGINS_DIR="$<TARGET_FILE_DIR:astrolabe_plugin_zigbee>"
 )
@@ -363,6 +373,8 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}
     )
     set_tests_properties(e2e_static_architecture_gate PROPERTIES TIMEOUT 30)
+else()
+    message(WARNING "Python3 interpreter not found: skipping 5 E2E and static architecture-gate tests")
 endif()
 
 if(NOT ASTROLABE_ENABLE_UHD)

@@ -171,8 +171,12 @@ constexpr std::array<std::size_t, 12> kPucchF34DataSingle{{0, 1, 2, 4, 5, 6, 7, 
             threegpp::generate_gold_qpsk_slice(
                 nr_dmrs_gold_c_init(slot_in_frame, l, cfg.cell_id, 0), 4 * rb0, 4 * n_rb)});
     }
+    std::vector<ComplexF> padded_iq;
+    const auto sync_iq = pad_nr_short_burst_if_needed(
+        iq, nr_pucch_active_offset_samples(grid_spec, cfg.slot_idx, 2),
+        threegpp::slot_total_samples(grid_spec, slot_in_sf), padded_iq);
     auto sync =
-        threegpp::acquire_slot_sync(iq, grid_spec, slot_in_sf, sc_start, m_sc, pilots, fft);
+        threegpp::acquire_slot_sync(sync_iq, grid_spec, slot_in_sf, sc_start, m_sc, pilots, fft);
     if (!sync) return std::unexpected(sync.error());
 
     std::vector<bool> mask(m_sc, true);

@@ -106,8 +106,14 @@ Result<LogLevel> AsyncLogger::parse_level(std::string_view text) {
 }
 
 Result<void> AsyncLogger::set_directory(const std::string& dir) {
-    if (dir.empty()) {
+    if (trim_view(dir).empty()) {
         return make_error(ErrorCode::InvalidArgument, "Log directory cannot be empty");
+    }
+    for (unsigned char ch : dir) {
+        if (ch < 0x20u || ch == 0x7Fu) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Log directory cannot contain control characters");
+        }
     }
     std::lock_guard<std::mutex> lock(mu_);
     if (dir != log_dir_) {
@@ -243,13 +249,16 @@ void AsyncLogger::write_single_entry(const Entry& entry,
 void AsyncLogger::write_log_batch(const std::deque<Entry>& batch,
                                   bool& force_rot,
                                   std::ofstream& ofs,
-                                  std::string& opened_path) {
+                                  std::string& opened_path,
+                                  std::size_t& processed_out) {
     CachedStreamState cached;
+    processed_out = 0;
     for (const auto& entry : batch) {
         const std::string ts_str = format_timestamp_us(entry.ts);
         const std::string_view entry_date(ts_str.data(), 10);
         ensure_entry_stream(entry.ts, entry_date, force_rot, cached, ofs, opened_path);
         write_single_entry(entry, ts_str, ofs, opened_path, cached.valid);
+        ++processed_out;
     }
     if (ofs.is_open()) ofs.flush();
 }
@@ -298,16 +307,19 @@ void AsyncLogger::writer_loop() {
         bool force_rot = false;
         bool do_close = false;
         if (!dequeue_writer_work(batch, force_rot, do_close)) break;
+        std::size_t processed = 0;
         try {
             if (batch.empty() && force_rot && !do_close &&
                 enabled_.load(std::memory_order_acquire)) {
                 handle_forced_rotation(ofs, opened_path);
             } else if (!batch.empty()) {
-                write_log_batch(batch, force_rot, ofs, opened_path);
+                write_log_batch(batch, force_rot, ofs, opened_path, processed);
             }
         } catch (...) {
             // Never allow filesystem or stream exceptions to terminate the background logger thread.
-            dropped_count_.fetch_add(batch.size(), std::memory_order_relaxed);
+            if (batch.size() > processed) {
+                dropped_count_.fetch_add(batch.size() - processed, std::memory_order_relaxed);
+            }
         }
         close_stream_if_disabled(do_close, ofs, opened_path);
     }

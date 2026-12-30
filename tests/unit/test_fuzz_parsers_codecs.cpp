@@ -95,12 +95,12 @@ std::string mutate_string(std::mt19937_64& rng, std::string s) {
 }
 
 std::string build_fuzzed_scpi_line(std::mt19937_64& rng) {
-    static constexpr std::array<std::string_view, 28> kHeaders{{
+    static constexpr std::array<std::string_view, 29> kHeaders{{
         "*IDN?", "*RST", "*CLS", "*ESE", "*ESE?", "*SRE", "*SRE?", "*STB?", "*OPC?",
         "SYST:ERR?", "SYST:VERS?", "SYST:INST?", "INST:SEL", "VSA:FREQ", "VSA:FREQ?",
-        "VSA:SRAT", "VSA:BW", "VSA:TIME", "VSA:RLEV", "VSA:TRIG:SOUR", "VSG:FREQ",
-        "VSG:POW", "VSG:PLAY:STAT", "CAL:FREQ:PPM", "CAL:VSA:OFFS", "CAL:FIXT:ACT",
-        "FETC:GPRF:ALL?", "WIFI:MODE",
+        "VSA:SRAT", "VSA:BW", "VSA:TIME", "VSA:REFL", "VSA:TRIG:SOUR", "VSG:FREQ",
+        "VSG:POW", "VSG:PLAY:STAT", "CAL:FREQ:PPM", "CAL:VSA:OFFS", "ROUT:FIXT",
+        "ROUT:INST1:BIND", "FETC:GPRF:ALL?", "WIFI:MODE",
     }};
     static constexpr std::array<std::string_view, 18> kArgs{{
         "", "0", "-1", "2.412e9", "1e309", "-1e309", "NaN", "Inf", "-0.0",
@@ -242,12 +242,15 @@ constexpr std::array<std::string_view, 12> kWebFuzzSeedJson{{
     R"({})",
 }};
 
-constexpr std::array<std::string_view, 18> kWebFuzzRoutes{{
+constexpr std::array<std::string_view, 23> kWebFuzzRoutes{{
     "/api/v1/info", "/api/v1/scpi", "/api/v1/rf/emergency-stop",
     "/api/v1/inst/GLOBAL/state", "/api/v1/inst/GLOBAL/vsa", "/api/v1/inst/GLOBAL/vsg",
     "/api/v1/inst/GLOBAL/vsg/play", "/api/v1/inst/GLOBAL/standard-params",
     "/api/v1/inst/GLOBAL/measure", "/api/v1/inst/GLOBAL/trace/GPRF/spectrum.bin",
+    "/api/v1/inst/GLOBAL/trace/GPRF/timedomain.bin",
+    "/api/v1/inst/GLOBAL/trace/GPRF/constellation.bin",
     "/api/v1/inst/GLOBAL/history", "/api/v1/stations", "/api/v1/cal/status",
+    "/api/v1/cal/points", "/api/v1/cal/commit", "/api/v1/cal/versions",
     "/api/v1/fixtures", "/api/v1/fixtures/active", "/api/v1/fixtures/losses",
     "/api/v1/diagnostics/logger", "/%2e%2e/%2e%2e/CMakeLists.txt%00.html",
 }};
@@ -265,9 +268,10 @@ TEST(FuzzParsersAndCodecsTest, JsonHttpWebApiAndBinaryTraceEncodersSurviveNestin
     opts.port = 8080;
 
     for (std::size_t i = 0; i < iters; ++i) {
-        const std::string jtxt =
-            (i % 3 == 0) ? random_bytes(rng, 192)
-                         : mutate_string(rng, std::string(kWebFuzzSeedJson[i % kWebFuzzSeedJson.size()]));
+        const std::string seed_j = std::string(kWebFuzzSeedJson[i % kWebFuzzSeedJson.size()]);
+        const std::string jtxt = (i % 5 == 0) ? seed_j
+                                              : ((i % 3 == 0) ? random_bytes(rng, 192)
+                                                              : mutate_string(rng, seed_j));
         if (const auto jv = web::JsonValue::parse(jtxt); jv && jv->as_number()) {
             EXPECT_TRUE(std::isfinite(*jv->as_number()));
         }

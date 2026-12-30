@@ -153,6 +153,11 @@ struct NrPresetSpec {
 void finalize_nr_waveform_unit_rms(IdealBasebandWaveform& wf,
                                    std::size_t active_off,
                                    double idle_us);
+[[nodiscard]] std::span<const ComplexF> pad_nr_short_burst_if_needed(
+    std::span<const ComplexF> iq,
+    std::size_t active_off,
+    std::size_t slot_len,
+    std::vector<ComplexF>& padded_buf);
 
 // 5G NR Polar codec + CRC-Aided Successive Cancellation List (CA-SCL, L=8) + rate matching.
 struct NrPolarDecodeOutput {

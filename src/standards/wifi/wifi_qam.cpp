@@ -54,6 +54,7 @@ inline int gray_to_pam(std::uint32_t g, int bits_per_axis) noexcept {
 }
 
 inline float slice_pam_axis(float val, int max_odd) noexcept {
+    if (!std::isfinite(val)) return 1.0f;
     const float q = 2.0f * std::floor(val * 0.5f) + 1.0f;
     return std::clamp(q, static_cast<float>(-max_odd), static_cast<float>(max_odd));
 }

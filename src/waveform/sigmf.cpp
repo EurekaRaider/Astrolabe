@@ -207,6 +207,9 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
         std::filesystem::create_directories(parent, ec);
     }
 
+    std::error_code exist_ec;
+    const bool data_existed_before = std::filesystem::exists(data_path, exist_ec);
+
     std::vector<ComplexF> interleaved_buf;
     std::span<const ComplexF> disk_samples(waveform.samples);
     if (waveform.num_channels > 1) {
@@ -221,12 +224,22 @@ Result<std::string> SigMfCodec::save(const std::string& path_or_stem,
         waveform.packet_samples > 0 ? waveform.packet_samples : (per_ch - waveform.idle_samples);
     const std::string meta_str =
         detail::format_sigmf_meta_json(waveform, encoding, pkt_samples, *scale_res);
+    auto cleanup_new_data = [&]() {
+        if (!data_existed_before) {
+            std::error_code rm_ec;
+            std::filesystem::remove(data_path, rm_ec);
+        }
+    };
     std::ofstream meta_out(meta_path, std::ios::binary | std::ios::trunc);
     if (!meta_out) {
+        cleanup_new_data();
         return make_error(ErrorCode::StorageError, "Failed to open SigMF meta file: " + meta_path);
     }
     meta_out.write(meta_str.data(), static_cast<std::streamsize>(meta_str.size()));
+    meta_out.flush();
+    meta_out.close();
     if (!meta_out) {
+        cleanup_new_data();
         return make_error(ErrorCode::StorageError, "Failed writing SigMF meta: " + meta_path);
     }
     return meta_path;

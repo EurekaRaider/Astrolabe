@@ -138,15 +138,19 @@ void append_fec_coded_block(std::vector<std::uint8_t>& out_syms,
 
 } // namespace
 
-BtPayloadPattern parse_payload_pattern(std::string_view s) {
-    const std::string up = to_upper(s);
+Result<BtPayloadPattern> parse_payload_pattern(std::string_view s) {
+    const std::string up = to_upper(trim_view(s));
+    if (up.empty() || up == "PRBS9" || up == "9") {
+        return BtPayloadPattern::Prbs9;
+    }
     if (up == "1010" || up == "10101010" || up == "ALT" || up == "F2") {
         return BtPayloadPattern::Alt1010;
     }
     if (up == "11110000" || up == "0F" || up == "F0" || up == "F1") {
         return BtPayloadPattern::Rep11110000;
     }
-    return BtPayloadPattern::Prbs9;
+    return make_error(ErrorCode::InvalidArgument,
+                      "Unknown Bluetooth payload pattern: '" + std::string(s) + "'");
 }
 
 std::vector<std::uint8_t> generate_payload_bits(BtPayloadPattern pat, std::size_t num_bytes) {

@@ -147,15 +147,12 @@ bool ScpiRouter::handle_route_fixture_select(InstContext& ctx,
         push_error(ctx, -109, "ROUT:FIXT requires <fixture_id>");
         return true;
     }
-    if (detail::contains_ascii_control(cmd.args[0])) {
-        push_error(ctx, -104, "Fixture ID cannot contain control characters");
+    const auto norm_fix_opt = detail::validate_scpi_fixture_id(cmd.args[0]);
+    if (!norm_fix_opt) {
+        push_error(ctx, -104, "Fixture ID must be 1..64 characters in [A-Za-z0-9_.-]");
         return true;
     }
-    const std::string norm_fix = to_upper(trim(cmd.args[0]));
-    if (norm_fix.empty()) {
-        push_error(ctx, -104, "Fixture ID cannot be empty");
-        return true;
-    }
+    const std::string& norm_fix = *norm_fix_opt;
     if (ctx.is_global) {
         if (auto r = engine_.set_active_fixture(norm_fix); !r) {
             push_error(ctx, -104, r.error().message);

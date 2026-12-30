@@ -99,6 +99,12 @@ namespace astrolabe {
                           "Malformed floating-point value: '" + std::string(sv) + "'");
     }
 #else
+    for (char c : norm) {
+        if (!is_ascii_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-') {
+            return make_error(ErrorCode::InvalidArgument,
+                              "Malformed floating-point value: '" + std::string(sv) + "'");
+        }
+    }
     std::istringstream iss{std::string(norm)};
     iss.imbue(std::locale::classic());
     iss >> val;

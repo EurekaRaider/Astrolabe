@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -72,12 +73,14 @@ struct ResourceGrid {
 
 // Demodulate one time-domain slot into a ResourceGrid at `cp_sample_offset` relative to the
 // nominal CP midpoint (applying exact phase-slope compensation exp(-j 2*pi*k*delta/N_fft)).
-[[nodiscard]] Result<ResourceGrid> demodulate_slot_grid(const SlotGridSpec& spec,
-                                                        std::span<const ComplexF> slot_iq,
-                                                        std::size_t slot_in_subframe,
-                                                        int cp_sample_offset,
-                                                        dsp::IFftBackend& fft,
-                                                        ComplexF* out_avg_dc_bin = nullptr);
+[[nodiscard]] Result<ResourceGrid> demodulate_slot_grid(
+    const SlotGridSpec& spec,
+    std::span<const ComplexF> slot_iq,
+    std::size_t slot_in_subframe,
+    int cp_sample_offset,
+    dsp::IFftBackend& fft,
+    ComplexF* out_avg_dc_bin = nullptr,
+    std::span<const std::uint8_t> active_symbol_mask = {});
 
 // Unitary DFT-s-OFDM transform precoder (1/sqrt(M) * DFT_M) and inverse (sqrt(M) * IDFT_M).
 [[nodiscard]] Result<std::vector<ComplexF>> transform_precode(std::span<const ComplexF> syms,

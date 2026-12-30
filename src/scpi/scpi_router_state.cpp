@@ -412,13 +412,12 @@ Result<void> ScpiRouter::set_inst_fixture(std::string_view inst_id,
         return make_error(ErrorCode::InvalidArgument,
                           "Unknown INST context: " + std::string(inst_id));
     }
-    if (detail::contains_ascii_control(fixture_id)) {
-        return make_error(ErrorCode::InvalidArgument, "Fixture ID cannot contain control characters");
+    const auto norm_opt = detail::validate_scpi_fixture_id(fixture_id);
+    if (!norm_opt) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Fixture ID must be 1..64 characters in [A-Za-z0-9_.-]");
     }
-    const std::string norm = to_upper(trim(fixture_id));
-    if (norm.empty()) {
-        return make_error(ErrorCode::InvalidArgument, "Fixture ID cannot be empty");
-    }
+    const std::string& norm = *norm_opt;
     if (ctx->is_global) {
         if (auto r = engine_.set_active_fixture(norm); !r) {
             return r;

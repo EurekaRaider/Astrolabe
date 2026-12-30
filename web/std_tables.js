@@ -72,7 +72,7 @@
     if (!s) return out;
     s.split(';').forEach((part) => {
       const eq = part.indexOf('=');
-      if (eq > 0) { const k = part.slice(0, eq).trim(); if (k) out[k] = part.slice(eq + 1).trim(); }
+      if (eq > 0) { const k = part.slice(0, eq).trim().toLowerCase(); if (k) out[k] = part.slice(eq + 1).trim(); }
     });
     return out;
   }

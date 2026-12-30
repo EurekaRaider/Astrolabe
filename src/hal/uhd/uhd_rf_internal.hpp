@@ -122,8 +122,8 @@ inline void abort_and_drain_rx_stream(const uhd::rx_streamer::sptr& rx_stream,
             drain_ptrs[c] = static_cast<void*>(scratch.data() + c * kDrainChunk);
         }
         uhd::rx_metadata_t drain_md;
-        for (int iter = 0; iter < 256; ++iter) {
-            const std::size_t drained = rx_stream->recv(drain_ptrs, kDrainChunk, drain_md, 0.0);
+        for (int iter = 0; iter < 64; ++iter) {
+            const std::size_t drained = rx_stream->recv(drain_ptrs, kDrainChunk, drain_md, 0.02);
             if (drained == 0 && drain_md.error_code == uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
                 break;
             }
@@ -262,6 +262,19 @@ struct UhdRfDeviceImpl {
     [[nodiscard]] bool any_channel_stopping_locked(std::span<const std::size_t> tx_chs) const noexcept {
         for (std::size_t ch : tx_chs) {
             if (ch < ch_stopping_count.size() && ch_stopping_count[ch] > 0) return true;
+            const std::size_t sib = ch ^ 1u;
+            if (sib < ch_stopping_count.size() && ch_stopping_count[sib] > 0) return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool bank_has_live_sibling_locked(std::size_t ch) const noexcept {
+        const std::size_t sib = ch ^ 1u;
+        for (const auto& r : tx_runners) {
+            if (!r || !r->active.load(std::memory_order_acquire)) continue;
+            if (std::find(r->channels.begin(), r->channels.end(), sib) != r->channels.end()) {
+                return true;
+            }
         }
         return false;
     }
@@ -289,7 +302,8 @@ struct UhdRfDeviceImpl {
         std::span<const std::size_t> tx_chs,
         double tuned_freq_hz,
         double req_rate_hz,
-        double analog_bw_hz) {
+        double analog_bw_hz,
+        std::vector<bool>& live_sibling_banks_out) {
         std::vector<std::uint64_t> start_epochs(tx_chs.size(), 0);
         std::vector<std::unique_ptr<TxRunner>> to_stop;
         {
@@ -307,6 +321,10 @@ struct UhdRfDeviceImpl {
         teardown_extracted_runners(to_stop);
         std::unique_lock<std::mutex> ctrl_lock(tx_ctrl_mu);
         tx_teardown_cv.wait(ctrl_lock, [&]() { return !any_channel_stopping_locked(tx_chs); });
+        live_sibling_banks_out.assign(tx_chs.size(), false);
+        for (std::size_t c = 0; c < tx_chs.size(); ++c) {
+            live_sibling_banks_out[c] = bank_has_live_sibling_locked(tx_chs[c]);
+        }
         return start_epochs;
     }
 

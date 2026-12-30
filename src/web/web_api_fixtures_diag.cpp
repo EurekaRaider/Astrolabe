@@ -179,7 +179,7 @@ struct LoggerPatchArgs {
                                            HttpResponse& err_out) {
     if (const auto* d = body.find("directory")) {
         auto s = d->as_string();
-        if (!s || trim_view(*s).empty() || has_nul_byte(*s)) {
+        if (!s || trim_view(*s).empty() || has_ascii_ctl(*s)) {
             err_out = HttpResponse::error_json(400, "Bad Request", "INVALID_ARGUMENT",
                                                "directory must be a valid non-empty path");
             return false;

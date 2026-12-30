@@ -100,6 +100,29 @@ namespace {
     return data_syms;
 }
 
+[[nodiscard]] std::size_t nr_pusch_uci_min_coded_bits(std::size_t uci_bits) noexcept {
+    if (uci_bits <= 11) {
+        if (uci_bits == 11) return 17u;
+        if (uci_bits >= 6) return 11u;
+        if (uci_bits >= 5) return 6u;
+        return (uci_bits == 4) ? 5u : ((uci_bits >= 2) ? 3u : 1u);
+    }
+    return uci_bits + ((uci_bits >= 20) ? 11u : 9u);
+}
+
+[[nodiscard]] std::size_t compute_nr_pusch_uci_syms(const NrResolvedConfig& cfg,
+                                                    std::size_t num_data_syms,
+                                                    std::size_t m_sc,
+                                                    std::size_t qm) noexcept {
+    if (!cfg.pusch_mux_uci) return 0;
+    const std::size_t max_uci_syms = (num_data_syms * m_sc) / 2u;
+    const std::size_t min_bits = nr_pusch_uci_min_coded_bits(cfg.uci_bits);
+    const std::size_t target_bits = (cfg.uci_bits <= 11) ? min_bits : (2u * min_bits);
+    const std::size_t desired =
+        std::max<std::size_t>(std::min<std::size_t>(36u, m_sc / 2u), (target_bits + qm - 1u) / qm);
+    return std::min(max_uci_syms, desired);
+}
+
 [[nodiscard]] Result<std::vector<std::uint8_t>> build_nr_pusch_coded_bits(
     const NrResolvedConfig& cfg,
     std::size_t num_data_syms,
@@ -107,7 +130,11 @@ namespace {
     const std::size_t m_sc = 12 * cfg.rb_num;
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
     const std::size_t total_data_syms = num_data_syms * m_sc;
-    const std::size_t uci_syms = cfg.pusch_mux_uci ? std::min<std::size_t>(36, m_sc / 2) : 0;
+    const std::size_t uci_syms = compute_nr_pusch_uci_syms(cfg, num_data_syms, m_sc, qm);
+    if (cfg.pusch_mux_uci && uci_syms * qm < nr_pusch_uci_min_coded_bits(cfg.uci_bits)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "NR PUSCH RB allocation too small for muxed UCI bits");
+    }
     const std::size_t ulsch_syms = total_data_syms - uci_syms;
     const double target_rate = nr_mcs_target_code_rate(cfg);
 
@@ -174,17 +201,19 @@ namespace {
 
 void decode_nr_pusch_bits(const threegpp::AnnexFEvmResult& evm,
                           const NrResolvedConfig& cfg,
+                          std::size_t num_data_syms,
                           bool& crc_ok,
                           bool& uci_ok) {
     const std::size_t m_sc = 12 * cfg.rb_num;
     const std::size_t qm = threegpp::bits_per_symbol(cfg.mod);
-    const std::size_t uci_syms = cfg.pusch_mux_uci ? std::min<std::size_t>(36, m_sc / 2) : 0;
+    const std::size_t uci_syms = compute_nr_pusch_uci_syms(cfg, num_data_syms, m_sc, qm);
     const std::size_t uci_bit_len = uci_syms * qm;
 
     const auto raw_llrs =
         threegpp::demodulate_3gpp_llrs(evm.equalized_data_symbols, cfg.mod, evm.post_eq_noise_var);
     const auto descr = threegpp::descramble_llrs_gold(raw_llrs, nr_pusch_c_init(cfg));
-    if (descr.size() <= uci_bit_len) {
+    if (descr.size() <= uci_bit_len ||
+        (cfg.pusch_mux_uci && uci_bit_len < nr_pusch_uci_min_coded_bits(cfg.uci_bits))) {
         crc_ok = false;
         uci_ok = false;
         return;
@@ -285,7 +314,7 @@ struct NrPuschRfSummary {
     const double evm_lim_pct = cfg.evm_limit_pct.value_or(nr_normative_evm_limit_pct(cfg.mod));
     rf.inband = threegpp::evaluate_inband_emissions(
         evm.center_raw_grid, cfg.rb_start, cfg.rb_num, cfg.mod, evm_lim_pct, false, {},
-        rf.p_rms_dbm);
+        rf.p_rms_dbm, static_cast<double>(cfg.grid.scs_khz));
     if (cfg.duplex == NrDuplex::Tdd) {
         rf.tdd_mask = threegpp::evaluate_tdd_on_off_mask(spec_iq, spec_fs_hz, -50.0);
     }
@@ -378,7 +407,7 @@ struct NrPuschRfSummary {
     active_iq_out = spec_full.subspan(act_start, act_len);
     const std::size_t psd_fft = std::clamp<std::size_t>(
         std::bit_ceil(static_cast<std::size_t>(std::max(4096.0, spec_fs_hz / 7500.0))), 4096,
-        16384);
+        32768);
     return threegpp::build_burst_spectrum_trace(active_iq_out, center_freq_hz, spec_fs_hz, fft,
                                                 psd_fft);
 }
@@ -435,7 +464,7 @@ Result<MeasurementResult> analyze_nr_pusch_native(std::span<const ComplexF> iq,
 
     bool crc_ok = false;
     bool uci_ok = true;
-    decode_nr_pusch_bits(*evm, cfg, crc_ok, uci_ok);
+    decode_nr_pusch_bits(*evm, cfg, evm_cfg.data_symbol_indices.size(), crc_ok, uci_ok);
 
     const bool has_native =
         !native_iq.empty() && std::isfinite(native_fs_hz) && native_fs_hz > 0.0;

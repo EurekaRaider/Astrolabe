@@ -115,7 +115,8 @@ struct InBandEmissionResult {
     double evm_limit_pct = 8.0,
     bool null_dc_subcarrier = false,
     std::span<const std::size_t> active_symbols = {},
-    double carrier_power_dbm = 0.0) noexcept;
+    double carrier_power_dbm = 0.0,
+    double scs_khz = 15.0) noexcept;
 
 struct TddOnOffMaskResult {
     bool is_bursty{false};

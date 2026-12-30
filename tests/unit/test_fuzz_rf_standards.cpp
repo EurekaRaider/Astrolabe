@@ -131,15 +131,15 @@ ParameterMap random_params_for_standard(std::mt19937_64& rng, std::string_view p
         static constexpr std::array<std::string_view, 3> kModes{{"CONT", "GATED", "BOGUS"}};
         pm["mode"] = std::string(kModes[rng() % kModes.size()]);
         if (rng() & 1u) pm["rbw"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
-        if (rng() & 1u) pm["chan_bw"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
+        if (rng() & 1u) pm["chan_bw_hz"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
         if (rng() & 1u) pm["gate_dbm"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
     } else if (prefix == "BT") {
         static constexpr std::array<std::string_view, 9> kModes{{
-            "BLE1M", "BLE2M", "BLELR2", "BLELR8", "BR", "EDR2", "EDR3", "AUTO", "INVALID",
+            "BLE1M", "BLE2M", "BLE_CODED_S2", "BLE_CODED_S8", "BR", "EDR2", "EDR3", "AUTO", "INVALID",
         }};
         pm["mode"] = std::string(kModes[rng() % kModes.size()]);
         if (rng() & 1u) pm["len"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
-        if (rng() & 1u) pm["pattern"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
+        if (rng() & 1u) pm["payload"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
         if (rng() & 1u) pm["srate"] = std::string(kBogusVals[rng() % kBogusVals.size()]);
     } else if (prefix == "WIFI") {
         static constexpr std::array<std::string_view, 8> kModes{{
@@ -149,7 +149,7 @@ ParameterMap random_params_for_standard(std::mt19937_64& rng, std::string_view p
         pm["mode"] = std::string(kModes[rng() % kModes.size()]);
         if (rng() & 1u) pm["bw"] = std::string(kBws[rng() % kBws.size()]);
         if (rng() & 1u) pm["mcs"] = std::to_string(static_cast<int>(rng() % 18) - 2);
-        if (rng() & 1u) pm["mimo"] = (rng() & 1u) ? "2x2" : "9x9";
+        if (rng() & 1u) pm["nss"] = (rng() & 1u) ? "2" : "9";
     } else {
         pm["chan"] = std::to_string(static_cast<int>(rng() % 35));
         pm["require_mod"] = (rng() & 1u) ? "1" : "0";
@@ -252,7 +252,7 @@ std::vector<CorpusSeed> build_waveform_fuzz_corpus(StandardRegistry& reg) {
             corpus.push_back(CorpusSeed{wf->sample_rate_hz, std::move(wf->samples)});
         }
     };
-    push_seed("GPRF", {{"tone_hz", "200e3"}, {"srate", "10e6"}});
+    push_seed("GPRF", {{"offset_hz", "200e3"}, {"srate", "10e6"}});
     push_seed("BT", {{"mode", "BLE1M"}, {"len", "20"}, {"srate", "8e6"}});
     push_seed("BT", {{"mode", "EDR3"}, {"len", "40"}, {"srate", "8e6"}});
     push_seed("WIFI", {{"mode", "11B"}, {"mcs", "1"}, {"len", "48"}});

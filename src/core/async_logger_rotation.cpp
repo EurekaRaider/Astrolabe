@@ -138,45 +138,48 @@ void AsyncLogger::prune_retained_files_unlocked(const std::string& log_dir,
     }
 }
 
-bool AsyncLogger::prepare_rotation_locked(std::chrono::system_clock::time_point ts,
-                                          bool force,
-                                          bool disk_has_date_files,
-                                          std::uint64_t disk_max_seq,
-                                          std::string& out_dir,
-                                          std::size_t& out_max_retained) {
+AsyncLogger::RotationPlan AsyncLogger::plan_rotation_locked(
+    std::chrono::system_clock::time_point ts,
+    bool force,
+    bool disk_has_date_files,
+    std::uint64_t disk_max_seq) const {
     const std::string date_tag = format_date_tag(ts);
     const bool elapsed_exceeded =
         file_is_open_ && ((ts - active_file_opened_at_) >= rotation_interval_s_);
     const bool day_changed = file_is_open_ && (date_tag != active_date_tag_);
-    if (file_is_open_ && !force && !elapsed_exceeded && !day_changed) return false;
+    if (file_is_open_ && !force && !elapsed_exceeded && !day_changed) {
+        return RotationPlan{active_file_path_, active_date_tag_, active_file_opened_at_,
+                            log_dir_, max_retained_files_, 0, false, false};
+    }
 
     const bool was_open = file_is_open_;
     const bool same_day_reopen = !was_open && ((date_tag == active_date_tag_) || disk_has_date_files);
     const bool need_time_suffix = (was_open && (date_tag == active_date_tag_)) || same_day_reopen;
 
     std::uint64_t rot_seq = 0;
-    if (was_open || same_day_reopen) {
+    const bool update_seq = (was_open || same_day_reopen);
+    if (update_seq) {
         const std::uint64_t cur = rotation_count_.load(std::memory_order_relaxed);
         rot_seq = std::max(cur + 1, disk_max_seq + 1);
-        rotation_count_.store(rot_seq, std::memory_order_relaxed);
     }
 
     const std::string filename =
         "astrolabe_" + format_file_suffix(ts, rot_seq, need_time_suffix) + ".log";
-    active_file_path_ = (std::filesystem::path(log_dir_) / filename).string();
-    active_date_tag_ = date_tag;
-    active_file_opened_at_ = ts;
-    file_is_open_ = true;
-    out_dir = log_dir_;
-    out_max_retained = max_retained_files_;
-    return true;
+    return RotationPlan{
+        (std::filesystem::path(log_dir_) / filename).string(),
+        date_tag,
+        ts,
+        log_dir_,
+        max_retained_files_,
+        rot_seq,
+        update_seq,
+        true,
+    };
 }
 
-bool AsyncLogger::resolve_rotation_target(std::chrono::system_clock::time_point ts,
-                                          bool force,
-                                          CachedStreamState& out_state,
-                                          std::string& out_dir,
-                                          std::size_t& out_max_retained) {
+AsyncLogger::RotationPlan AsyncLogger::resolve_rotation_plan(
+    std::chrono::system_clock::time_point ts,
+    bool force) {
     const std::string date_tag = format_date_tag(ts);
     std::string cold_scan_dir;
     {
@@ -185,8 +188,8 @@ bool AsyncLogger::resolve_rotation_target(std::chrono::system_clock::time_point 
             file_is_open_ && ((ts - active_file_opened_at_) >= rotation_interval_s_);
         const bool day_changed = file_is_open_ && (date_tag != active_date_tag_);
         if (file_is_open_ && !force && !elapsed_exceeded && !day_changed) {
-            out_state = {active_file_path_, active_date_tag_, active_file_opened_at_, true};
-            return false;
+            return RotationPlan{active_file_path_, active_date_tag_, active_file_opened_at_,
+                                log_dir_, max_retained_files_, 0, false, false};
         }
         if (!file_is_open_ && active_date_tag_.empty()) {
             cold_scan_dir = log_dir_;
@@ -199,50 +202,51 @@ bool AsyncLogger::resolve_rotation_target(std::chrono::system_clock::time_point 
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    const bool rotated = prepare_rotation_locked(
-        ts, force, disk_scan.has_any, disk_scan.max_seq, out_dir, out_max_retained);
-    out_state = {active_file_path_, active_date_tag_, active_file_opened_at_, true};
-    return rotated;
+    return plan_rotation_locked(ts, force, disk_scan.has_any, disk_scan.max_seq);
 }
 
-void AsyncLogger::open_stream_and_prune(const std::string& target_path,
-                                        const std::string& rot_dir,
-                                        std::size_t rot_keep,
-                                        bool rotated,
+void AsyncLogger::open_stream_and_prune(const RotationPlan& plan,
                                         std::ofstream& ofs,
                                         std::string& opened_path,
-                                        bool& state_valid) {
+                                        CachedStreamState& cached) {
+    if (!plan.rot_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(plan.rot_dir, ec);
+    }
+    std::ofstream candidate(plan.target_path, std::ios::out | std::ios::app);
+    if (!candidate.is_open()) {
+        // Leave any currently open stream and rotation metadata intact on open failure.
+        cached.valid = false;
+        return;
+    }
     if (ofs.is_open()) {
         ofs.flush();
         ofs.close();
     }
-    if (!rot_dir.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(rot_dir, ec);
-    }
-    ofs.open(target_path, std::ios::out | std::ios::app);
-    opened_path = ofs.is_open() ? target_path : std::string{};
-    if (!ofs.is_open()) {
-        state_valid = false;
+    ofs = std::move(candidate);
+    opened_path = plan.target_path;
+    {
         std::lock_guard<std::mutex> lock(mu_);
-        file_is_open_ = false;
-        active_file_path_.clear();
-        return;
+        active_file_path_ = plan.target_path;
+        active_date_tag_ = plan.date_tag;
+        active_file_opened_at_ = plan.opened_at;
+        file_is_open_ = true;
+        if (plan.update_rot_seq) {
+            rotation_count_.store(plan.next_rot_seq, std::memory_order_relaxed);
+        }
     }
-    if (rotated) {
-        prune_retained_files_unlocked(rot_dir, target_path, rot_keep);
+    cached = {plan.target_path, plan.date_tag, plan.opened_at, true};
+    if (plan.rotated) {
+        prune_retained_files_unlocked(plan.rot_dir, plan.target_path, plan.max_retained);
     }
 }
 
 void AsyncLogger::handle_forced_rotation(std::ofstream& ofs, std::string& opened_path) {
     // Capture timestamp BEFORE locking mu_ so external clock_fn_ is never invoked under lock.
     const auto ts = now();
+    const RotationPlan plan = resolve_rotation_plan(ts, true);
     CachedStreamState state;
-    std::string rot_dir;
-    std::size_t rot_keep = 0;
-    const bool rotated = resolve_rotation_target(ts, true, state, rot_dir, rot_keep);
-    open_stream_and_prune(state.target_path, rot_dir, rot_keep, rotated,
-                          ofs, opened_path, state.valid);
+    open_stream_and_prune(plan, ofs, opened_path, state);
 }
 
 void AsyncLogger::ensure_entry_stream(std::chrono::system_clock::time_point ts,
@@ -255,20 +259,20 @@ void AsyncLogger::ensure_entry_stream(std::chrono::system_clock::time_point ts,
         !cached.valid || force_rot || (entry_date != cached.date_tag) ||
         ((ts - cached.opened_at) >= rotation_interval_s_);
 
-    std::string rot_dir;
-    std::size_t rot_keep = 0;
-    bool rotated = false;
+    RotationPlan plan;
     if (need_check) {
-        rotated = resolve_rotation_target(ts, force_rot, cached, rot_dir, rot_keep);
+        plan = resolve_rotation_plan(ts, force_rot);
         force_rot = false;
-    }
-    if (cached.target_path != opened_path || !ofs.is_open()) {
-        if (rot_dir.empty()) {
-            rot_dir = std::filesystem::path(cached.target_path).parent_path().string();
+        if (!plan.rotated && plan.target_path == opened_path && ofs.is_open()) {
+            cached = {plan.target_path, plan.date_tag, plan.opened_at, true};
+            return;
         }
-        open_stream_and_prune(cached.target_path, rot_dir, rot_keep, rotated,
-                              ofs, opened_path, cached.valid);
+    } else if (cached.target_path == opened_path && ofs.is_open()) {
+        return;
+    } else {
+        plan = resolve_rotation_plan(ts, false);
     }
+    open_stream_and_prune(plan, ofs, opened_path, cached);
 }
 
 } // namespace astrolabe

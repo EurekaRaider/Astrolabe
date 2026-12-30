@@ -328,6 +328,24 @@ def _advance_if_header(clean: str, start: int, m: re.Match[str], is_js: bool) ->
     return skip_balanced(clean, end - 1, "(", ")")
 
 
+def _is_preproc_if(clean: str, pos: int) -> bool:
+    line_start = clean.rfind("\n", 0, pos) + 1
+    return bool(re.fullmatch(r"\s*#\s*", clean[line_start:pos]))
+
+
+def _skip_ws_and_preproc(clean: str, cur: int, is_js: bool) -> int:
+    n = len(clean)
+    while cur < n:
+        if clean[cur].isspace():
+            cur += 1
+        elif not is_js and clean[cur] == "#":
+            nl = clean.find("\n", cur)
+            cur = n if nl == -1 else nl + 1
+        else:
+            break
+    return cur
+
+
 def check_if_else_chains(
     rel_path: str, clean: str, failures: list[str], max_branches: int, is_js: bool = False
 ) -> None:
@@ -336,19 +354,19 @@ def check_if_else_chains(
     for m in IF_HDR_RE.finditer(clean):
         if m.start() in visited_else_ifs or (is_js and clean[m.end() - 1] != "("):
             continue
+        if not is_js and _is_preproc_if(clean, m.start()):
+            continue
         cur = skip_statement(clean, _advance_if_header(clean, 0, m, is_js), is_js)
         branches, start_ln = 1, clean.count("\n", 0, m.start()) + 1
         while True:
-            while cur < n and clean[cur].isspace():
-                cur += 1
+            cur = _skip_ws_and_preproc(clean, cur, is_js)
             em = re.match(r"else\b", clean[cur:])
             if not em:
                 break
             after_else = cur + em.end()
             while after_else < n:
-                if clean[after_else].isspace():
-                    after_else += 1
-                elif not is_js and clean[after_else : after_else + 2] == "[[":
+                after_else = _skip_ws_and_preproc(clean, after_else, is_js)
+                if not is_js and clean[after_else : after_else + 2] == "[[":
                     after_else = skip_balanced(clean, after_else, "[", "]")
                 else:
                     break

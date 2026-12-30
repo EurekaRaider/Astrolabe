@@ -96,6 +96,17 @@ private:
         bool valid{false};
     };
 
+    struct RotationPlan {
+        std::string target_path;
+        std::string date_tag;
+        std::chrono::system_clock::time_point opened_at{};
+        std::string rot_dir;
+        std::size_t max_retained{0};
+        std::uint64_t next_rot_seq{0};
+        bool update_rot_seq{false};
+        bool rotated{false};
+    };
+
     void writer_loop();
     [[nodiscard]] bool dequeue_writer_work(std::deque<Entry>& batch,
                                            bool& force_rot,
@@ -104,20 +115,18 @@ private:
     void write_log_batch(const std::deque<Entry>& batch,
                          bool& force_rot,
                          std::ofstream& ofs,
-                         std::string& opened_path);
+                         std::string& opened_path,
+                         std::size_t& processed_out);
     void ensure_entry_stream(std::chrono::system_clock::time_point ts,
                              std::string_view entry_date,
                              bool& force_rot,
                              CachedStreamState& cached,
                              std::ofstream& ofs,
                              std::string& opened_path);
-    void open_stream_and_prune(const std::string& target_path,
-                               const std::string& rot_dir,
-                               std::size_t rot_keep,
-                               bool rotated,
+    void open_stream_and_prune(const RotationPlan& plan,
                                std::ofstream& ofs,
                                std::string& opened_path,
-                               bool& state_valid);
+                               CachedStreamState& cached);
     void write_single_entry(const Entry& entry,
                             std::string_view ts_str,
                             std::ofstream& ofs,
@@ -126,17 +135,12 @@ private:
     void close_stream_if_disabled(bool do_close,
                                   std::ofstream& ofs,
                                   std::string& opened_path);
-    [[nodiscard]] bool resolve_rotation_target(std::chrono::system_clock::time_point ts,
-                                               bool force,
-                                               CachedStreamState& out_state,
-                                               std::string& out_dir,
-                                               std::size_t& out_max_retained);
-    [[nodiscard]] bool prepare_rotation_locked(std::chrono::system_clock::time_point ts,
-                                               bool force,
-                                               bool disk_has_date_files,
-                                               std::uint64_t disk_max_seq,
-                                               std::string& out_dir,
-                                               std::size_t& out_max_retained);
+    [[nodiscard]] RotationPlan resolve_rotation_plan(std::chrono::system_clock::time_point ts,
+                                                     bool force);
+    [[nodiscard]] RotationPlan plan_rotation_locked(std::chrono::system_clock::time_point ts,
+                                                    bool force,
+                                                    bool disk_has_date_files,
+                                                    std::uint64_t disk_max_seq) const;
     static void prune_retained_files_unlocked(const std::string& log_dir,
                                               const std::string& active_file_path,
                                               std::size_t max_retained_files);

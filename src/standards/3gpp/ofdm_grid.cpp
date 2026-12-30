@@ -92,6 +92,7 @@ void prepare_demod_symbol_input(const SlotGridSpec& spec,
                                 std::span<const ComplexF> raw_sym,
                                 int delta_from_ideal,
                                 float inv_sqrt_n,
+                                bool accum_dc,
                                 std::vector<ComplexF>& sym_work,
                                 ComplexF& dc_acc,
                                 std::span<const ComplexF>& fft_in_out) noexcept {
@@ -104,7 +105,7 @@ void prepare_demod_symbol_input(const SlotGridSpec& spec,
         raw_sum += raw_sym[n];
         sym_work[n] = raw_sym[n];
     }
-    dc_acc += raw_sum * inv_sqrt_n;
+    if (accum_dc) dc_acc += raw_sum * inv_sqrt_n;
     // Per 3GPP TS 36.211 §5.6, TX +0.5*scs phase is anchored at (t - N_CP,l * T_s), so sample m
     // starting at (N_CP,l + delta_from_ideal) carries phase +pi * (delta_from_ideal + m) / N_fft.
     const double step_rad = -std::numbers::pi / static_cast<double>(spec.n_fft);
@@ -226,7 +227,8 @@ Result<ResourceGrid> demodulate_slot_grid(const SlotGridSpec& spec,
                                           std::size_t slot_in_subframe,
                                           int cp_sample_offset,
                                           dsp::IFftBackend& fft,
-                                          ComplexF* out_avg_dc_bin) {
+                                          ComplexF* out_avg_dc_bin,
+                                          std::span<const std::uint8_t> active_symbol_mask) {
     if (!is_valid_slot_grid_spec(spec)) {
         return make_error(ErrorCode::InvalidArgument, "Invalid 3GPP SlotGridSpec for slot FFT");
     }
@@ -241,6 +243,7 @@ Result<ResourceGrid> demodulate_slot_grid(const SlotGridSpec& spec,
     std::vector<ComplexF> sym_work(spec.half_subcarrier_shift ? spec.n_fft : 0);
     const float inv_sqrt_n = static_cast<float>(1.0 / std::sqrt(static_cast<double>(spec.n_fft)));
     ComplexF dc_acc{0.0f, 0.0f};
+    std::size_t dc_sym_cnt = 0;
 
     const std::size_t base_cp = (144 * spec.n_fft) / 2048;
     std::size_t sym_base = 0;
@@ -251,21 +254,24 @@ Result<ResourceGrid> demodulate_slot_grid(const SlotGridSpec& spec,
                        -static_cast<int>(cp_len), 0);
         const auto fft_start = static_cast<std::size_t>(
             static_cast<int>(sym_base + cp_len) + delta_from_ideal);
+        const bool use_sym_dc = active_symbol_mask.empty() ||
+                                (l < active_symbol_mask.size() && active_symbol_mask[l] != 0u);
         std::span<const ComplexF> fft_in;
         prepare_demod_symbol_input(spec, slot_iq.subspan(fft_start, spec.n_fft), delta_from_ideal,
-                                   inv_sqrt_n, sym_work, dc_acc, fft_in);
+                                   inv_sqrt_n, use_sym_dc, sym_work, dc_acc, fft_in);
         if (auto r = fft.forward(fft_in, freq_bins); !r) {
             return std::unexpected(r.error());
         }
-        if (!spec.half_subcarrier_shift) {
-            dc_acc += freq_bins[0] * inv_sqrt_n;
+        if (use_sym_dc) {
+            if (!spec.half_subcarrier_shift) dc_acc += freq_bins[0] * inv_sqrt_n;
+            ++dc_sym_cnt;
         }
         extract_phase_compensated_subcarriers(spec, freq_bins, delta_from_ideal, inv_sqrt_n,
                                               grid.symbol_row(l));
         sym_base += cp_len + spec.n_fft;
     }
     if (out_avg_dc_bin) {
-        *out_avg_dc_bin = dc_acc / static_cast<float>(spec.symbols_per_slot);
+        *out_avg_dc_bin = dc_acc / static_cast<float>(std::max<std::size_t>(1u, dc_sym_cnt));
     }
     return grid;
 }

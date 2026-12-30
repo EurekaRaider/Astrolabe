@@ -40,6 +40,12 @@ TEST(DspAndCalTablesTest, FftBackendsPowerOfTwoAndBluestein) {
 #if defined(ASTROLABE_HAS_FFTW3)
     EXPECT_EQ(astrolabe::dsp::default_fft_backend_name(), "FFTW3-Single-SIMD");
     EXPECT_EQ(fft->name(), "FFTW3-Single-SIMD");
+#elif defined(__APPLE__)
+    EXPECT_EQ(astrolabe::dsp::default_fft_backend_name(), "Apple-Accelerate-vDSP");
+    EXPECT_EQ(fft->name(), "Apple-Accelerate-vDSP");
+#else
+    EXPECT_EQ(astrolabe::dsp::default_fft_backend_name(), "Native-Radix2-Bluestein");
+    EXPECT_EQ(fft->name(), "Native-Radix2-Bluestein");
 #endif
     std::vector<astrolabe::ComplexF> spec(kN), recon(kN);
     ASSERT_TRUE(fft->forward(iq, spec).has_value());

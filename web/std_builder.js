@@ -368,6 +368,8 @@
         if (String(next[`${pfx}dmrs_type`] || '') === '2') delete next[`${pfx}dmrs_type`];
         if (!pfx) clampNrSubchannelRb(next, maxRb, false);
         else { if (String(next.dmrs_type || '') === '2') delete next.dmrs_type; snapUlSmoothRbs(u, next); }
+      } else if (pfx && u === 'NR5G') {
+        delete next[`${pfx}tp`];
       }
     },
     tp: (u, next, key, val, pfx, maxRb) => {

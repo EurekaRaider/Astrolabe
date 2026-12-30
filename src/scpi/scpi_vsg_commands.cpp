@@ -431,7 +431,9 @@ Result<void> ScpiRouter::start_inst_vsg(std::string_view inst_id,
     const std::string target_std = !std_arg.empty() ? std_arg : (wf ? std::string{} : "GPRF");
     bool has_inline_std_params = false;
     for (const auto& [k, _] : params) {
-        if (k != "vsg_loss_db" && k != "tx_loss_db") {
+        const std::string ku = to_upper(trim_view(k));
+        if (ku != "VSG_LOSS_DB" && ku != "TX_LOSS_DB" && ku != "LOSS_DB" && ku != "LOSS" &&
+            ku != "FIXTURE") {
             has_inline_std_params = true;
             break;
         }

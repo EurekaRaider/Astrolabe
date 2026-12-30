@@ -284,7 +284,11 @@ Result<NrPucchRxEval> rx_nr_pucch_f0(std::span<const ComplexF> iq,
     const std::size_t slot_in_sf = nr_slot_in_subframe(cfg.slot_idx, cfg.grid.mu);
     auto cand_seqs = build_pucch_f0_candidates(cfg, alphas_rad, expected_uci.size());
     if (!cand_seqs) return std::unexpected(cand_seqs.error());
-    auto msync = sync_pucch_f0_candidates(iq, grid_spec, *cand_seqs, slot_in_sf, sc_start, fft);
+    std::vector<ComplexF> padded_iq;
+    const auto sync_iq = pad_nr_short_burst_if_needed(
+        iq, nr_pucch_active_offset_samples(grid_spec, cfg.slot_idx, 0),
+        threegpp::slot_total_samples(grid_spec, slot_in_sf), padded_iq);
+    auto msync = sync_pucch_f0_candidates(sync_iq, grid_spec, *cand_seqs, slot_in_sf, sc_start, fft);
     if (!msync) return std::unexpected(msync.error());
     auto grid = threegpp::demodulate_slot_grid(grid_spec, msync->sync.cfo_corrected_slot,
                                                slot_in_sf, 0, fft);

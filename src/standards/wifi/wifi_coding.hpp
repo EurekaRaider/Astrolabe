@@ -27,8 +27,17 @@ namespace astrolabe::standards::wifi {
 void scramble_ofdm_bits(std::vector<std::uint8_t>& bits, std::uint8_t seed = 0x5Du) noexcept;
 
 // IEEE 802.11 BCC Convolutional Encoder (K=7, g0=133o, g1=171o) + puncturing (1/2, 2/3, 3/4, 5/6)
+[[nodiscard]] std::size_t compute_ieee_bcc_nes(WifiStandard std,
+                                               std::size_t n_sd,
+                                               std::size_t n_bpsc,
+                                               std::size_t n_sts,
+                                               WifiCodeRate rate) noexcept;
 [[nodiscard]] std::vector<std::uint8_t> bcc_encode(std::span<const std::uint8_t> bits,
                                                    WifiCodeRate rate);
+[[nodiscard]] std::vector<std::uint8_t> bcc_encode_multi_es(std::span<const std::uint8_t> bits,
+                                                            WifiCodeRate rate,
+                                                            std::size_t n_es,
+                                                            std::size_t s_blk);
 
 // Hard-decision Viterbi decoder for Rate-1/2 BCC (used to decode L-SIG, HT-SIG, VHT-SIG-A)
 [[nodiscard]] std::vector<std::uint8_t> bcc_viterbi_decode_r12(
@@ -38,6 +47,11 @@ void scramble_ofdm_bits(std::vector<std::uint8_t>& bits, std::uint8_t seed = 0x5
 [[nodiscard]] std::vector<std::uint8_t> bcc_viterbi_decode(
     std::span<const std::uint8_t> coded_bits,
     WifiCodeRate rate);
+[[nodiscard]] std::vector<std::uint8_t> bcc_viterbi_decode_multi_es(
+    std::span<const std::uint8_t> coded_bits,
+    WifiCodeRate rate,
+    std::size_t n_es,
+    std::size_t s_blk);
 
 // IEEE 802.11 two-stage BCC frequency/bit interleaver + MIMO stream rotation & exact inverse
 [[nodiscard]] std::vector<std::uint8_t> bcc_interleave_symbol(
@@ -102,6 +116,7 @@ void segment_deparse_stream_bits(std::span<const std::uint8_t> in_bits,
                                            std::size_t num_data_syms = 0,
                                            bool ldpc_extra_sym = false,
                                            int pre_fec_factor = 4,
-                                           bool is_he_eht = false);
+                                           bool is_he_eht = false,
+                                           std::size_t n_es = 1);
 
 } // namespace astrolabe::standards::wifi

@@ -205,7 +205,7 @@ Result<SpectrumTrace> build_burst_spectrum_trace(std::span<const ComplexF> iq,
                                                  double sample_rate_hz,
                                                  dsp::IFftBackend& fft,
                                                  std::size_t fft_size) {
-    const std::size_t n_fft = std::clamp<std::size_t>(std::bit_ceil(fft_size), 256, 16384);
+    const std::size_t n_fft = std::clamp<std::size_t>(std::bit_ceil(fft_size), 256, 32768);
     auto psd = dsp::SegmentedSpectrumStitcher::compute_segment_psd_dbm(
         iq, center_freq_hz, sample_rate_hz, n_fft, fft);
     if (!psd) return std::unexpected(psd.error());

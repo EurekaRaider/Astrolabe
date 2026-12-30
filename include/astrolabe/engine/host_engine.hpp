@@ -370,7 +370,8 @@ private:
         double total_span_hz,
         double rbw_hz,
         const std::optional<double>& loss_override_db,
-        double* primary_hw_gain_db_out);
+        double* primary_hw_gain_db_out,
+        std::uint64_t* primary_cal_ver_out = nullptr);
     [[nodiscard]] TxStopEpochs snapshot_tx_stop_epochs_locked() const;
     [[nodiscard]] bool is_global_tx_active_on_hw(
         const VsgConfig& cfg,

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -172,17 +173,23 @@ std::vector<std::uint8_t> decode_ofdm_ldpc_payload(std::span<const std::uint8_t>
 std::vector<std::uint8_t> decode_ofdm_bcc_payload(std::span<const std::uint8_t> rx_coded_bits,
                                                   WifiCodeRate rate,
                                                   bool ampdu_mode,
-                                                  std::size_t psdu_total_bytes) {
+                                                  std::size_t psdu_total_bytes,
+                                                  std::size_t n_es,
+                                                  std::size_t n_bpsc) {
+    const std::size_t eff_es = std::max<std::size_t>(1, n_es);
+    const std::size_t s_blk = std::max<std::size_t>(1, n_bpsc / 2);
     std::size_t take = rx_coded_bits.size();
     if (!ampdu_mode) {
-        const std::size_t raw_info = 16 + psdu_total_bytes * 8 + 6;
+        const std::size_t raw_info = 16 + psdu_total_bytes * 8 + 6 * eff_es;
         std::size_t needed_coded = raw_info * 2;
         if (rate == WifiCodeRate::R2_3) needed_coded = ((raw_info + 1) / 2) * 3;
         else if (rate == WifiCodeRate::R3_4) needed_coded = ((raw_info + 2) / 3) * 4;
         else if (rate == WifiCodeRate::R5_6) needed_coded = ((raw_info + 4) / 5) * 6;
+        const std::size_t unit = eff_es * s_blk;
+        needed_coded = ((needed_coded + unit - 1) / unit) * unit;
         take = std::min(rx_coded_bits.size(), needed_coded);
     }
-    return bcc_viterbi_decode(rx_coded_bits.subspan(0, take), rate);
+    return bcc_viterbi_decode_multi_es(rx_coded_bits.subspan(0, take), rate, eff_es, s_blk);
 }
 
 } // namespace
@@ -232,7 +239,8 @@ bool verify_ofdm_payload_fcs(std::span<const std::uint8_t> rx_coded_bits,
                              std::size_t num_data_syms,
                              bool ldpc_extra_sym,
                              int pre_fec_factor,
-                             bool is_he_eht) {
+                             bool is_he_eht,
+                             std::size_t n_es) {
     if (rx_coded_bits.empty()) return false;
     const bool ampdu_mode = (psdu_total_bytes == 0);
     if (!ampdu_mode && psdu_total_bytes < 5) return false;
@@ -241,7 +249,8 @@ bool verify_ofdm_payload_fcs(std::span<const std::uint8_t> rx_coded_bits,
         use_ldpc ? decode_ofdm_ldpc_payload(rx_coded_bits, rate, ampdu_mode, psdu_total_bytes,
                                             n_sd, n_bpsc, n_sts, num_data_syms, ldpc_extra_sym,
                                             pre_fec_factor, is_he_eht)
-                 : decode_ofdm_bcc_payload(rx_coded_bits, rate, ampdu_mode, psdu_total_bytes);
+                 : decode_ofdm_bcc_payload(rx_coded_bits, rate, ampdu_mode, psdu_total_bytes,
+                                           n_es, n_bpsc);
 
     if (info_bits.size() < 16 + 40) return false;
     std::uint8_t prefix = 0;
@@ -266,6 +275,85 @@ bool verify_ofdm_payload_fcs(std::span<const std::uint8_t> rx_coded_bits,
     }
 
     return ampdu_mode ? verify_ampdu_subframes(psdu) : check_mpdu_fcs(psdu);
+}
+
+std::size_t compute_ieee_bcc_nes(WifiStandard std,
+                                 std::size_t n_sd,
+                                 std::size_t n_bpsc,
+                                 std::size_t n_sts,
+                                 WifiCodeRate rate) noexcept {
+    const std::size_t r_num = (rate == WifiCodeRate::R1_2) ? 1u
+                                  : (rate == WifiCodeRate::R2_3 ? 2u : (rate == WifiCodeRate::R3_4 ? 3u : 5u));
+    const std::size_t r_den = (rate == WifiCodeRate::R1_2) ? 2u
+                                  : (rate == WifiCodeRate::R2_3 ? 3u : (rate == WifiCodeRate::R3_4 ? 4u : 6u));
+    const std::size_t n_cbps = n_sd * n_bpsc * n_sts;
+    const std::size_t n_dbps = (n_cbps * r_num) / r_den;
+    if (std == WifiStandard::Dot11n) return (n_dbps > 1200u) ? 2u : 1u;
+    if (std != WifiStandard::Dot11ac || n_dbps <= 2160u) return 1u;
+    const std::size_t punc_blocks = n_cbps / r_den;
+    const std::size_t min_es = (n_dbps + 2159u) / 2160u;
+    for (std::size_t e = min_es; e <= 12u; ++e) {
+        if ((punc_blocks % e) == 0) return e;
+    }
+    return min_es;
+}
+
+std::vector<std::uint8_t> bcc_encode_multi_es(std::span<const std::uint8_t> bits,
+                                              WifiCodeRate rate,
+                                              std::size_t n_es,
+                                              std::size_t s_blk) {
+    if (n_es <= 1) return bcc_encode(bits, rate);
+    const std::size_t s = std::max<std::size_t>(1, s_blk);
+    std::vector<std::vector<std::uint8_t>> enc_in(n_es);
+    for (std::size_t e = 0; e < n_es; ++e) enc_in[e].reserve((bits.size() + n_es - 1) / n_es);
+    for (std::size_t k = 0; k < bits.size(); ++k) enc_in[k % n_es].push_back(bits[k] & 1u);
+
+    std::vector<std::vector<std::uint8_t>> enc_out(n_es);
+    std::size_t min_len = std::numeric_limits<std::size_t>::max();
+    for (std::size_t e = 0; e < n_es; ++e) {
+        enc_out[e] = bcc_encode(enc_in[e], rate);
+        min_len = std::min(min_len, enc_out[e].size());
+    }
+    const std::size_t n_blks = min_len / s;
+    std::vector<std::uint8_t> out;
+    out.reserve(n_blks * n_es * s);
+    for (std::size_t blk = 0; blk < n_blks; ++blk) {
+        for (std::size_t e = 0; e < n_es; ++e) {
+            const std::size_t off = blk * s;
+            out.insert(out.end(), enc_out[e].begin() + static_cast<std::ptrdiff_t>(off),
+                       enc_out[e].begin() + static_cast<std::ptrdiff_t>(off + s));
+        }
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> bcc_viterbi_decode_multi_es(std::span<const std::uint8_t> coded_bits,
+                                                      WifiCodeRate rate,
+                                                      std::size_t n_es,
+                                                      std::size_t s_blk) {
+    if (n_es <= 1) return bcc_viterbi_decode(coded_bits, rate);
+    const std::size_t s = std::max<std::size_t>(1, s_blk);
+    const std::size_t n_blks = coded_bits.size() / (n_es * s);
+    std::vector<std::vector<std::uint8_t>> enc_coded(n_es);
+    for (std::size_t e = 0; e < n_es; ++e) enc_coded[e].reserve(n_blks * s);
+    for (std::size_t blk = 0; blk < n_blks; ++blk) {
+        for (std::size_t e = 0; e < n_es; ++e) {
+            const std::size_t off = (blk * n_es + e) * s;
+            enc_coded[e].insert(enc_coded[e].end(), coded_bits.begin() + static_cast<std::ptrdiff_t>(off),
+                                coded_bits.begin() + static_cast<std::ptrdiff_t>(off + s));
+        }
+    }
+    std::vector<std::vector<std::uint8_t>> dec(n_es);
+    std::size_t min_dec = std::numeric_limits<std::size_t>::max();
+    for (std::size_t e = 0; e < n_es; ++e) {
+        dec[e] = bcc_viterbi_decode(enc_coded[e], rate);
+        min_dec = std::min(min_dec, dec[e].size());
+    }
+    std::vector<std::uint8_t> out(min_dec * n_es);
+    for (std::size_t i = 0; i < min_dec; ++i) {
+        for (std::size_t e = 0; e < n_es; ++e) out[i * n_es + e] = dec[e][i];
+    }
+    return out;
 }
 
 } // namespace astrolabe::standards::wifi

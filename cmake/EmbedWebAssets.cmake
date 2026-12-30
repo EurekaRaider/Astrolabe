@@ -17,7 +17,12 @@ function(emit_hex_array var_name hex_str out_decl_var)
     endif()
 
     string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," c_bytes "${hex_str}")
-    string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){16})" "\\1\n    " c_bytes_wrapped "${c_bytes}")
+    # CMake regex lacks {N} quantifiers; build an explicit 16-byte row pattern so lines wrap cleanly.
+    set(_row16_pat "")
+    foreach(_i RANGE 1 16)
+        string(APPEND _row16_pat "0x[0-9a-f][0-9a-f],")
+    endforeach()
+    string(REGEX REPLACE "(${_row16_pat})" "\\1\n    " c_bytes_wrapped "${c_bytes}")
     math(EXPR byte_len "${hex_len} / 2")
 
     set(decl "static constexpr std::uint8_t ${var_name}[${byte_len}] = {\n    ${c_bytes_wrapped}\n};\nstatic constexpr std::size_t ${var_name}_size = ${byte_len};\n")

@@ -61,7 +61,7 @@ struct CodedPreambleFreqs {
     double f3_hz{0.0};
 };
 
-[[nodiscard]] BtPayloadPattern parse_payload_pattern(std::string_view s);
+[[nodiscard]] Result<BtPayloadPattern> parse_payload_pattern(std::string_view s);
 [[nodiscard]] std::vector<std::uint8_t> generate_payload_bits(BtPayloadPattern pat,
                                                               std::size_t num_bytes);
 void append_bits_lsb(std::vector<std::uint8_t>& dst, std::uint64_t val, std::size_t nbits);

@@ -110,22 +110,23 @@ std::size_t compute_pre_fec_padded_bits(std::size_t raw_pld_bits,
     std::size_t r_num = 1, r_den = 2;
     rate_fraction(rate, r_num, r_den);
     const std::size_t n_cbps = std::max<std::size_t>(1, n_sd * n_bpsc * n_sts);
-    const std::size_t n_dbps = std::max<std::size_t>(1, (n_cbps * r_num) / r_den);
+    const std::size_t rate_num = std::max<std::size_t>(1, n_cbps * r_num);
+    const std::size_t n_sym_init =
+        std::max<std::size_t>(1, (raw_pld_bits * r_den + rate_num - 1) / rate_num);
     if (!is_he_eht) {
         out_pre_fec_factor = 4;
-        out_n_sym_init = std::max<std::size_t>(1, (raw_pld_bits + n_dbps - 1) / n_dbps);
-        return out_n_sym_init * n_dbps;
+        out_n_sym_init = n_sym_init;
+        return std::max<std::size_t>(1, (n_sym_init * rate_num) / r_den);
     }
     const std::size_t n_sd_sh = lookup_nsd_short(n_sd, true);
     const std::size_t n_dbps_sh =
         std::max<std::size_t>(1, (n_sd_sh * n_bpsc * n_sts * r_num) / r_den);
-    const std::size_t n_sym_init = std::max<std::size_t>(1, (raw_pld_bits + n_dbps - 1) / n_dbps);
-    const std::size_t base_bits = (n_sym_init - 1) * n_dbps;
+    const std::size_t base_bits = ((n_sym_init - 1) * rate_num) / r_den;
     const std::size_t rem_bits = (raw_pld_bits > base_bits) ? (raw_pld_bits - base_bits) : 1;
     const int a = std::clamp(static_cast<int>((rem_bits + n_dbps_sh - 1) / n_dbps_sh), 1, 4);
     out_pre_fec_factor = a;
     out_n_sym_init = n_sym_init;
-    return (a == 4) ? (n_sym_init * n_dbps)
+    return (a == 4) ? std::max<std::size_t>(1, (n_sym_init * rate_num) / r_den)
                     : (base_bits + static_cast<std::size_t>(a) * n_dbps_sh);
 }
 
@@ -140,15 +141,15 @@ std::size_t recover_pre_fec_n_pld(std::size_t n_sym_init,
     rate_fraction(rate, r_num, r_den);
     const std::size_t sym = std::max<std::size_t>(1, n_sym_init);
     const std::size_t n_cbps = std::max<std::size_t>(1, n_sd * n_bpsc * n_sts);
-    const std::size_t n_dbps = std::max<std::size_t>(1, (n_cbps * r_num) / r_den);
+    const std::size_t rate_num = std::max<std::size_t>(1, n_cbps * r_num);
     const int a = std::clamp(pre_fec_factor, 1, 4);
     if (!is_he_eht || a == 4) {
-        return sym * n_dbps;
+        return std::max<std::size_t>(1, (sym * rate_num) / r_den);
     }
     const std::size_t n_sd_sh = lookup_nsd_short(n_sd, true);
     const std::size_t n_dbps_sh =
         std::max<std::size_t>(1, (n_sd_sh * n_bpsc * n_sts * r_num) / r_den);
-    return (sym - 1) * n_dbps + static_cast<std::size_t>(a) * n_dbps_sh;
+    return ((sym - 1) * rate_num) / r_den + static_cast<std::size_t>(a) * n_dbps_sh;
 }
 
 LdpcRateMatchParams compute_ieee_ldpc_params(std::size_t n_pld,
